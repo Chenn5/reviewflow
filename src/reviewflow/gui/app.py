@@ -1,0 +1,1088 @@
+from __future__ import annotations
+
+import glob
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import traceback
+from urllib.parse import urlsplit, urlunsplit
+from datetime import datetime
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+from tkinter.scrolledtext import ScrolledText
+
+from reviewflow.step10.merge_validate import merge_ai_outputs, validate_ai_table
+from reviewflow.step10.promptpack import make_promptpack
+from reviewflow.step10.zotero_sync import sync_zotero
+from reviewflow.zotero.update_plan import make_update_plan
+from reviewflow.step07.section_pack import make_section_pack, section_prefix, section_slug
+from reviewflow.step07.merge_validate import merge_section_outputs, validate_section_analysis
+from reviewflow.gui.workflow import WORKFLOW_STEPS, WorkflowStep
+from reviewflow.fulltext import resolve_fulltext
+from reviewflow.library_ops.queue import create_plan as create_library_ops_plan, list_plans as list_library_ops_plans
+from reviewflow.library_ops.executor import execute_plan as execute_library_ops_plan
+from reviewflow.zotero.macos_auto_apply import auto_apply_js_in_zotero
+
+APP_BG = "#F6F8FB"
+CARD_BG = "#FFFFFF"
+TEXT = "#111827"
+MUTED = "#6B7280"
+BORDER = "#E5E7EB"
+PRIMARY = "#2563EB"
+PRIMARY_DARK = "#1D4ED8"
+SUCCESS = "#059669"
+WARNING = "#D97706"
+DANGER = "#DC2626"
+LIGHT_BLUE = "#EFF6FF"
+
+
+class ReviewFlowApp(tk.Tk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title("ReviewFlow AI 综述写作工作流 - 浅色主题")
+        self.geometry("1240x820")
+        self.minsize(1120, 720)
+        self.configure(bg=APP_BG)
+        self.project_root = Path.cwd()
+        self.selected_step_index = 5
+        self.vars: dict[str, tk.Variable] = {}
+        self._configure_style()
+        self._init_vars()
+        self._build_layout()
+        self._render_step(self.selected_step_index)
+
+    def _configure_style(self) -> None:
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("TFrame", background=APP_BG)
+        style.configure("Card.TFrame", background=CARD_BG, relief="flat")
+        style.configure("TLabel", background=APP_BG, foreground=TEXT, font=("Microsoft YaHei UI", 10))
+        style.configure("Muted.TLabel", background=APP_BG, foreground=MUTED, font=("Microsoft YaHei UI", 9))
+        style.configure("Card.TLabel", background=CARD_BG, foreground=TEXT, font=("Microsoft YaHei UI", 10))
+        style.configure("Title.TLabel", background=APP_BG, foreground=TEXT, font=("Microsoft YaHei UI", 18, "bold"))
+        style.configure("Subtitle.TLabel", background=APP_BG, foreground=MUTED, font=("Microsoft YaHei UI", 10))
+        style.configure("SectionTitle.TLabel", background=CARD_BG, foreground=TEXT, font=("Microsoft YaHei UI", 13, "bold"))
+        style.configure("Primary.TButton", background=PRIMARY, foreground="white", font=("Microsoft YaHei UI", 10, "bold"), padding=(14, 8), borderwidth=0)
+        style.map("Primary.TButton", background=[("active", PRIMARY_DARK), ("disabled", "#93C5FD")])
+        style.configure("TButton", font=("Microsoft YaHei UI", 10), padding=(10, 6), background="#F9FAFB")
+        style.configure("TEntry", padding=(6, 6), fieldbackground="#FFFFFF")
+        style.configure("TCombobox", padding=(6, 6), fieldbackground="#FFFFFF")
+        style.configure("TNotebook", background=APP_BG, borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(16, 9), font=("Microsoft YaHei UI", 10))
+        style.map("TNotebook.Tab", background=[("selected", CARD_BG)], foreground=[("selected", PRIMARY)])
+        style.configure("Horizontal.TProgressbar", background=PRIMARY, troughcolor="#E5E7EB")
+
+    def _init_vars(self) -> None:
+        def sv(value: str = "") -> tk.StringVar:
+            return tk.StringVar(self, value=value)
+
+        def bv(value: bool = False) -> tk.BooleanVar:
+            return tk.BooleanVar(self, value=value)
+
+        self.vars["outline"] = sv("runs/demo_step10/outline.md" if Path("runs/demo_step10/outline.md").exists() else "")
+        self.vars["library"] = sv("")
+        self.vars["sheet"] = sv("")
+        self.vars["batch_size"] = sv("50")
+        self.vars["outdir"] = sv("runs/section_classification")
+        self.vars["ai_outputs_dir"] = sv("runs/section_classification/outputs")
+        self.vars["merged_table"] = sv("runs/section_classification/step10_ai_classification_merged.csv")
+        self.vars["config_path"] = sv("config.yaml")
+        self.vars["zotero_library_type"] = sv("user")
+        self.vars["zotero_library_id"] = sv("")
+        self.vars["zotero_api_key"] = sv("")
+        self.vars["sync_report"] = sv("runs/section_classification/sync_report_dryrun.csv")
+        self.vars["zotero_plan"] = sv("runs/section_classification/zotero_plan/zotero_update_plan.json")
+        self.vars["zotero_local_js"] = sv("runs/section_classification/zotero_plan/zotero_update_plan_local_apply.js")
+        self.vars["mcp_local_enabled"] = bv(True)
+        self.vars["mcp_remote_enabled"] = bv(False)
+        self.vars["mcp_local_transport"] = sv("sse")
+        self.vars["mcp_local_host"] = sv("127.0.0.1")
+        self.vars["mcp_local_port"] = sv("8020")
+        self.vars["mcp_remote_transport"] = sv("sse")
+        self.vars["mcp_remote_host"] = sv("10.77.0.2")
+        self.vars["mcp_remote_port"] = sv("8021")
+        self.vars["mcp_remote_public_url"] = sv("https://mcp.cayflower.top/sse/")
+        self.vars["dry_run"] = bv(True)
+
+        # Step 07 / section material pack
+        self.vars["step07_outline"] = sv("runs/demo_step10/outline.md" if Path("runs/demo_step10/outline.md").exists() else "")
+        self.vars["step07_library"] = sv("")
+        self.vars["step07_classification"] = sv("runs/section_classification/step10_ai_classification_merged.csv")
+        self.vars["step07_section"] = sv("2.1")
+        self.vars["step07_sheet"] = sv("")
+        self.vars["step07_outdir"] = sv("runs/section_materials")
+        self.vars["step07_max_papers"] = sv("80")
+        self.vars["step07_batch_size"] = sv("50")
+        self.vars["step07_include_indirect"] = bv(True)
+        self.vars["step07_outputs_dir"] = sv("runs/section_materials/2.1/outputs")
+        self.vars["step07_merged_analysis"] = sv("runs/section_materials/2.1/SECTION_2.1_analysis_merged.csv")
+        self.vars["step07_queue_root"] = sv("runs/library_ops_queue")
+        self.vars["step07_browser_profile_dir"] = sv(str(Path.home() / ".reviewflow-playwright"))
+        self.vars["step07_resolve_doi"] = sv("")
+        self.vars["step07_resolve_title"] = sv("")
+        self.vars["step07_resolve_publisher_hint"] = sv("")
+        self.vars["step07_resolve_item_key"] = sv("")
+        self.vars["step07_resolve_tags"] = sv("")
+        self.vars["step07_latest_plan"] = sv("")
+
+        self.vars["mcp_remote_transport"].trace_add("write", self._refresh_remote_public_url)
+        self.vars["mcp_remote_public_url"].trace_add("write", lambda *_: None)
+        self._refresh_remote_public_url()
+
+    def _build_layout(self) -> None:
+        root = ttk.Frame(self)
+        root.pack(fill="both", expand=True)
+
+        sidebar = tk.Frame(root, bg="#FFFFFF", width=310, highlightbackground=BORDER, highlightthickness=1)
+        sidebar.pack(side="left", fill="y")
+        sidebar.pack_propagate(False)
+
+        header = tk.Frame(sidebar, bg="#FFFFFF")
+        header.pack(fill="x", padx=18, pady=(18, 10))
+        tk.Label(header, text="ReviewFlow", bg="#FFFFFF", fg=TEXT, font=("Microsoft YaHei UI", 18, "bold")).pack(anchor="w")
+
+        self.step_list = tk.Listbox(
+            sidebar,
+            bg="#FFFFFF",
+            fg=TEXT,
+            selectbackground=LIGHT_BLUE,
+            selectforeground=PRIMARY,
+            activestyle="none",
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            font=("Microsoft YaHei UI", 10),
+            height=20,
+        )
+        self.step_list.pack(fill="both", expand=True, padx=10, pady=(4, 12))
+        for step in WORKFLOW_STEPS:
+            self.step_list.insert("end", f"{step.code}. {step.title}   [{step.status}]")
+        self.step_list.selection_set(self.selected_step_index)
+        self.step_list.bind("<<ListboxSelect>>", self._on_step_select)
+
+        footer = tk.Frame(sidebar, bg="#FFFFFF")
+        footer.pack(fill="x", padx=18, pady=(0, 18))
+        tk.Label(footer, text="当前实现重点：06/07 + Research MCP + 本地 Zotero 同步", bg="#FFFFFF", fg=MUTED, font=("Microsoft YaHei UI", 9), wraplength=260, justify="left").pack(anchor="w")
+
+        main = ttk.Frame(root)
+        main.pack(side="left", fill="both", expand=True)
+
+        topbar = ttk.Frame(main)
+        topbar.pack(fill="x", padx=24, pady=(18, 10))
+        ttk.Label(topbar, text="AI 综述写作全流程工作台", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(topbar, text="每一步显示输入文件、输出文件、AI/本地/人工分工。浅色主题，本地运行。", style="Subtitle.TLabel").pack(anchor="w", pady=(4, 0))
+
+        self._build_mcp_bar(main)
+
+        self.content = ttk.Frame(main)
+        self.content.pack(fill="both", expand=True, padx=24, pady=(0, 16))
+
+    def _on_step_select(self, _event=None) -> None:
+        selection = self.step_list.curselection()
+        if selection:
+            self.selected_step_index = int(selection[0])
+            self._render_step(self.selected_step_index)
+
+    def _clear_content(self) -> None:
+        for child in self.content.winfo_children():
+            child.destroy()
+
+    def _render_step(self, idx: int) -> None:
+        self._clear_content()
+        step = WORKFLOW_STEPS[idx]
+        if step.code == "06":
+            self._render_section_classification(step)
+        elif step.code == "07":
+            self._render_section_materials(step)
+        else:
+            self._render_step_overview(step)
+
+    def _render_step_overview(self, step: WorkflowStep) -> None:
+        card = self._card(self.content)
+        card.pack(fill="both", expand=True)
+        ttk.Label(card, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
+        self._status_badge(card, step.status).pack(anchor="w", pady=(8, 10))
+        self._paragraph(card, step.purpose)
+
+        cols = ttk.Frame(card, style="Card.TFrame")
+        cols.pack(fill="x", pady=(18, 8))
+        self._mini_panel(cols, "AI 负责", step.ai_role).pack(side="left", fill="both", expand=True, padx=(0, 8))
+        self._mini_panel(cols, "本地代码负责", step.local_role).pack(side="left", fill="both", expand=True, padx=8)
+        self._mini_panel(cols, "人工负责", step.human_role).pack(side="left", fill="both", expand=True, padx=(8, 0))
+
+        io = ttk.Frame(card, style="Card.TFrame")
+        io.pack(fill="both", expand=True, pady=(18, 0))
+        left = self._list_panel(io, "本步需要准备的输入文件", step.inputs)
+        right = self._list_panel(io, "本步输出给下一步的文件", step.outputs)
+        left.pack(side="left", fill="both", expand=True, padx=(0, 8))
+        right.pack(side="left", fill="both", expand=True, padx=(8, 0))
+
+        if step.status != "已实现":
+            note = tk.Label(card, text="这个步骤当前是流程占位：GUI 会先帮用户明确文件流，后续再逐步接入本地代码和 AI 任务包。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), wraplength=850, justify="left")
+            note.pack(anchor="w", pady=(18, 0))
+
+    def _render_section_classification(self, step: WorkflowStep) -> None:
+        wrapper = ttk.Frame(self.content)
+        wrapper.pack(fill="both", expand=True)
+
+        top = self._card(wrapper, pad=16)
+        top.pack(fill="x", pady=(0, 12))
+        ttk.Label(top, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
+        self._paragraph(top, "本步只让 GPT Pro 做章节分类判断；本地 GUI 负责生成单次上传任务包、导入并校验 GPT 结果，并在 UI 内一键同步回 Zotero。底层仍保留本地写回包与 *_local_apply.js 作为回退。")
+        flow = tk.Label(
+            top,
+            text="输入：outline + library_tagged → 本地生成 STEP06_FULL_UPLOAD_TO_GPT_PRO.md → GPT Pro 生成 STEP06_FULL_RESULT.csv → 本地合并校验 → 生成 Zotero 本地写回包（JSON + JS）",
+            bg=CARD_BG,
+            fg=PRIMARY,
+            font=("Microsoft YaHei UI", 10, "bold"),
+            wraplength=920,
+            justify="left",
+        )
+        flow.pack(anchor="w", pady=(10, 0))
+
+        body = ttk.Frame(wrapper)
+        body.pack(fill="both", expand=True)
+
+        notebook = ttk.Notebook(body)
+        notebook.pack(fill="both", expand=True)
+
+        tab1 = ttk.Frame(notebook)
+        tab2 = ttk.Frame(notebook)
+        tab3 = ttk.Frame(notebook)
+        tab4 = ttk.Frame(notebook)
+        notebook.add(tab1, text="1 生成 GPT Pro 单次上传包")
+        notebook.add(tab2, text="2 接收并合并 AI 输出")
+        notebook.add(tab3, text="3 Zotero 同步")
+        notebook.add(tab4, text="文件流总览")
+
+        self._render_promptpack_tab(tab1)
+        self._render_merge_tab(tab2)
+        self._render_zotero_tab(tab3)
+        self._render_fileflow_tab(tab4, step)
+
+    def _render_promptpack_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="输入文件", style="SectionTitle.TLabel").pack(anchor="w")
+        self._path_row(card, "大纲文件 outline", "outline", filetypes=(("Text / Markdown", "*.txt *.md"), ("All files", "*.*")))
+        self._path_row(card, "文献库 Excel/CSV", "library", filetypes=(("Excel / CSV", "*.xlsx *.xls *.csv"), ("All files", "*.*")))
+        self._entry_row(card, "Excel Sheet 名称，可留空", "sheet")
+        self._entry_row(card, "每批文献数", "batch_size")
+        self._dir_row(card, "任务包输出目录", "outdir")
+
+        actions = ttk.Frame(card, style="Card.TFrame")
+        actions.pack(fill="x", pady=(14, 10))
+        ttk.Button(actions, text="生成 GPT Pro 单次上传包", style="Primary.TButton", command=self._generate_promptpack).pack(side="left")
+        ttk.Button(actions, text="使用已有 demo_step10", command=self._use_demo_step10).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开任务包文件夹", command=lambda: self._open_path(self.vars["outdir"].get())).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="复制 GPT Pro 操作说明", command=self._copy_gpt_instructions).pack(side="left", padx=(10, 0))
+
+        self.promptpack_status = tk.Label(card, text="等待生成任务包。若项目中已有 runs/demo_step10，可直接使用 demo。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), justify="left", wraplength=900)
+        self.promptpack_status.pack(anchor="w", pady=(6, 8))
+
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_prompt = self._log_box(card, height=8)
+        self._refresh_promptpack_summary()
+
+    def _render_merge_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="GPT Pro 输出文件", style="SectionTitle.TLabel").pack(anchor="w")
+        self._dir_row(card, "AI 输出目录 outputs", "ai_outputs_dir")
+        self._path_row(card, "合并后的分类表", "merged_table", save=True, filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
+
+        actions = ttk.Frame(card, style="Card.TFrame")
+        actions.pack(fill="x", pady=(14, 10))
+        ttk.Button(actions, text="扫描 outputs 文件", command=self._scan_outputs).pack(side="left")
+        ttk.Button(actions, text="合并 AI 输出", style="Primary.TButton", command=self._merge_ai_outputs).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="校验合并表", command=self._validate_ai_table).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开 outputs", command=lambda: self._open_path(self.vars["ai_outputs_dir"].get())).pack(side="left", padx=(10, 0))
+
+        info = tk.Label(
+            card,
+            text="单次上传模式：把 GPT Pro 下载的 STEP06_FULL_RESULT.csv 放入 outputs/。如果单次模式失败，备用分批结果再保存为 batch_001_result.csv、batch_002_result.csv ...。",
+            bg=CARD_BG,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 10),
+            wraplength=900,
+            justify="left",
+        )
+        info.pack(anchor="w", pady=(4, 10))
+
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_merge = self._log_box(card, height=13)
+        self._scan_outputs(silent=True)
+
+    def _render_zotero_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="Zotero 本地同步（默认）", style="SectionTitle.TLabel").pack(anchor="w")
+        self._path_row(card, "config.yaml，可选：只控制标签/笔记规则", "config_path", filetypes=(("YAML", "*.yaml *.yml"), ("All files", "*.*")))
+        self._path_row(card, "AI 分类表", "merged_table", filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
+        self._path_row(card, "Zotero 写回计划 JSON", "zotero_plan", save=True, filetypes=(("JSON", "*.json"), ("All files", "*.*")))
+
+        actions = ttk.Frame(card, style="Card.TFrame")
+        actions.pack(fill="x", pady=(12, 10))
+        ttk.Button(actions, text="生成默认 config.yaml", command=self._write_config).pack(side="left")
+        ttk.Button(actions, text="一键同步回 Zotero", style="Primary.TButton", command=self._sync_zotero_auto).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="仅生成写回包", command=self._sync_zotero).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开写回计划目录", command=lambda: self._open_path(Path(self.vars["zotero_plan"].get()).parent)).pack(side="left", padx=(10, 0))
+
+        tags = tk.Label(
+            card,
+            text="现在默认支持 UI 内一键同步：本地代码先生成 zotero_update_plan.json、preview.html、report.csv 与 *_local_apply.js；在 macOS 上，ReviewFlow 会自动把该脚本注入 Zotero 7 执行。若自动执行失败，仍保留 *_local_apply.js 作为备用。插件继续保留为备用入口。",
+            bg=CARD_BG,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 10),
+            wraplength=900,
+            justify="left",
+        )
+        tags.pack(anchor="w", pady=(4, 10))
+
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_zotero = self._log_box(card, height=12)
+
+    def _render_section_materials(self, step: WorkflowStep) -> None:
+        wrapper = ttk.Frame(self.content)
+        wrapper.pack(fill="both", expand=True)
+        top = self._card(wrapper, pad=16)
+        top.pack(fill="x", pady=(0, 12))
+        ttk.Label(top, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
+        self._paragraph(top, "本步把 06 的章节分类表转成单章节写作素材包。GPT Pro 继续做章节素材分析；当章节文献不足时，可在本页直接走 DOI 全文解析器和本地 library ops queue，让远程 AI 提议补文献、本地执行器下载全文并准备挂回 Zotero。")
+        flow = tk.Label(top, text="输入：outline + library_tagged + step10_ai_classification_merged.csv → 选择章节 → 生成 SECTION_x.x_UPLOAD_TO_GPT_PRO.md → GPT Pro 生成 SECTION_x.x_ANALYSIS_RESULT.csv → 本地合并校验；若文献不足，可额外走 DOI resolver → library ops queue → 本地执行器 → Zotero 附件。", bg=CARD_BG, fg=PRIMARY, font=("Microsoft YaHei UI", 10, "bold"), wraplength=920, justify="left")
+        flow.pack(anchor="w", pady=(10, 0))
+        body = ttk.Frame(wrapper)
+        body.pack(fill="both", expand=True)
+        notebook = ttk.Notebook(body)
+        notebook.pack(fill="both", expand=True)
+        tab1 = ttk.Frame(notebook); tab2 = ttk.Frame(notebook); tab3 = ttk.Frame(notebook); tab4 = ttk.Frame(notebook)
+        notebook.add(tab1, text="1 生成章节材料包")
+        notebook.add(tab2, text="2 接收并校验 GPT 输出")
+        notebook.add(tab3, text="3 补文献与全文解析")
+        notebook.add(tab4, text="文件流总览")
+        self._render_step07_pack_tab(tab1)
+        self._render_step07_outputs_tab(tab2)
+        self._render_step07_queue_tab(tab3)
+        self._render_fileflow_tab(tab4, step)
+
+    def _render_step07_pack_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="输入文件与目标章节", style="SectionTitle.TLabel").pack(anchor="w")
+        self._path_row(card, "大纲文件 outline", "step07_outline", filetypes=(("Text / Markdown", "*.txt *.md"), ("All files", "*.*")))
+        self._path_row(card, "文献库 Excel/CSV", "step07_library", filetypes=(("Excel / CSV", "*.xlsx *.xls *.csv"), ("All files", "*.*")))
+        self._path_row(card, "06 合并分类表", "step07_classification", filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
+        self._entry_row(card, "目标章节号", "step07_section")
+        self._entry_row(card, "Excel Sheet，可留空", "step07_sheet")
+        self._entry_row(card, "max_papers", "step07_max_papers")
+        self._entry_row(card, "备用批次大小", "step07_batch_size")
+        row = ttk.Frame(card, style="Card.TFrame"); row.pack(fill="x", pady=4)
+        tk.Checkbutton(row, text="纳入间接相关文献", variable=self.vars["step07_include_indirect"], bg=CARD_BG, fg=TEXT, activebackground=CARD_BG, selectcolor=CARD_BG).pack(anchor="w")
+        self._dir_row(card, "材料包输出目录", "step07_outdir")
+        actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(14, 10))
+        ttk.Button(actions, text="生成章节材料包", style="Primary.TButton", command=self._generate_step07_pack).pack(side="left")
+        ttk.Button(actions, text="复制 GPT Pro 操作说明", command=self._copy_step07_gpt_instructions).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开材料包目录", command=lambda: self._open_path(self._step07_section_dir())).pack(side="left", padx=(10, 0))
+        self.step07_status = tk.Label(card, text="等待生成章节材料包。请先完成 06 并选择 step10_ai_classification_merged.csv。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), justify="left", wraplength=900)
+        self.step07_status.pack(anchor="w", pady=(6, 8))
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_step07 = self._log_box(card, height=9)
+        self._refresh_step07_summary()
+
+    def _render_step07_outputs_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="GPT Pro 章节分析结果", style="SectionTitle.TLabel").pack(anchor="w")
+        self._dir_row(card, "AI 输出目录 outputs", "step07_outputs_dir")
+        self._path_row(card, "合并后的章节分析表", "step07_merged_analysis", save=True, filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
+        actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(14, 10))
+        ttk.Button(actions, text="扫描 outputs 文件", command=self._scan_step07_outputs).pack(side="left")
+        ttk.Button(actions, text="合并章节分析结果", style="Primary.TButton", command=self._merge_step07_outputs).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="校验章节分析结果", command=self._validate_step07_analysis).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开 outputs", command=lambda: self._open_path(self.vars["step07_outputs_dir"].get())).pack(side="left", padx=(10, 0))
+        info = tk.Label(card, text="把 GPT Pro 下载的 SECTION_x.x_ANALYSIS_RESULT.csv 放入 outputs/。这张表是 08 段落大纲与论点聚类的输入。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), wraplength=900, justify="left")
+        info.pack(anchor="w", pady=(4, 10))
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_step07_merge = self._log_box(card, height=13)
+
+    def _render_step07_queue_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="DOI 全文解析器 + 本地 library ops queue", style="SectionTitle.TLabel").pack(anchor="w")
+        self._entry_row(card, "已有 ZoteroKey，可留空", "step07_resolve_item_key")
+        self._entry_row(card, "DOI", "step07_resolve_doi")
+        self._entry_row(card, "标题，可留空", "step07_resolve_title")
+        self._entry_row(card, "publisher hint，可留空", "step07_resolve_publisher_hint")
+        self._entry_row(card, "目标标签，逗号分隔", "step07_resolve_tags")
+        self._dir_row(card, "queue 根目录", "step07_queue_root")
+        self._dir_row(card, "浏览器 profile 目录", "step07_browser_profile_dir")
+        self._path_row(card, "最近生成的 plan", "step07_latest_plan", filetypes=(("JSON", "*.json"), ("All files", "*.*")))
+        actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(14, 10))
+        ttk.Button(actions, text="解析 DOI 路径", command=self._step07_resolve_fulltext).pack(side="left")
+        ttk.Button(actions, text="生成补文献入库提议", command=self._step07_propose_ingest).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="生成全文获取提议", style="Primary.TButton", command=self._step07_propose_fulltext).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="扫描 queue", command=self._step07_scan_queue).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="执行并自动挂回 Zotero", style="Primary.TButton", command=lambda: self._step07_execute_queue_plan(auto_apply=True)).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="仅执行到 bundle", command=lambda: self._step07_execute_queue_plan(auto_apply=False)).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开 queue", command=lambda: self._open_path(self.vars["step07_queue_root"].get())).pack(side="left", padx=(10, 0))
+        info = tk.Label(card, text="远程 / 本地 AI 先生成 proposal plan。本地执行器会完成 DOI 解析、OA / Crossref / Elsevier / browser route 选择、下载全文，并在 macOS 上直接触发 Zotero 自动挂回；如果自动执行失败，仍会保留 local_apply_bundle.js 作为备用。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), wraplength=900, justify="left")
+        info.pack(anchor="w", pady=(4, 10))
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_step07_queue = self._log_box(card, height=12)
+    def _render_fileflow_tab(self, parent: ttk.Frame, step: WorkflowStep) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="本步骤文件流", style="SectionTitle.TLabel").pack(anchor="w")
+        self._paragraph(card, "这个页面用于提醒用户：每一步结束时必须留下哪些文件，才能进入下一步。")
+        io = ttk.Frame(card, style="Card.TFrame")
+        io.pack(fill="both", expand=True, pady=(12, 0))
+        self._list_panel(io, "输入文件", step.inputs).pack(side="left", fill="both", expand=True, padx=(0, 8))
+        self._list_panel(io, "输出文件", step.outputs).pack(side="left", fill="both", expand=True, padx=(8, 0))
+
+        manifest = tk.Label(
+            card,
+            text="建议项目后续加入 manifest.json：记录每个输出文件来自哪一步、用的哪个 prompt、哪个 AI 模型、是否经过人工复核。GUI 可读取 manifest 自动判断下一步是否可开始。",
+            bg=CARD_BG,
+            fg=PRIMARY,
+            font=("Microsoft YaHei UI", 10, "bold"),
+            wraplength=900,
+            justify="left",
+        )
+        manifest.pack(anchor="w", pady=(18, 0))
+
+    def _card(self, parent: tk.Widget, pad: int = 20) -> tk.Frame:
+        # A plain tk.Frame is used here so the card border/background stays visible
+        # across Windows, macOS, and Linux Tk themes. Child widgets are packed
+        # directly into this frame.
+        return tk.Frame(
+            parent,
+            bg=CARD_BG,
+            padx=pad,
+            pady=pad,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+
+    def _mini_panel(self, parent: tk.Widget, title: str, text: str) -> tk.Frame:
+        f = tk.Frame(parent, bg="#F9FAFB", highlightbackground=BORDER, highlightthickness=1)
+        tk.Label(f, text=title, bg="#F9FAFB", fg=TEXT, font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        tk.Label(f, text=text, bg="#F9FAFB", fg=MUTED, font=("Microsoft YaHei UI", 9), wraplength=250, justify="left").pack(anchor="w", padx=12, pady=(0, 12))
+        return f
+
+    def _list_panel(self, parent: tk.Widget, title: str, items: tuple[str, ...]) -> tk.Frame:
+        f = tk.Frame(parent, bg="#F9FAFB", highlightbackground=BORDER, highlightthickness=1)
+        tk.Label(f, text=title, bg="#F9FAFB", fg=TEXT, font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", padx=12, pady=(10, 6))
+        for item in items:
+            tk.Label(f, text=f"• {item}", bg="#F9FAFB", fg=TEXT, font=("Microsoft YaHei UI", 9), wraplength=420, justify="left").pack(anchor="w", padx=12, pady=2)
+        return f
+
+    def _paragraph(self, parent: tk.Widget, text: str) -> None:
+        tk.Label(parent, text=text, bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), wraplength=940, justify="left").pack(anchor="w", pady=(8, 0))
+
+    def _status_badge(self, parent: tk.Widget, status: str) -> tk.Label:
+        color = SUCCESS if status == "已实现" else WARNING if status == "下一步建议" else MUTED
+        return tk.Label(parent, text=status, bg="#F3F4F6", fg=color, font=("Microsoft YaHei UI", 9, "bold"), padx=10, pady=4)
+
+    def _log_box(self, parent: tk.Widget, height: int = 8) -> ScrolledText:
+        box = ScrolledText(parent, height=height, bg="#0F172A", fg="#E5E7EB", insertbackground="#E5E7EB", relief="flat", font=("Consolas", 9), wrap="word")
+        box.pack(fill="both", expand=True)
+        return box
+
+    def _mcp_default_path(self, transport: str) -> str:
+        return "/mcp" if (transport or "").strip() == "streamable-http" else "/sse/"
+
+    def _normalize_public_mcp_url(self, value: str, transport: str) -> str:
+        raw = (value or "").strip() or "https://mcp.cayflower.top"
+        path = self._mcp_default_path(transport)
+        parsed = urlsplit(raw)
+        if not parsed.scheme:
+            # treat bare host or host/path as https
+            raw = "https://" + raw.lstrip("/")
+            parsed = urlsplit(raw)
+        base_path = parsed.path or ""
+        normalized_path = path
+        if base_path and base_path not in {"/mcp", "/mcp/", "/sse", "/sse/", ""}:
+            # preserve custom non-MCP prefixes, but replace terminal MCP segment if present
+            lowered = base_path.lower().rstrip("/")
+            if lowered.endswith("/mcp") or lowered.endswith("/sse"):
+                normalized_path = base_path[: base_path.rfind("/")] + path
+            else:
+                normalized_path = base_path.rstrip("/") + path
+        normalized = urlunsplit((parsed.scheme or "https", parsed.netloc, normalized_path, "", ""))
+        return normalized
+
+    def _refresh_remote_public_url(self, *_args) -> None:
+        try:
+            current = self.vars["mcp_remote_public_url"].get()
+            transport = self.vars["mcp_remote_transport"].get()
+            normalized = self._normalize_public_mcp_url(current, transport)
+            if normalized != current:
+                self.vars["mcp_remote_public_url"].set(normalized)
+        except Exception:
+            pass
+
+    def _build_mcp_bar(self, parent: tk.Widget) -> None:
+        bar = self._card(parent, pad=10)
+        bar.pack(fill="x", padx=24, pady=(0, 12))
+        row = ttk.Frame(bar, style="Card.TFrame")
+        row.pack(fill="x")
+        self._mcp_switch_row(row, "本地 MCP", "mcp_local_enabled", lambda: self._open_mcp_settings_dialog("local"), self._copy_local_mcp_command).pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self._mcp_switch_row(row, "远程 MCP", "mcp_remote_enabled", lambda: self._open_mcp_settings_dialog("remote"), self._copy_remote_mcp_url).pack(side="left", fill="x", expand=True, padx=(8, 0))
+
+    def _mcp_switch_row(self, parent: tk.Widget, title: str, enabled_key: str, settings_cmd, copy_cmd) -> tk.Frame:
+        f = tk.Frame(parent, bg="#F9FAFB", highlightbackground=BORDER, highlightthickness=1)
+        inner = tk.Frame(f, bg="#F9FAFB")
+        inner.pack(fill="x", padx=10, pady=8)
+        tk.Label(inner, text=title, bg="#F9FAFB", fg=TEXT, font=("Microsoft YaHei UI", 10, "bold")).pack(side="left")
+        tk.Checkbutton(inner, text="开", variable=self.vars[enabled_key], indicatoron=False, width=4, bg="#E5E7EB", fg=TEXT, activebackground=LIGHT_BLUE, selectcolor=LIGHT_BLUE, relief="flat", bd=0).pack(side="left", padx=(8, 0))
+        ttk.Button(inner, text="设置", command=settings_cmd).pack(side="right")
+        ttk.Button(inner, text="复制", command=copy_cmd).pack(side="right", padx=(0, 8))
+        return f
+
+    def _open_mcp_settings_dialog(self, kind: str) -> None:
+        win = tk.Toplevel(self)
+        win.title("MCP 设置")
+        win.transient(self)
+        win.grab_set()
+        win.configure(bg=APP_BG)
+        win.resizable(False, False)
+        card = self._card(win, pad=16)
+        card.pack(fill="both", expand=True, padx=16, pady=16)
+        is_remote = kind == "remote"
+        ttk.Label(card, text=("远程 MCP 设置" if is_remote else "本地 MCP 设置"), style="SectionTitle.TLabel").pack(anchor="w")
+        prefix = "mcp_remote_" if is_remote else "mcp_local_"
+        self._combo_row(card, "Transport", prefix + "transport", ("sse", "streamable-http"))
+        self._entry_row(card, "Host", prefix + "host")
+        self._entry_row(card, "Port", prefix + "port")
+        if is_remote:
+            self._entry_row(card, "Public URL", prefix + "public_url")
+        btns = ttk.Frame(card, style="Card.TFrame")
+        btns.pack(fill="x", pady=(12, 0))
+        ttk.Button(btns, text="复制启动命令", command=(self._copy_remote_mcp_command if is_remote else self._copy_local_mcp_command)).pack(side="left")
+        if is_remote:
+            ttk.Button(btns, text="复制 Connector URL", command=self._copy_remote_mcp_url).pack(side="left", padx=(10, 0))
+        ttk.Button(btns, text="关闭", command=win.destroy).pack(side="right")
+
+    def _path_row(self, parent: tk.Widget, label: str, key: str, save: bool = False, filetypes=(('All files', '*.*'),)) -> None:
+        row = ttk.Frame(parent, style="Card.TFrame")
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text=label, bg=CARD_BG, fg=TEXT, font=("Microsoft YaHei UI", 10), width=20, anchor="w").pack(side="left")
+        ttk.Entry(row, textvariable=self.vars[key]).pack(side="left", fill="x", expand=True, padx=(8, 8))
+        if save:
+            cmd = lambda: self._choose_save_file(key, filetypes)
+        else:
+            cmd = lambda: self._choose_file(key, filetypes)
+        ttk.Button(row, text="选择", command=cmd).pack(side="left")
+
+    def _dir_row(self, parent: tk.Widget, label: str, key: str) -> None:
+        row = ttk.Frame(parent, style="Card.TFrame")
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text=label, bg=CARD_BG, fg=TEXT, font=("Microsoft YaHei UI", 10), width=20, anchor="w").pack(side="left")
+        ttk.Entry(row, textvariable=self.vars[key]).pack(side="left", fill="x", expand=True, padx=(8, 8))
+        ttk.Button(row, text="选择", command=lambda: self._choose_dir(key)).pack(side="left")
+
+    def _entry_row(self, parent: tk.Widget, label: str, key: str, show: str | None = None) -> None:
+        row = ttk.Frame(parent, style="Card.TFrame")
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text=label, bg=CARD_BG, fg=TEXT, font=("Microsoft YaHei UI", 10), width=20, anchor="w").pack(side="left")
+        kwargs = {"textvariable": self.vars[key]}
+        if show:
+            kwargs["show"] = show
+        ttk.Entry(row, **kwargs).pack(side="left", fill="x", expand=True, padx=(8, 8))
+
+    def _combo_row(self, parent: tk.Widget, label: str, key: str, values: tuple[str, ...]) -> None:
+        row = ttk.Frame(parent, style="Card.TFrame")
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text=label, bg=CARD_BG, fg=TEXT, font=("Microsoft YaHei UI", 10), width=20, anchor="w").pack(side="left")
+        ttk.Combobox(row, textvariable=self.vars[key], values=values, state="readonly").pack(side="left", fill="x", expand=True, padx=(8, 8))
+
+    def _choose_file(self, key: str, filetypes) -> None:
+        path = filedialog.askopenfilename(filetypes=filetypes)
+        if path:
+            self.vars[key].set(path)
+
+    def _choose_save_file(self, key: str, filetypes) -> None:
+        path = filedialog.asksaveasfilename(filetypes=filetypes)
+        if path:
+            self.vars[key].set(path)
+
+    def _choose_dir(self, key: str) -> None:
+        path = filedialog.askdirectory()
+        if path:
+            self.vars[key].set(path)
+
+    def _append_log(self, box: ScrolledText | None, msg: str) -> None:
+        if box is None:
+            return
+        ts = datetime.now().strftime("%H:%M:%S")
+        box.insert("end", f"[{ts}] {msg}\n")
+        box.see("end")
+        box.update_idletasks()
+
+    def _safe(self, logbox: ScrolledText | None, func, success_msg: str = "完成") -> None:
+        try:
+            func()
+            self._append_log(logbox, success_msg)
+        except Exception as exc:
+            detail = traceback.format_exc()
+            self._append_log(logbox, f"ERROR: {exc}\n{detail}")
+            messagebox.showerror("运行失败", f"{exc}\n\n详情已写入日志。")
+
+    def _generate_promptpack(self) -> None:
+        def run() -> None:
+            outline = self.vars["outline"].get().strip()
+            library = self.vars["library"].get().strip()
+            outdir = self.vars["outdir"].get().strip()
+            if not outline or not Path(outline).exists():
+                raise FileNotFoundError("请先选择 outline 文件。")
+            if not library or not Path(library).exists():
+                raise FileNotFoundError("请先选择文献库 Excel/CSV 文件。已有 demo 任务包可点击“使用已有 demo_step10”。")
+            batch_size = int(self.vars["batch_size"].get().strip() or "50")
+            sheet = self.vars["sheet"].get().strip() or None
+            out = make_promptpack(outline, library, outdir, sheet=sheet, batch_size=batch_size)
+            self.vars["outdir"].set(str(out))
+            self.vars["ai_outputs_dir"].set(str(out / "outputs"))
+            self.vars["merged_table"].set(str(out / "step10_ai_classification_merged.csv"))
+            self.vars["sync_report"].set(str(out / "sync_report_dryrun.csv"))
+            self.vars["zotero_plan"].set(str(out / "zotero_plan" / "zotero_update_plan.json"))
+            self._write_manifest(Path(out), "promptpack_generated", {"outline": outline, "library": library, "batch_size": batch_size, "sheet": sheet})
+            self._refresh_promptpack_summary()
+            self._append_log(self.log_prompt, f"任务包已生成：{out}")
+        self._safe(self.log_prompt, run)
+
+    def _use_demo_step10(self) -> None:
+        demo = Path("runs/demo_step10")
+        if not demo.exists():
+            messagebox.showwarning("未找到 demo_step10", "当前项目目录下没有 runs/demo_step10。")
+            return
+        self.vars["outdir"].set(str(demo))
+        self.vars["outline"].set(str(demo / "outline.md"))
+        self.vars["ai_outputs_dir"].set(str(demo / "outputs"))
+        self.vars["merged_table"].set(str(demo / "step10_ai_classification_merged.csv"))
+        self.vars["sync_report"].set(str(demo / "sync_report_dryrun.csv"))
+        self.vars["zotero_plan"].set(str(demo / "zotero_plan" / "zotero_update_plan.json"))
+        self._refresh_promptpack_summary()
+        self._append_log(self.log_prompt, "已切换到 runs/demo_step10。")
+
+    def _refresh_promptpack_summary(self) -> None:
+        if not hasattr(self, "promptpack_status"):
+            return
+        outdir = Path(self.vars["outdir"].get() or "")
+        full_upload = outdir / "upload_to_gpt" / "STEP06_FULL_UPLOAD_TO_GPT_PRO.md"
+        full_zip = outdir / "upload_to_gpt" / "STEP06_FULL_UPLOAD_TO_GPT_PRO.zip"
+        prompts = sorted((outdir / "batches").glob("batch_*_prompt.md")) if outdir.exists() else []
+        papers = outdir / "all_papers_for_gpt_pro.jsonl"
+        if full_upload.exists():
+            msg = (
+                "已生成 GPT Pro 单次上传包。下一步：只上传 upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md，"
+                "并粘贴“复制 GPT Pro 操作说明”里的提示词。GPT Pro 应返回 STEP06_FULL_RESULT.csv，下载后放到 outputs/。"
+            )
+            msg += f"\n单次上传文件：{full_upload}"
+            if full_zip.exists():
+                msg += f"\n备用 zip：{full_zip}"
+            if papers.exists():
+                msg += f"\n原始文献清单：{papers}"
+            if prompts:
+                msg += f"\n备用分批 prompt：{len(prompts)} 个，可在单次模式失败时使用。"
+        elif prompts:
+            msg = f"已发现 {len(prompts)} 个 GPT Pro 批次 prompt。可分批上传；建议优先重新生成单次上传包。"
+        else:
+            msg = "等待生成任务包。若项目中已有 runs/demo_step10，可直接使用 demo。"
+        self.promptpack_status.configure(text=msg)
+
+    def _copy_gpt_instructions(self) -> None:
+        outdir = self.vars["outdir"].get().strip() or "runs/section_classification"
+        upload_file = f"{outdir}/upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md"
+        result_file = f"{outdir}/outputs/STEP06_FULL_RESULT.csv"
+        text = f"""请读取我刚上传的 `STEP06_FULL_UPLOAD_TO_GPT_PRO.md`，并严格执行其中的 ReviewFlow Step 06 文献智能分类任务。
+
+本次我希望只上传一次、下载一次。请完成文件中的全部论文分类后，生成一个可下载的 CSV 文件，文件名必须为：
+
+STEP06_FULL_RESULT.csv
+
+请严格遵守以下要求：
+
+1. 不要联网补充事实；只根据上传文件中的大纲、标题、摘要和相关性等级判断。
+2. 不要要求读取任何本地路径；你能使用的全部材料都已经在上传文件中。
+3. 输出 CSV 表头必须完全等于上传文件中规定的表头。
+4. 必须处理全部论文，不得遗漏、不得合并、不得改动行顺序。
+5. 每行的任务ID、总序号、编号、ZoteroKey 必须逐字照抄上传文件。
+6. 最直接相关章节只能从上传文件的“可用章节号”中选择；D 级或明显无关文献填“无”。
+7. 输出前请自检：行数、RE编号、ZoteroKey、章节号、置信度格式是否正确。
+8. 如果当前界面能生成下载文件，请只提供 `STEP06_FULL_RESULT.csv` 的下载链接和一句“已生成”。不要额外解释。
+9. 如果当前界面不能生成下载文件，请只输出一个完整 CSV 代码块，不要输出 Markdown 表格，不要输出解释。
+
+我本地会把结果保存到：
+{result_file}
+
+本地上传文件路径仅供我定位文件，不需要你读取：
+{upload_file}
+"""
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        messagebox.showinfo("已复制", "GPT Pro 单次上传操作说明已复制到剪贴板。")
+
+    def _copy_local_mcp_command(self) -> None:
+        transport = self.vars["mcp_local_transport"].get().strip() or "sse"
+        host = self.vars["mcp_local_host"].get().strip() or "127.0.0.1"
+        port = self.vars["mcp_local_port"].get().strip() or "8020"
+        text = f"cd {self.project_root}\nsource .venv/bin/activate\nsource .env.local\nreviewflow-research-mcp --profile local --transport {transport} --host {host} --port {port}"
+        self.clipboard_clear(); self.clipboard_append(text); messagebox.showinfo("已复制", "本地 MCP 启动命令已复制到剪贴板。")
+
+    def _copy_remote_mcp_command(self) -> None:
+        transport = self.vars["mcp_remote_transport"].get().strip() or "sse"
+        host = self.vars["mcp_remote_host"].get().strip() or "10.77.0.2"
+        port = self.vars["mcp_remote_port"].get().strip() or "8021"
+        text = f"cd {self.project_root}\nsource .venv/bin/activate\nsource .env.local\nreviewflow-research-mcp --profile public --transport {transport} --host {host} --port {port}"
+        self.clipboard_clear(); self.clipboard_append(text); messagebox.showinfo("已复制", "远程 MCP 启动命令已复制到剪贴板。")
+
+    def _copy_remote_mcp_url(self) -> None:
+        self._refresh_remote_public_url()
+        text = self.vars["mcp_remote_public_url"].get().strip() or self._normalize_public_mcp_url("https://mcp.cayflower.top", self.vars["mcp_remote_transport"].get())
+        self.clipboard_clear(); self.clipboard_append(text); messagebox.showinfo("已复制", "ChatGPT Connector URL 已复制到剪贴板。")
+
+    def _scan_outputs(self, silent: bool = False) -> list[str]:
+        outdir = Path(self.vars["ai_outputs_dir"].get().strip() or "")
+        full_paths = sorted(glob.glob(str(outdir / "STEP06_FULL_RESULT.csv"))) + sorted(glob.glob(str(outdir / "STEP06_FULL_RESULT.md")))
+        if full_paths:
+            paths = full_paths
+        else:
+            paths = sorted(glob.glob(str(outdir / "batch_*_result.csv"))) + sorted(glob.glob(str(outdir / "batch_*_result.md")))
+        if hasattr(self, "log_merge") and not silent:
+            if paths:
+                mode = "单次上传结果" if full_paths else "分批结果"
+                self._append_log(self.log_merge, f"发现 {len(paths)} 个 AI 输出文件（{mode}）：")
+                for p in paths:
+                    self._append_log(self.log_merge, f"- {p}")
+            else:
+                self._append_log(self.log_merge, f"未发现 STEP06_FULL_RESULT.csv 或 batch_*_result.csv / .md：{outdir}")
+        return paths
+
+    def _merge_ai_outputs(self) -> None:
+        def run() -> None:
+            paths = self._scan_outputs(silent=True)
+            if not paths:
+                raise FileNotFoundError("outputs 目录没有 STEP06_FULL_RESULT.csv，也没有 batch_*_result.csv 或 .md。")
+            out = merge_ai_outputs(paths, self.vars["merged_table"].get().strip())
+            self._append_log(self.log_merge, f"已合并 {len(paths)} 个文件 → {out}")
+            self._write_manifest(Path(out).parent, "ai_outputs_merged", {"inputs": paths, "merged_table": str(out)})
+        self._safe(self.log_merge, run)
+
+    def _validate_ai_table(self) -> None:
+        def run() -> None:
+            table = self.vars["merged_table"].get().strip()
+            outline = self.vars["outline"].get().strip() or None
+            if not Path(table).exists():
+                raise FileNotFoundError("找不到合并后的 AI 分类表。")
+            manifest = Path(self.vars["outdir"].get().strip() or "") / "step06_manifest.json"
+            warnings = validate_ai_table(table, outline=outline, manifest=manifest if manifest.exists() else None)
+            if warnings:
+                self._append_log(self.log_merge, "校验发现问题：")
+                for w in warnings:
+                    self._append_log(self.log_merge, f"- {w}")
+                messagebox.showwarning("校验发现问题", "发现校验警告，请查看日志。建议让 GPT Pro 修正对应批次。")
+            else:
+                self._append_log(self.log_merge, "OK：编号、ZoteroKey、章节号格式通过校验。")
+                messagebox.showinfo("校验通过", "AI 分类表校验通过。")
+        self._safe(self.log_merge, run)
+
+    def _write_config(self) -> None:
+        path = Path(self.vars["config_path"].get().strip() or "config.yaml")
+        text = '# ReviewFlow Step 06 local-first sync configuration\n# 本文件只控制标签、笔记和列名映射；不需要 Zotero API Key 或 library_id。\n\nsync:\n  direct_tag_prefix: "#"\n  indirect_tag_prefix: "##"\n  add_ref_id_tag: true\n  write_note: true\n  note_title: "AI章节分类记录"\n  review_tag: "AI分类待复核"\n  unrelated_tag: "无关"\n  unclassified_tag: "未分类"\n  low_confidence_threshold: 0.65\n  replace_existing_classification_tags: true\n  remove_tag_patterns:\n    - "^RE\\d+"\n    - "^#{1,2}\\d+(?:\\.\\d+)*$"\n    - "^AI分类待复核$"\n    - "^无关$"\n    - "^未分类$"\n\ncolumns:\n  ref_id: ["编号", "RE编号", "ref_id", "Reference ID"]\n  zotero_key: ["ZoteroKey", "Zotero Key", "Key", "item_key", "zotero_item_key"]\n  direct: ["最直接相关章节", "直接相关章节", "direct_section", "primary_section"]\n  indirect: ["间接相关章节", "次要相关章节", "indirect_section", "secondary_section"]\n  contribution: ["核心贡献与应用点", "核心贡献", "contribution"]\n  confidence: ["置信度", "confidence", "score"]\n  reason: ["分类理由", "判断依据", "reason", "evidence"]\n'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        self._append_log(self.log_zotero, f"已写入本地同步配置：{path}")
+        messagebox.showinfo("已写入", f"本地同步配置文件已写入：{path}\n\n该文件不包含 Zotero API Key 或 library_id。")
+
+    def _build_step10_zotero_bundle(self) -> dict[str, Path]:
+        table = self.vars["merged_table"].get().strip()
+        config = self.vars["config_path"].get().strip()
+        out_json = Path(self.vars["zotero_plan"].get().strip() or "runs/section_classification/zotero_plan/zotero_update_plan.json")
+        if not Path(table).exists():
+            raise FileNotFoundError("找不到 AI 分类表。")
+        config_path = Path(config) if config and Path(config).exists() else None
+        out_preview = out_json.with_name(out_json.stem + "_preview.html")
+        out_report = out_json.with_name(out_json.stem + "_report.csv")
+        out_js = Path(self.vars["zotero_local_js"].get().strip() or str(out_json.with_name(out_json.stem + "_local_apply.js")))
+        from reviewflow.zotero.local_sync import make_local_write_bundle
+        bundle = make_local_write_bundle(table, config_path=config_path, out_json=out_json, out_preview=out_preview, out_report=out_report, out_js=out_js)
+        self.vars["zotero_plan"].set(str(bundle["update_plan_json"]))
+        self.vars["zotero_local_js"].set(str(bundle["local_apply_js"]))
+        self._append_log(self.log_zotero, "已生成 Zotero 本地写回包。")
+        self._append_log(self.log_zotero, f"Update plan: {bundle['update_plan_json']}")
+        self._append_log(self.log_zotero, f"Preview HTML: {bundle['preview_html']}")
+        self._append_log(self.log_zotero, f"CSV report: {bundle['report_csv']}")
+        self._append_log(self.log_zotero, f"Local apply JS: {bundle['local_apply_js']}")
+        self._write_manifest(Path(bundle["update_plan_json"]).parent, "zotero_local_bundle_generated", {"ai_table": table, "plan": str(bundle['update_plan_json']), "preview": str(bundle['preview_html']), "report": str(bundle['report_csv']), "js": str(bundle['local_apply_js'])})
+        return bundle
+
+    def _sync_zotero(self) -> None:
+        self._safe(self.log_zotero, self._build_step10_zotero_bundle)
+
+    def _sync_zotero_auto(self) -> None:
+        def run() -> None:
+            bundle = self._build_step10_zotero_bundle()
+            result = auto_apply_js_in_zotero(bundle["local_apply_js"])
+            self._append_log(self.log_zotero, f"Auto apply: {result.ok} - {result.message}")
+            if result.stdout:
+                self._append_log(self.log_zotero, result.stdout)
+            if result.stderr:
+                self._append_log(self.log_zotero, result.stderr)
+            if result.ok:
+                messagebox.showinfo("已触发同步", "ReviewFlow 已在 UI 内触发 Zotero 自动同步。\n\n若未看到结果，请确认 Zotero 正在运行，并已为 Terminal / ReviewFlow 授予辅助功能权限。")
+            else:
+                messagebox.showwarning("自动同步未完成", result.message + "\n\n已保留 *_local_apply.js 作为备用。")
+        self._safe(self.log_zotero, run)
+
+    def _step07_section_dir(self) -> Path:
+        section = self.vars["step07_section"].get().strip() or "2.1"
+        return Path(self.vars["step07_outdir"].get().strip() or "runs/section_materials") / section_slug(section)
+
+    def _refresh_step07_summary(self) -> None:
+        if not hasattr(self, "step07_status"):
+            return
+        section = self.vars["step07_section"].get().strip() or "2.1"
+        sec_dir = self._step07_section_dir()
+        prefix = section_prefix(section)
+        upload = sec_dir / f"{prefix}_UPLOAD_TO_GPT_PRO.md"
+        result = sec_dir / "outputs" / f"{prefix}_ANALYSIS_RESULT.csv"
+        if upload.exists():
+            msg = f"已生成 {section} 章节材料包。下一步：上传 {upload.name}，粘贴 GPT Pro 操作说明，下载 {result.name} 后放入 outputs/。\n上传文件：{upload}\n预期结果：{result}"
+        else:
+            msg = "等待生成章节材料包。请先完成 06，并选择 step10_ai_classification_merged.csv。"
+        self.step07_status.configure(text=msg)
+
+    def _generate_step07_pack(self) -> None:
+        def run() -> None:
+            outline = self.vars["step07_outline"].get().strip()
+            library = self.vars["step07_library"].get().strip()
+            classification = self.vars["step07_classification"].get().strip()
+            outdir = self.vars["step07_outdir"].get().strip()
+            section = self.vars["step07_section"].get().strip()
+            if not outline or not Path(outline).exists():
+                raise FileNotFoundError("请先选择 outline 文件。")
+            if not library or not Path(library).exists():
+                raise FileNotFoundError("请先选择文献库 Excel/CSV 文件。")
+            if not classification or not Path(classification).exists():
+                raise FileNotFoundError("请先选择 06 生成的 step10_ai_classification_merged.csv。")
+            if not section:
+                raise ValueError("请填写目标章节号，例如 2.1。")
+            sheet = self.vars["step07_sheet"].get().strip() or None
+            max_papers = int(self.vars["step07_max_papers"].get().strip() or "80")
+            batch_size = int(self.vars["step07_batch_size"].get().strip() or "50")
+            include_indirect = bool(self.vars["step07_include_indirect"].get())
+            result = make_section_pack(outline, library, classification, outdir, section=section, sheet=sheet, include_indirect=include_indirect, max_papers=max_papers, batch_size=batch_size)
+            prefix = section_prefix(section)
+            self.vars["step07_outputs_dir"].set(str(result.section_dir / "outputs"))
+            self.vars["step07_merged_analysis"].set(str(result.section_dir / f"{prefix}_analysis_merged.csv"))
+            self._append_log(self.log_step07, f"材料包已生成：{result.section_dir}")
+            self._append_log(self.log_step07, f"上传文件：{result.upload_file}")
+            self._append_log(self.log_step07, f"纳入/候选/省略：{result.selected_count}/{result.candidate_count}/{result.omitted_count}")
+            self._write_manifest(result.section_dir, "step07_section_pack_generated", {"section": section, "upload_file": str(result.upload_file), "selected_count": result.selected_count})
+            self._refresh_step07_summary()
+        self._safe(self.log_step07 if hasattr(self, "log_step07") else None, run)
+
+    def _copy_step07_gpt_instructions(self) -> None:
+        section = self.vars["step07_section"].get().strip() or "2.1"
+        prefix = section_prefix(section)
+        sec_dir = self._step07_section_dir()
+        upload_name = f"{prefix}_UPLOAD_TO_GPT_PRO.md"
+        result_name = f"{prefix}_ANALYSIS_RESULT.csv"
+        text = f"""请读取我刚上传的 `{upload_name}`，并严格执行其中的 ReviewFlow Step 07 单章节文献素材分析任务。
+
+本次我希望只上传一次、下载一次。请完成文件中的全部文献分析后，生成一个可下载的 CSV 文件，文件名必须为：
+
+{result_name}
+
+请严格遵守以下要求：
+
+1. 不要联网补充事实；只根据上传文件中的完整大纲、目标章节、标题、摘要和 Step06 分类信息判断。
+2. 不要要求读取任何本地路径；你能使用的全部材料都已经在上传文件中。
+3. 这一步不是写正式正文，也不是生成段落大纲；只做逐篇文献的素材分析。
+4. 输出 CSV 表头必须完全等于上传文件中规定的表头。
+5. 必须处理全部文献，不得遗漏、不得合并、不得改动行顺序。
+6. 每行的任务ID、章节号、总序号、编号、ZoteroKey、关联类型必须逐字照抄上传文件。
+7. “可引用的关键论据或数据”必须来自标题、摘要或 Step06 分类信息；摘要不足时写明“建议人工读全文核对”，不要编造。
+8. 如果当前界面能生成下载文件，请只提供 `{result_name}` 的下载链接和一句“已生成”。不要额外解释。
+9. 如果当前界面不能生成下载文件，请只输出一个完整 CSV 代码块，不要输出 Markdown 表格，不要输出解释。
+
+我本地会把结果保存到：
+{sec_dir / 'outputs' / result_name}
+
+本地上传文件路径仅供我定位文件，不需要你读取：
+{sec_dir / upload_name}
+"""
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        messagebox.showinfo("已复制", "Step 07 GPT Pro 操作说明已复制到剪贴板。")
+
+    def _scan_step07_outputs(self, silent: bool = False) -> list[str]:
+        outdir = Path(self.vars["step07_outputs_dir"].get().strip() or "")
+        section = self.vars["step07_section"].get().strip() or "2.1"
+        prefix = section_prefix(section)
+        full_paths = sorted(glob.glob(str(outdir / f"{prefix}_ANALYSIS_RESULT.csv"))) + sorted(glob.glob(str(outdir / f"{prefix}_ANALYSIS_RESULT.md")))
+        if full_paths:
+            paths = full_paths
+        else:
+            paths = sorted(glob.glob(str(outdir / f"{prefix}_B*_ANALYSIS_RESULT.csv"))) + sorted(glob.glob(str(outdir / f"{prefix}_B*_ANALYSIS_RESULT.md")))
+        if hasattr(self, "log_step07_merge") and not silent:
+            if paths:
+                self._append_log(self.log_step07_merge, f"发现 {len(paths)} 个 Step07 AI 输出文件：")
+                for p in paths:
+                    self._append_log(self.log_step07_merge, f"- {p}")
+            else:
+                self._append_log(self.log_step07_merge, f"未发现 {prefix}_ANALYSIS_RESULT.csv 或备用分批结果：{outdir}")
+        return paths
+
+    def _merge_step07_outputs(self) -> None:
+        def run() -> None:
+            paths = self._scan_step07_outputs(silent=True)
+            if not paths:
+                raise FileNotFoundError("outputs 目录没有 Step07 GPT Pro 结果文件。")
+            out = merge_section_outputs(paths, self.vars["step07_merged_analysis"].get().strip())
+            self._append_log(self.log_step07_merge, f"已合并 {len(paths)} 个文件 → {out}")
+            self._write_manifest(Path(out).parent, "step07_ai_outputs_merged", {"inputs": paths, "merged_analysis": str(out)})
+        self._safe(self.log_step07_merge, run)
+
+    def _validate_step07_analysis(self) -> None:
+        def run() -> None:
+            table = self.vars["step07_merged_analysis"].get().strip()
+            if not Path(table).exists():
+                raise FileNotFoundError("找不到合并后的 Step07 章节分析表。")
+            section = self.vars["step07_section"].get().strip() or "2.1"
+            prefix = section_prefix(section)
+            manifest = self._step07_section_dir() / f"{prefix}_manifest.json"
+            warnings = validate_section_analysis(table, manifest=manifest if manifest.exists() else None)
+            if warnings:
+                self._append_log(self.log_step07_merge, "校验发现问题：")
+                for w in warnings:
+                    self._append_log(self.log_step07_merge, f"- {w}")
+                messagebox.showwarning("校验发现问题", "发现校验警告，请查看日志。建议让 GPT Pro 修正或人工补齐。")
+            else:
+                self._append_log(self.log_step07_merge, "OK：章节分析表通过校验，可进入 08 段落大纲与论点聚类。")
+                messagebox.showinfo("校验通过", "Step07 章节分析表校验通过。")
+        self._safe(self.log_step07_merge, run)
+
+    def _step07_resolve_fulltext(self) -> None:
+        def run() -> None:
+            doi = self.vars["step07_resolve_doi"].get().strip()
+            title = self.vars["step07_resolve_title"].get().strip()
+            hint = self.vars["step07_resolve_publisher_hint"].get().strip()
+            if not doi:
+                raise ValueError("请先填写 DOI。")
+            payload = resolve_fulltext(doi, title=title, publisher_hint=hint)
+            queue_root = Path(self.vars["step07_queue_root"].get().strip() or "runs/library_ops_queue")
+            out = queue_root / "last_resolve.json"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._append_log(self.log_step07_queue, f"recommended_route = {payload.get('recommended_route')}")
+            self._append_log(self.log_step07_queue, f"landing_url = {payload.get('landing_url')}")
+            chosen = payload.get('chosen_candidate') or {}
+            if chosen.get('url'):
+                self._append_log(self.log_step07_queue, f"chosen_candidate = {chosen.get('source')} {chosen.get('kind')} -> {chosen.get('url')}")
+            self._append_log(self.log_step07_queue, f"详情已保存：{out}")
+        self._safe(self.log_step07_queue, run)
+
+    def _step07_propose_ingest(self) -> None:
+        def run() -> None:
+            title = self.vars["step07_resolve_title"].get().strip()
+            doi = self.vars["step07_resolve_doi"].get().strip()
+            tags = [x.strip() for x in self.vars["step07_resolve_tags"].get().split(',') if x.strip()]
+            if not title and not doi:
+                raise ValueError("请至少填写标题或 DOI。")
+            path = create_library_ops_plan('ingest_candidate', {"title": title, "doi": doi, "target_tags": tags, "metadata": {}}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
+            self.vars["step07_latest_plan"].set(str(path))
+            self._append_log(self.log_step07_queue, f"已生成 ingest_candidate plan：{path}")
+        self._safe(self.log_step07_queue, run)
+
+    def _step07_propose_fulltext(self) -> None:
+        def run() -> None:
+            doi = self.vars["step07_resolve_doi"].get().strip()
+            title = self.vars["step07_resolve_title"].get().strip()
+            hint = self.vars["step07_resolve_publisher_hint"].get().strip()
+            item_key = self.vars["step07_resolve_item_key"].get().strip()
+            tags = [x.strip() for x in self.vars["step07_resolve_tags"].get().split(',') if x.strip()]
+            if not doi:
+                raise ValueError("请先填写 DOI。")
+            resolution = resolve_fulltext(doi, title=title, publisher_hint=hint)
+            path = create_library_ops_plan('fulltext_fetch', {"item_key": item_key or ((resolution.get('local_match') or {}).get('zotero_key') or ''), "doi": resolution.get('doi') or doi, "title": title or resolution.get('title') or '', "publisher_hint": hint or resolution.get('publisher') or '', "target_tags": tags, "resolution_snapshot": resolution}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
+            self.vars["step07_latest_plan"].set(str(path))
+            self._append_log(self.log_step07_queue, f"已生成 fulltext_fetch plan：{path}")
+            self._append_log(self.log_step07_queue, f"recommended_route = {resolution.get('recommended_route')}")
+        self._safe(self.log_step07_queue, run)
+
+    def _step07_scan_queue(self) -> None:
+        def run() -> None:
+            root = self.vars["step07_queue_root"].get().strip() or 'runs/library_ops_queue'
+            paths = list_library_ops_plans(root=root)
+            if not paths:
+                self._append_log(self.log_step07_queue, 'queue 为空。')
+                return
+            self._append_log(self.log_step07_queue, f'发现 {len(paths)} 个 plan：')
+            for p in paths[-10:]:
+                self._append_log(self.log_step07_queue, f'- {p}')
+            self.vars["step07_latest_plan"].set(str(paths[-1]))
+        self._safe(self.log_step07_queue, run)
+
+    def _step07_execute_queue_plan(self, auto_apply: bool = True) -> None:
+        def run() -> None:
+            plan = self.vars["step07_latest_plan"].get().strip()
+            if not plan or not Path(plan).exists():
+                raise FileNotFoundError("请先选择或生成一个 plan 文件。")
+            artifacts = execute_library_ops_plan(plan, root=self.vars["step07_queue_root"].get().strip() or None, browser_profile_dir=self.vars["step07_browser_profile_dir"].get().strip() or None, auto_apply_zotero=auto_apply)
+            self._append_log(self.log_step07_queue, f"执行目录：{artifacts.execution_dir}")
+            self._append_log(self.log_step07_queue, f"Report：{artifacts.report_json}")
+            if artifacts.downloaded_file:
+                self._append_log(self.log_step07_queue, f"Downloaded：{artifacts.downloaded_file}")
+            if artifacts.apply_js:
+                self._append_log(self.log_step07_queue, f"Apply JS：{artifacts.apply_js}")
+            if artifacts.auto_apply_ok is not None:
+                self._append_log(self.log_step07_queue, f"Auto apply: {artifacts.auto_apply_ok} - {artifacts.auto_apply_message}")
+            if artifacts.apply_instructions:
+                self._append_log(self.log_step07_queue, f"Instructions：{artifacts.apply_instructions}")
+        self._safe(self.log_step07_queue, run)
+
+    def _write_manifest(self, run_dir: Path, event: str, payload: dict) -> None:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        path = run_dir / "manifest.json"
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+        else:
+            data = {}
+        events = data.setdefault("events", [])
+        events.append({"time": datetime.now().isoformat(timespec="seconds"), "event": event, "payload": payload})
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _open_path(self, path_like) -> None:
+        path = Path(path_like or ".")
+        if not path.exists():
+            path.mkdir(parents=True, exist_ok=True) if path.suffix == "" else path.parent.mkdir(parents=True, exist_ok=True)
+        target = str(path)
+        try:
+            if platform.system() == "Windows":
+                os.startfile(target)  # type: ignore[attr-defined]
+            elif platform.system() == "Darwin":
+                subprocess.run(["open", target], check=False)
+            else:
+                subprocess.run(["xdg-open", target], check=False)
+        except Exception as exc:
+            messagebox.showerror("无法打开", str(exc))
+
+
+def main() -> None:
+    app = ReviewFlowApp()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,386 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from reviewflow.connectors.zotero_fulltext import fetch_item_context, format_zotero_item, search_items
+from reviewflow.elsevier.client import ElsevierClient, ElsevierConfigError
+from reviewflow.fulltext import resolve_fulltext
+from reviewflow.library_ops.queue import create_plan, list_plans, load_plan, queue_root, executions_dir, plans_dir
+
+
+def _elsevier_available() -> bool:
+    return bool(os.environ.get("ELSEVIER_API_KEY") or os.environ.get("X_ELS_APIKEY"))
+
+
+def _client_or_none() -> ElsevierClient | None:
+    if not _elsevier_available():
+        return None
+    try:
+        return ElsevierClient()
+    except ElsevierConfigError:
+        return None
+
+
+def _zotero_result(item: dict[str, Any]) -> dict[str, Any]:
+    meta = format_zotero_item(item)
+    title = meta.get("title") or meta.get("zotero_key")
+    abstract = meta.get("abstract") or ""
+    return {
+        "id": f"zotero:{meta.get('zotero_key')}",
+        "title": title,
+        "url": meta.get("url"),
+        "text": "\n".join(
+            x
+            for x in [
+                "Source: Local Zotero",
+                f"Title: {title}",
+                f"Authors: {meta.get('authors')}",
+                f"Year: {meta.get('year')}",
+                f"Publication: {meta.get('publication')}",
+                f"DOI: {meta.get('doi')}",
+                f"Tags: {', '.join(meta.get('tags') or [])}",
+                f"Abstract: {abstract}",
+            ]
+            if x and not x.endswith(": ")
+        ),
+        "metadata": meta,
+    }
+
+
+def _elsevier_result(item: dict[str, Any]) -> dict[str, Any]:
+    source = item.get("source") or "elsevier"
+    doi = item.get("doi") or ""
+    eid = item.get("eid") or ""
+    pii = item.get("pii") or ""
+    if doi:
+        rid = f"{source}:doi:{doi}"
+        url = "https://doi.org/" + doi
+    elif eid:
+        rid = f"{source}:eid:{eid}"
+        url = ""
+    elif pii:
+        rid = f"{source}:pii:{pii}"
+        url = ""
+    else:
+        rid = f"{source}:title:{(item.get('title') or '')[:80]}"
+        url = ""
+    return {
+        "id": rid,
+        "title": item.get("title") or rid,
+        "url": url,
+        "text": "\n".join(
+            x
+            for x in [
+                f"Source: {source}",
+                f"Title: {item.get('title')}",
+                f"Authors: {item.get('authors')}",
+                f"Year: {item.get('year')}",
+                f"Publication: {item.get('publication')}",
+                f"DOI: {doi}",
+                f"EID: {eid}",
+                f"PII: {pii}",
+                f"Cited by: {item.get('citedby_count')}",
+                f"Document type: {item.get('document_type')}",
+            ]
+            if x and not x.endswith(": ")
+        ),
+        "metadata": item,
+    }
+
+
+def _queue_summary(limit: int = 20, plan_type: str | None = None) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for path in list_plans(plan_type=plan_type)[: max(1, limit)]:
+        try:
+            plan = load_plan(path)
+        except Exception as exc:
+            rows.append({"path": str(path), "status": "invalid", "error": str(exc)})
+            continue
+        exec_dir = executions_dir() / str(plan.get("plan_id") or path.stem)
+        report = exec_dir / "execution_report.json"
+        rows.append(
+            {
+                "plan_id": plan.get("plan_id"),
+                "plan_type": plan.get("plan_type"),
+                "created_at": plan.get("created_at"),
+                "doi": plan.get("doi") or "",
+                "title": plan.get("title") or "",
+                "item_key": plan.get("item_key") or "",
+                "plan_path": str(path),
+                "executed": report.exists(),
+                "execution_dir": str(exec_dir) if exec_dir.exists() else "",
+            }
+        )
+    return rows
+
+
+def create_server(profile: str = "local"):
+    try:
+        from fastmcp import FastMCP
+    except ImportError as exc:  # pragma: no cover
+        raise SystemExit("fastmcp is required. Install with: pip install -r requirements-mcp.txt") from exc
+
+    mcp = FastMCP(
+        name="ReviewFlow Research MCP",
+        instructions=(
+            "ReviewFlow research connector. It can search/fetch the user's local Zotero 7 library, "
+            "optionally extract local PDF text, and query Elsevier Scopus/ScienceDirect APIs when configured. "
+            "It can also create local library-ops plans for DOI fulltext resolution, candidate ingestion, tag updates, and PDF attachment."
+        ),
+    )
+
+    @mcp.tool()
+    async def status() -> dict[str, Any]:
+        """Check whether Zotero Local API, Elsevier credentials, and library-ops queue appear available."""
+        out: dict[str, Any] = {
+            "profile": profile,
+            "zotero_local_api": "unknown",
+            "elsevier_api_key": bool(_elsevier_available()),
+            "elsevier_insttoken": bool(os.environ.get("ELSEVIER_INSTTOKEN") or os.environ.get("X_ELS_INSTTOKEN")),
+            "queue_root": str(queue_root()),
+            "browser_profile_dir": os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR", ""),
+            "unpaywall_email": bool(os.environ.get("UNPAYWALL_EMAIL") or os.environ.get("REVIEWFLOW_CONTACT_EMAIL") or os.environ.get("CONTACT_EMAIL")),
+        }
+        try:
+            items = search_items("a", limit=1)
+            out["zotero_local_api"] = "ok"
+            out["zotero_sample_count"] = len(items)
+        except Exception as exc:
+            out["zotero_local_api"] = f"not_available: {exc}"
+        return out
+
+    @mcp.tool()
+    async def search(query: str, limit: int = 10, sources: str = "zotero") -> dict[str, Any]:
+        """Search research sources. sources can be zotero, scopus, sciencedirect, or all."""
+        lim = max(1, min(int(limit or 10), 50))
+        srcs = {s.strip().lower() for s in (sources or "zotero").split(",") if s.strip()}
+        if "all" in srcs:
+            srcs = {"zotero", "scopus", "sciencedirect"}
+        results: list[dict[str, Any]] = []
+        if "zotero" in srcs:
+            try:
+                results.extend(_zotero_result(i) for i in search_items(query, limit=lim))
+            except Exception as exc:
+                results.append({"id": "error:zotero", "title": "Zotero search error", "text": str(exc), "metadata": {"error": str(exc)}})
+        client = _client_or_none()
+        if client and "scopus" in srcs:
+            try:
+                res = client.scopus_search(query, count=lim)
+                results.extend(_elsevier_result(i) for i in res.get("entries", []))
+            except Exception as exc:
+                results.append({"id": "error:scopus", "title": "Scopus search error", "text": str(exc), "metadata": {"error": str(exc)}})
+        if client and "sciencedirect" in srcs:
+            try:
+                res = client.sciencedirect_search(query, count=lim)
+                results.extend(_elsevier_result(i) for i in res.get("entries", []))
+            except Exception as exc:
+                results.append({"id": "error:sciencedirect", "title": "ScienceDirect search error", "text": str(exc), "metadata": {"error": str(exc)}})
+        if not client and ({"scopus", "sciencedirect"} & srcs):
+            results.append({"id": "error:elsevier-not-configured", "title": "Elsevier not configured", "text": "Set ELSEVIER_API_KEY and optionally ELSEVIER_INSTTOKEN on the machine running the MCP server.", "metadata": {}})
+        return {"results": results[: lim * max(1, len(srcs))]}
+
+    @mcp.tool()
+    async def fetch(id: str, include_pdf_text: bool = False, max_chars: int = 40000) -> dict[str, Any]:
+        """Fetch a record by id returned from search. Supports zotero:<key>, scopus:doi:<doi>, sciencedirect:doi:<doi>."""
+        rid = (id or "").strip()
+        if rid.startswith("zotero:"):
+            key = rid.split(":", 1)[1]
+            ctx = fetch_item_context(key, include_pdf_text=include_pdf_text, max_chars=max_chars)
+            meta = ctx.get("metadata") or {}
+            pdf_blocks = []
+            for att in ctx.get("attachments", []):
+                if att.get("pdf_text"):
+                    pdf_blocks.append(f"Attachment {att.get('title')}:\n{att.get('pdf_text')}")
+            text = "\n".join(
+                x
+                for x in [
+                    "Source: Local Zotero",
+                    f"Title: {meta.get('title')}",
+                    f"Authors: {meta.get('authors')}",
+                    f"Year: {meta.get('year')}",
+                    f"Publication: {meta.get('publication')}",
+                    f"DOI: {meta.get('doi')}",
+                    f"Abstract: {meta.get('abstract')}",
+                    "\nNotes:\n" + "\n".join(ctx.get("notes", [])) if ctx.get("notes") else "",
+                    "\nPDF text snippets:\n" + "\n\n".join(pdf_blocks) if pdf_blocks else "",
+                ]
+                if x and not x.endswith(": ")
+            )
+            return {"id": rid, "title": meta.get("title") or key, "url": meta.get("url"), "text": text, "metadata": ctx}
+        client = _client_or_none()
+        if not client:
+            raise ValueError("Elsevier is not configured. Set ELSEVIER_API_KEY and optionally ELSEVIER_INSTTOKEN.")
+        parts = rid.split(":", 2)
+        if len(parts) >= 3 and parts[1] == "doi":
+            doi = parts[2]
+            if parts[0] == "scopus":
+                payload = client.scopus_abstract(doi, identifier_type="doi")
+                return {"id": rid, "title": "Scopus abstract metadata", "text": str(payload)[:max_chars], "metadata": payload}
+            payload = client.article_by_doi(doi, max_chars=max_chars)
+            return {"id": rid, "title": f"ScienceDirect full text for DOI {doi}", "text": payload.get("text", ""), "metadata": payload}
+        if len(parts) >= 3 and parts[1] == "eid":
+            payload = client.scopus_abstract(parts[2], identifier_type="eid")
+            return {"id": rid, "title": "Scopus abstract metadata", "text": str(payload)[:max_chars], "metadata": payload}
+        if len(parts) >= 3 and parts[1] == "pii":
+            payload = client.article_by_pii(parts[2], max_chars=max_chars)
+            return {"id": rid, "title": f"ScienceDirect full text for PII {parts[2]}", "text": payload.get("text", ""), "metadata": payload}
+        raise ValueError("Unsupported id format. Use id returned from search.")
+
+    @mcp.tool()
+    async def zotero_search(query: str, limit: int = 10) -> dict[str, Any]:
+        """Search only local Zotero."""
+        return {"results": [_zotero_result(i) for i in search_items(query, limit=max(1, min(limit, 50)))]}
+
+    @mcp.tool()
+    async def zotero_fetch(key: str, include_pdf_text: bool = False, max_chars: int = 40000) -> dict[str, Any]:
+        """Fetch a local Zotero item by Zotero item key. Optionally extracts local PDF text snippets."""
+        return await fetch(f"zotero:{key}", include_pdf_text=include_pdf_text, max_chars=max_chars)
+
+    @mcp.tool()
+    async def scopus_search(query: str, limit: int = 25, start: int = 0) -> dict[str, Any]:
+        """Search Scopus through Elsevier APIs. Requires ELSEVIER_API_KEY and institutional entitlement."""
+        client = _client_or_none()
+        if not client:
+            raise ValueError("Elsevier is not configured. Set ELSEVIER_API_KEY and optionally ELSEVIER_INSTTOKEN.")
+        res = client.scopus_search(query, count=max(1, min(limit, 200)), start=start)
+        return {"results": [_elsevier_result(i) for i in res.get("entries", [])], "total_results": res.get("total_results")}
+
+    @mcp.tool()
+    async def sciencedirect_search(query: str, limit: int = 25, start: int = 0) -> dict[str, Any]:
+        """Search ScienceDirect through Elsevier APIs. Requires ELSEVIER_API_KEY and entitlement."""
+        client = _client_or_none()
+        if not client:
+            raise ValueError("Elsevier is not configured. Set ELSEVIER_API_KEY and optionally ELSEVIER_INSTTOKEN.")
+        res = client.sciencedirect_search(query, count=max(1, min(limit, 200)), start=start)
+        return {"results": [_elsevier_result(i) for i in res.get("entries", [])], "total_results": res.get("total_results")}
+
+    @mcp.tool()
+    async def sciencedirect_fulltext_by_doi(doi: str, max_chars: int = 60000) -> dict[str, Any]:
+        """Retrieve ScienceDirect article full text by DOI, subject to institutional entitlements."""
+        client = _client_or_none()
+        if not client:
+            raise ValueError("Elsevier is not configured. Set ELSEVIER_API_KEY and optionally ELSEVIER_INSTTOKEN.")
+        payload = client.article_by_doi(doi, max_chars=max_chars)
+        return {"id": f"sciencedirect:doi:{doi}", "title": f"ScienceDirect full text for {doi}", "text": payload.get("text", ""), "metadata": payload}
+
+    @mcp.tool()
+    async def find_supplemental_papers(query: str, existing_dois_csv: str = "", max_results: int = 30) -> dict[str, Any]:
+        """Find supplemental papers from Scopus and ScienceDirect, excluding known DOI strings supplied as comma-separated text."""
+        client = _client_or_none()
+        if not client:
+            raise ValueError("Elsevier is not configured. Set ELSEVIER_API_KEY and optionally ELSEVIER_INSTTOKEN.")
+        existing = [x.strip() for x in existing_dois_csv.split(",") if x.strip()]
+        return client.supplement_candidates(query, existing_dois=existing, max_results=max_results)
+
+    @mcp.tool()
+    async def resolve_fulltext_path(doi: str, title: str = "", publisher_hint: str = "", create_fetch_plan: bool = True) -> dict[str, Any]:
+        """Resolve the best local full-text route for a DOI and optionally create a local queue plan."""
+        resolution = resolve_fulltext(doi, title=title, publisher_hint=publisher_hint)
+        out = {"resolution": resolution}
+        if create_fetch_plan:
+            plan = create_plan(
+                "fulltext_fetch",
+                {
+                    "item_key": ((resolution.get("local_match") or {}).get("zotero_key") or ""),
+                    "doi": resolution.get("doi") or doi,
+                    "title": title or resolution.get("title") or "",
+                    "publisher_hint": publisher_hint or resolution.get("publisher") or "",
+                    "resolution_snapshot": resolution,
+                },
+                source="mcp",
+                profile=profile,
+            )
+            out["plan_id"] = plan.stem
+            out["plan_path"] = str(plan)
+        return out
+
+    @mcp.tool()
+    async def propose_ingest_candidate(title: str, doi: str = "", metadata_json: str = "{}", target_collection: str = "", target_tags_csv: str = "") -> dict[str, Any]:
+        """Create a local queue plan to add a new candidate paper to Zotero."""
+        try:
+            metadata = json.loads(metadata_json or "{}") if metadata_json else {}
+        except json.JSONDecodeError:
+            metadata = {"raw_metadata": metadata_json}
+        path = create_plan(
+            "ingest_candidate",
+            {
+                "title": title,
+                "doi": doi,
+                "metadata": metadata,
+                "target_collection": target_collection,
+                "target_tags": [x.strip() for x in target_tags_csv.split(",") if x.strip()],
+            },
+            source="mcp",
+            profile=profile,
+        )
+        return {"status": "proposed", "plan_id": path.stem, "path": str(path)}
+
+    @mcp.tool()
+    async def propose_tag_update(item_key: str, add_tags_csv: str, note: str = "") -> dict[str, Any]:
+        """Create a local queue plan to add tags or notes to a Zotero item."""
+        path = create_plan(
+            "tag_update",
+            {"item_key": item_key, "add_tags": [x.strip() for x in add_tags_csv.split(",") if x.strip()], "note": note},
+            source="mcp",
+            profile=profile,
+        )
+        return {"status": "proposed", "plan_id": path.stem, "path": str(path)}
+
+    @mcp.tool()
+    async def propose_fulltext_fetch(item_key: str, doi: str, title: str = "", publisher_hint: str = "", target_tags_csv: str = "") -> dict[str, Any]:
+        """Create a local queue plan to fetch full text and attach it to an existing or future Zotero item."""
+        resolution = resolve_fulltext(doi, title=title, publisher_hint=publisher_hint)
+        path = create_plan(
+            "fulltext_fetch",
+            {
+                "item_key": item_key or ((resolution.get("local_match") or {}).get("zotero_key") or ""),
+                "doi": resolution.get("doi") or doi,
+                "title": title or resolution.get("title") or "",
+                "publisher_hint": publisher_hint or resolution.get("publisher") or "",
+                "target_tags": [x.strip() for x in target_tags_csv.split(",") if x.strip()],
+                "resolution_snapshot": resolution,
+            },
+            source="mcp",
+            profile=profile,
+        )
+        return {"status": "proposed", "plan_id": path.stem, "path": str(path), "recommended_route": resolution.get("recommended_route")}
+
+    @mcp.tool()
+    async def list_library_ops_queue(limit: int = 20, plan_type: str = "") -> dict[str, Any]:
+        """List the most recent local library-ops queue plans so remote AI can inspect pending work."""
+        return {"results": _queue_summary(limit=max(1, limit), plan_type=plan_type or None)}
+
+    @mcp.tool()
+    async def fetch_library_ops_plan(plan_id: str) -> dict[str, Any]:
+        """Fetch one queued local library-ops plan by its plan_id."""
+        pid = (plan_id or "").strip()
+        if not pid:
+            raise ValueError("plan_id is required")
+        path = plans_dir() / f"{pid}.json"
+        if not path.exists():
+            raise FileNotFoundError(f"No plan found: {pid}")
+        return load_plan(path)
+
+    return mcp
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run ReviewFlow Research MCP gateway: local Zotero + Elsevier Scopus/ScienceDirect")
+    parser.add_argument("--transport", default=os.environ.get("REVIEWFLOW_MCP_TRANSPORT", "sse"), choices=["sse", "stdio", "streamable-http"])
+    parser.add_argument("--host", default=os.environ.get("REVIEWFLOW_MCP_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("REVIEWFLOW_MCP_PORT", "8020")))
+    parser.add_argument("--profile", default=os.environ.get("REVIEWFLOW_MCP_PROFILE", "local"), choices=["local", "public"])
+    args = parser.parse_args()
+    server = create_server(profile=args.profile)
+    if args.transport == "stdio":
+        server.run(transport="stdio")
+    else:
+        server.run(transport=args.transport, host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()

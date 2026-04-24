@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class AutoApplyResult:
+    ok: bool
+    method: str
+    message: str
+    exit_code: int = 0
+    stdout: str = ""
+    stderr: str = ""
+
+
+def _osascript_source() -> str:
+    return r'''
+on _proc()
+    tell application "System Events"
+        if exists process "Zotero" then return process "Zotero"
+        if exists process "zotero" then return process "zotero"
+    end tell
+    error "zotero_process_not_found"
+end _proc
+
+on _existingMenuBarItem(procRef, candidates)
+    repeat with itemName in candidates
+        try
+            tell application "System Events"
+                tell procRef
+                    if exists menu bar item (contents of itemName) of menu bar 1 then
+                        return contents of itemName
+                    end if
+                end tell
+            end tell
+        end try
+    end repeat
+    error "menu_bar_item_not_found"
+end _existingMenuBarItem
+
+on _existingMenuItem(menuRef, candidates)
+    repeat with itemName in candidates
+        try
+            tell application "System Events"
+                if exists menu item (contents of itemName) of menuRef then
+                    return contents of itemName
+                end if
+            end tell
+        end try
+    end repeat
+    error "menu_item_not_found"
+end _existingMenuItem
+
+on _menuTitles(menuRef)
+    set xs to {}
+    try
+        tell application "System Events"
+            repeat with mi in every menu item of menuRef
+                try
+                    set end of xs to name of mi
+                end try
+            end repeat
+        end tell
+    end try
+    return xs
+end _menuTitles
+
+on _openRunJavaScript()
+    set procRef to my _proc()
+    tell application "System Events"
+        tell procRef
+            set frontmost to true
+        end tell
+    end tell
+
+    -- Strategy 1: Tools/工具 -> Developer/开发者 -> Run JavaScript/运行 JavaScript
+    try
+        set toolsName to my _existingMenuBarItem(procRef, {"Tools", "工具"})
+        tell application "System Events"
+            tell procRef
+                set toolsMenu to menu 1 of menu bar item toolsName of menu bar 1
+            end tell
+        end tell
+        set devName to my _existingMenuItem(toolsMenu, {"Developer", "开发者"})
+        tell application "System Events"
+            set devMenu to menu 1 of menu item devName of toolsMenu
+        end tell
+        set runName to my _existingMenuItem(devMenu, {"Run JavaScript", "运行 JavaScript"})
+        tell application "System Events"
+            click menu item runName of devMenu
+        end tell
+        return "tools>developer>run"
+    end try
+
+    -- Strategy 2: Tools/工具 -> Run JavaScript/运行 JavaScript (legacy/fallback)
+    try
+        set toolsName to my _existingMenuBarItem(procRef, {"Tools", "工具"})
+        tell application "System Events"
+            tell procRef
+                set toolsMenu to menu 1 of menu bar item toolsName of menu bar 1
+            end tell
+        end tell
+        set runName to my _existingMenuItem(toolsMenu, {"Run JavaScript", "运行 JavaScript"})
+        tell application "System Events"
+            click menu item runName of toolsMenu
+        end tell
+        return "tools>run"
+    end try
+
+    -- Strategy 3: top-level Developer/开发者 menu
+    try
+        set devBarName to my _existingMenuBarItem(procRef, {"Developer", "开发者"})
+        tell application "System Events"
+            tell procRef
+                set devMenu to menu 1 of menu bar item devBarName of menu bar 1
+            end tell
+        end tell
+        set runName to my _existingMenuItem(devMenu, {"Run JavaScript", "运行 JavaScript"})
+        tell application "System Events"
+            click menu item runName of devMenu
+        end tell
+        return "developer>run"
+    end try
+
+    -- Build a helpful localized error with discovered menu titles.
+    try
+        set toolsName to my _existingMenuBarItem(procRef, {"Tools", "工具"})
+        tell application "System Events"
+            tell procRef
+                set toolsMenu to menu 1 of menu bar item toolsName of menu bar 1
+            end tell
+        end tell
+        set titlesText to (my _menuTitles(toolsMenu)) as text
+        error "run_js_menu_not_found: " & titlesText
+    end try
+
+    error "run_js_menu_not_found"
+end _openRunJavaScript
+
+on run argv
+    if (count of argv) is less than 1 then error "missing_js_path"
+    set jsPath to item 1 of argv
+    set oldClipboard to the clipboard
+    try
+        set jsText to do shell script "/bin/cat " & quoted form of jsPath
+        set the clipboard to jsText
+        tell application "Zotero" to activate
+        delay 0.6
+        set strategyUsed to my _openRunJavaScript()
+        delay 0.9
+        tell application "System Events"
+            set procRef to my _proc()
+            tell procRef
+                keystroke "a" using command down
+                delay 0.1
+                keystroke "v" using command down
+                delay 0.1
+                keystroke "r" using command down
+            end tell
+        end tell
+        delay 0.2
+        set the clipboard to oldClipboard
+        return strategyUsed
+    on error errMsg number errNum
+        try
+            set the clipboard to oldClipboard
+        end try
+        error errMsg number errNum
+    end try
+end run
+'''
+
+
+def auto_apply_js_in_zotero(js_path: str | Path) -> AutoApplyResult:
+    path = Path(js_path).expanduser().resolve()
+    if not path.exists():
+        return AutoApplyResult(False, "local-js", f"JS file not found: {path}")
+    if platform.system() != "Darwin":
+        return AutoApplyResult(False, "unsupported", "Auto-apply is currently implemented for macOS only. Use the generated *_local_apply.js manually inside Zotero.")
+    proc = subprocess.run(
+        ["osascript", "-", str(path)],
+        input=_osascript_source(),
+        text=True,
+        capture_output=True,
+        timeout=40,
+        check=False,
+    )
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+    if proc.returncode == 0:
+        detail = f"Strategy={stdout}" if stdout else "Strategy=unknown"
+        return AutoApplyResult(True, "osascript", f"Zotero auto-apply triggered. {detail}. If no changes appear, grant Accessibility permission to the terminal/app and try again.", proc.returncode, stdout, stderr)
+    msg = "Zotero auto-apply failed. Check that Zotero is running, that Terminal / ReviewFlow.app has Accessibility permission, and that the Zotero menu contains 'Run JavaScript'."
+    if stderr:
+        msg += f" AppleScript error: {stderr}"
+    return AutoApplyResult(False, "osascript", msg, proc.returncode, stdout, stderr)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="reviewflow-zotero-autoapply", description="Automatically inject a generated ReviewFlow JS bundle into Zotero 7 on macOS.")
+    parser.add_argument("--js", required=True, help="Path to *_local_apply.js or local_apply_bundle.js")
+    args = parser.parse_args()
+    result = auto_apply_js_in_zotero(args.js)
+    payload = {
+        "ok": result.ok,
+        "method": result.method,
+        "message": result.message,
+        "exit_code": result.exit_code,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "js": str(Path(args.js).expanduser().resolve()),
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    if not result.ok:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

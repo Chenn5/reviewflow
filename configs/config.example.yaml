@@ -1,0 +1,38 @@
+# ReviewFlow configuration example
+zotero:
+  preferred_mode: local_first
+  local_api:
+    enabled: true
+    base_url: "http://localhost:23119/api"
+  local_plugin:
+    enabled: true
+    update_plan_schema: "reviewflow.zotero_update_plan.v1"
+  mcp:
+    enabled: true
+    command: "zotero-mcp"
+    env:
+      ZOTERO_LOCAL: "true"
+    optional_extras:
+      semantic: false
+      pdf: false
+      scite: false
+  web_api:
+    enabled: false
+    library_type: user
+    library_id: "YOUR_ZOTERO_USER_OR_GROUP_ID"
+    api_key_env: ZOTERO_API_KEY
+sync:
+  add_ref_id_tag: true
+  direct_tag_prefix: "#"
+  indirect_tag_prefix: "##"
+  low_confidence_threshold: 0.65
+  review_tag: "AI分类待复核"
+  unrelated_tag: "无关"
+  write_note: true
+  note_title: "AI章节分类记录"
+  replace_existing_classification_tags: true
+  remove_tag_patterns:
+    - "^RE\\d+"
+    - "^#{1,2}\\d+(?:\\.\\d+)+$"
+    - "^AI分类待复核$"
+    - "^无关$"

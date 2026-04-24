@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "reviewflow-research": {
+      "command": "reviewflow-research-mcp",
+      "args": ["--transport", "stdio"],
+      "env": {
+        "ELSEVIER_API_KEY": "paste_your_elsevier_api_key_here",
+        "ELSEVIER_INSTTOKEN": "paste_your_insttoken_here",
+        "ZOTERO_LOCAL_API": "http://localhost:23119/api",
+        "ZOTERO_DATA_DIR": "/Users/YOUR_NAME/Zotero"
+      }
+    }
+  }
+}

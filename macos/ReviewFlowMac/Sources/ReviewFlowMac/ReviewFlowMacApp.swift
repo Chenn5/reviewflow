@@ -1,0 +1,822 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+@main
+struct ReviewFlowMacApp: App {
+    @StateObject private var model = ReviewFlowModel()
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(model)
+                .frame(minWidth: 1180, minHeight: 760)
+                .task {
+                    model.bootstrapDefaults()
+                }
+        }
+        .commands {
+            CommandGroup(replacing: .newItem) { }
+            CommandMenu("ReviewFlow") {
+                Button("打开项目目录…") { model.chooseProjectRoot() }
+                    .keyboardShortcut("O", modifiers: [.command, .shift])
+                Button("清空日志") { model.clearLog() }
+                    .keyboardShortcut("K", modifiers: [.command])
+            }
+        }
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        NavigationSplitView {
+            SidebarView()
+                .navigationSplitViewColumnWidth(min: 250, ideal: 292, max: 340)
+        } detail: {
+            HStack(spacing: 0) {
+                StepDetailView(step: model.selectedStep)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if model.showInspector {
+                    Divider()
+                    InspectorPanel(step: model.selectedStep)
+                        .frame(width: 320)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if model.selectedStep.id == "06" {
+                        Button {
+                            model.makePromptPack()
+                        } label: {
+                            Label("生成任务包", systemImage: "tray.and.arrow.down")
+                        }
+                        .disabled(model.isRunning)
+
+                        Button {
+                            model.mergeAIOutputs()
+                        } label: {
+                            Label("合并", systemImage: "arrow.triangle.merge")
+                        }
+                        .disabled(model.isRunning)
+
+                        Button {
+                            model.validateAITable()
+                        } label: {
+                            Label("校验", systemImage: "checkmark.seal")
+                        }
+                        .disabled(model.isRunning)
+                    }
+
+                    if model.selectedStep.id == "07" {
+                        Button {
+                            model.makeSectionMaterialPack()
+                        } label: {
+                            Label("生成材料包", systemImage: "shippingbox")
+                        }
+                        .disabled(model.isRunning)
+
+                        Button {
+                            model.mergeSectionAnalysis()
+                        } label: {
+                            Label("合并", systemImage: "arrow.triangle.merge")
+                        }
+                        .disabled(model.isRunning)
+
+                        Button {
+                            model.validateSectionAnalysis()
+                        } label: {
+                            Label("校验", systemImage: "checkmark.seal")
+                        }
+                        .disabled(model.isRunning)
+                    }
+
+                    Button {
+                        model.openCurrentRunDirectory()
+                    } label: {
+                        Label("运行目录", systemImage: "folder")
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) { model.showInspector.toggle() }
+                    } label: {
+                        Label("检查器", systemImage: "sidebar.right")
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct SidebarView: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        List(selection: $model.selectedStepID) {
+            Section("四阶段综述工作流") {
+                ForEach(model.steps) { step in
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(step.code). \(step.title)")
+                                .lineLimit(1)
+                            Text(step.status.rawValue)
+                                .font(.caption)
+                                .foregroundStyle(step.status.tint)
+                        }
+                    } icon: {
+                        Image(systemName: step.icon)
+                            .foregroundStyle(step.status.tint)
+                    }
+                    .tag(step.id)
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .navigationTitle("ReviewFlow")
+    }
+}
+
+struct StepDetailView: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+    let step: WorkflowStep
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                StepHeader(step: step)
+                MCPControlPanel()
+                if step.id == "06" {
+                    SectionClassificationView()
+                } else if step.id == "07" {
+                    SectionMaterialsView()
+                } else {
+                    StepOverviewView(step: step)
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .navigationTitle(step.title)
+    }
+}
+
+struct StepHeader: View {
+    let step: WorkflowStep
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: step.icon)
+                    .font(.title2)
+                    .foregroundStyle(step.status.tint)
+                    .symbolRenderingMode(.hierarchical)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(step.code). \(step.title)")
+                        .font(.largeTitle.weight(.semibold))
+                    Text(step.purpose)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                StatusPill(status: step.status)
+            }
+        }
+    }
+}
+
+struct StatusPill: View {
+    let status: StepStatus
+
+    var body: some View {
+        Text(status.rawValue)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(status.tint.opacity(0.12), in: Capsule())
+            .foregroundStyle(status.tint)
+    }
+}
+
+struct StepOverviewView: View {
+    let step: WorkflowStep
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                RoleCard(title: "AI 负责", icon: "sparkles", text: step.aiRole)
+                RoleCard(title: "本地代码负责", icon: "terminal", text: step.localRole)
+                RoleCard(title: "人工负责", icon: "person.crop.circle", text: step.humanRole)
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                FileListCard(title: "本步输入文件", icon: "square.and.arrow.down", items: step.inputs)
+                FileListCard(title: "本步输出文件", icon: "square.and.arrow.up", items: step.outputs)
+            }
+
+            GroupBox("状态") {
+                Text(step.status == .implemented ? "该步骤已接入执行逻辑。" : "该步骤目前是流程占位：GUI 先明确文件流，后续再接入代码和 AI 任务包。")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct RoleCard: View {
+    let title: String
+    let icon: String
+    let text: String
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(title, systemImage: icon)
+                    .font(.headline)
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
+        }
+    }
+}
+
+struct FileListCard: View {
+    let title: String
+    let icon: String
+    let items: [String]
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 9) {
+                Label(title, systemImage: icon)
+                    .font(.headline)
+                ForEach(items, id: \.self) { item in
+                    Label(item, systemImage: "doc")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
+        }
+    }
+}
+
+struct MCPControlPanel: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+    @State private var showLocalSettings = false
+    @State private var showRemoteSettings = false
+
+    var body: some View {
+        GroupBox {
+            HStack(spacing: 12) {
+                MCPCompactRow(
+                    title: "本地 MCP",
+                    subtitle: "\(model.mcp.localTransport) · \(model.mcp.localHost):\(model.mcp.localPort)",
+                    isOn: $model.mcp.localEnabled,
+                    settingsAction: { showLocalSettings = true },
+                    copyAction: { model.copyLocalMCPCommand() }
+                )
+                MCPCompactRow(
+                    title: "远程 MCP",
+                    subtitle: "\(model.mcp.remoteTransport) · \(model.mcp.remoteHost):\(model.mcp.remotePort)",
+                    isOn: $model.mcp.remoteEnabled,
+                    settingsAction: { showRemoteSettings = true },
+                    copyAction: { model.copyRemoteMCPURL() }
+                )
+            }
+        }
+        .sheet(isPresented: $showLocalSettings) {
+            MCPSettingsSheet(kind: .local)
+                .environmentObject(model)
+                .frame(minWidth: 420, minHeight: 220)
+        }
+        .sheet(isPresented: $showRemoteSettings) {
+            MCPSettingsSheet(kind: .remote)
+                .environmentObject(model)
+                .frame(minWidth: 460, minHeight: 260)
+        }
+    }
+}
+
+struct MCPCompactRow: View {
+    let title: String
+    let subtitle: String
+    @Binding var isOn: Bool
+    let settingsAction: () -> Void
+    let copyAction: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Toggle(isOn: $isOn) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button("设置", action: settingsAction)
+            Button("复制", action: copyAction)
+        }
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+enum MCPSettingsKind { case local, remote }
+
+struct MCPSettingsSheet: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+    @Environment(\.dismiss) private var dismiss
+    let kind: MCPSettingsKind
+
+    var body: some View {
+        Form {
+            Section(kind == .local ? "本地 MCP 设置" : "远程 MCP 设置") {
+                if kind == .local {
+                    Picker("Transport", selection: $model.mcp.localTransport) {
+                        Text("sse").tag("sse")
+                        Text("streamable-http").tag("streamable-http")
+                    }
+                    TextField("Host", text: $model.mcp.localHost)
+                    TextField("Port", text: $model.mcp.localPort)
+                } else {
+                    Picker("Transport", selection: $model.mcp.remoteTransport) {
+                        Text("sse").tag("sse")
+                        Text("streamable-http").tag("streamable-http")
+                    }
+                    .onChange(of: model.mcp.remoteTransport) { newValue in
+                        model.mcp.remotePublicURL = MCPSettings.normalizedPublicURL(model.mcp.remotePublicURL, transport: newValue)
+                    }
+                    TextField("Host", text: $model.mcp.remoteHost)
+                    TextField("Port", text: $model.mcp.remotePort)
+                    TextField("Public URL", text: $model.mcp.remotePublicURL)
+                }
+            }
+            Section("操作") {
+                HStack {
+                    if kind == .local {
+                        Button("复制启动命令") { model.copyLocalMCPCommand() }
+                    } else {
+                        Button("复制启动命令") { model.copyRemoteMCPCommand() }
+                        Button("复制 Connector URL") { model.copyRemoteMCPURL() }
+                    }
+                    Spacer()
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .padding(16)
+    }
+}
+
+struct SectionClassificationView: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+    @State private var page: ClassificationPage = .promptPack
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            FlowStrip()
+
+            Picker("阶段", selection: $page) {
+                ForEach(ClassificationPage.allCases) { page in
+                    Text(page.rawValue).tag(page)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 560)
+
+            switch page {
+            case .promptPack:
+                PromptPackPane()
+            case .aiOutput:
+                AIOutputPane()
+            case .zotero:
+                ZoteroSyncPane()
+            case .logs:
+                LogPane()
+            }
+        }
+    }
+}
+
+enum ClassificationPage: String, CaseIterable, Identifiable {
+    case promptPack = "任务包"
+    case aiOutput = "AI 输出"
+    case zotero = "Zotero"
+    case logs = "日志"
+    var id: String { rawValue }
+}
+
+struct FlowStrip: View {
+    var body: some View {
+        GroupBox {
+            HStack(spacing: 12) {
+                FlowItem(title: "输入", subtitle: "大纲 + 文献库", icon: "1.circle")
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                FlowItem(title: "GPT Pro", subtitle: "章节分类判断", icon: "sparkles")
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                FlowItem(title: "本地", subtitle: "合并 / 校验", icon: "gearshape")
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                FlowItem(title: "Zotero", subtitle: "标签 / 笔记", icon: "tag")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct FlowItem: View {
+    let title: String
+    let subtitle: String
+    let icon: String
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: icon)
+                .foregroundStyle(.blue)
+        }
+    }
+}
+
+struct PromptPackPane: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        Form {
+            Section("本步输入") {
+                PathField(title: "论文大纲", path: $model.section.outlinePath, mode: .openFile(["txt", "md"]))
+                PathField(title: "文献库表格", path: $model.section.libraryPath, mode: .openFile(["xlsx", "xls", "csv"]))
+                TextField("Excel Sheet，可留空", text: $model.section.sheetName)
+                TextField("每批文献数", text: $model.section.batchSize)
+                PathField(title: "任务包输出目录", path: $model.section.outDir, mode: .directory)
+            }
+            Section("操作") {
+                HStack {
+                    Button("生成 GPT Pro 单次上传包") { model.makePromptPack() }
+                        .keyboardShortcut(.return, modifiers: [.command])
+                    Button("复制 GPT Pro 操作说明") { model.copyGPTInstructions() }
+                    Button("打开任务包目录") { model.openURLFromPath(model.section.outDir) }
+                    Spacer()
+                    if model.isRunning { ProgressView().controlSize(.small) }
+                }
+            }
+            Section("生成后文件") {
+                FileListView(items: [
+                    "upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md",
+                    "upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.zip",
+                    "outputs/STEP06_FULL_RESULT.csv",
+                    "batches/batch_001_prompt.md ... 备用"
+                ])
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct AIOutputPane: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        Form {
+            Section("GPT Pro 批次结果") {
+                PathField(title: "AI 输出目录", path: $model.section.outputsDir, mode: .directory)
+                PathField(title: "合并表输出", path: $model.section.mergedTable, mode: .saveFile("csv"))
+            }
+            Section("操作") {
+                HStack {
+                    Button("扫描 outputs") { model.scanAIOutputs() }
+                    Button("合并 AI 输出") { model.mergeAIOutputs() }
+                    Button("校验合并表") { model.validateAITable() }
+                    Button("打开 outputs") { model.openURLFromPath(model.section.outputsDir) }
+                    Spacer()
+                    if model.isRunning { ProgressView().controlSize(.small) }
+                }
+            }
+            Section("命名要求") {
+                Text("单次上传模式：请把 GPT Pro 下载的 STEP06_FULL_RESULT.csv 放入 outputs/。如果单次模式失败，备用分批结果再保存为 batch_001_result.csv、batch_002_result.csv ...。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct ZoteroSyncPane: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        Form {
+            Section("Zotero 本地同步（默认）") {
+                Text("现在默认支持 UI 内一键同步：本地代码先生成 zotero_update_plan.json、preview.html、report.csv 与 *_local_apply.js；在 macOS 上，ReviewFlow 会自动把该脚本注入 Zotero 7 执行。若自动执行失败，仍保留 *_local_apply.js 作为备用。插件继续保留为备用入口。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                PathField(title: "config.yaml，可选", path: $model.section.configPath, mode: .saveFile("yaml"))
+            }
+            Section("输入与输出") {
+                PathField(title: "AI 分类表", path: $model.section.mergedTable, mode: .openFile(["csv"]))
+                PathField(title: "Zotero 写回计划 JSON", path: $model.section.zoteroPlan, mode: .saveFile("json"))
+            }
+            Section("操作") {
+                HStack {
+                    Button("生成默认 config.yaml") { model.writeConfig() }
+                    Button("一键同步回 Zotero") { model.syncZotero(autoApply: true) }
+                        .keyboardShortcut(.return, modifiers: [.command])
+                    Button("仅生成写回包") { model.syncZotero(autoApply: false) }
+                    Button("打开计划目录") { model.openURLFromPath(URL(fileURLWithPath: model.section.zoteroPlan).deletingLastPathComponent().path) }
+                    Spacer()
+                    if model.isRunning { ProgressView().controlSize(.small) }
+                }
+            }
+            Section("自动执行说明") {
+                Text("首次使用时，请确保 Zotero 正在运行，并且已为 Terminal / ReviewFlow.app 授予辅助功能权限。若自动执行失败，仍可使用生成的 *_local_apply.js 作为备用。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+struct LogPane: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("运行日志")
+                    .font(.headline)
+                Spacer()
+                Button("清空") { model.clearLog() }
+                Button("复制") { NSPasteboard.general.setString(model.commandLog, forType: .string) }
+            }
+            TextEditor(text: $model.commandLog)
+                .font(.system(.callout, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
+                .frame(minHeight: 420)
+        }
+    }
+}
+
+struct SectionMaterialsView: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+    @State private var page: MaterialsPage = .pack
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            GroupBox {
+                HStack(spacing: 12) {
+                    FlowItem(title: "输入", subtitle: "06分类表 + 文献库", icon: "1.circle")
+                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    FlowItem(title: "本地", subtitle: "按章节筛选", icon: "shippingbox")
+                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    FlowItem(title: "GPT Pro", subtitle: "逐篇素材分析", icon: "sparkles")
+                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    FlowItem(title: "下一步", subtitle: "08论点聚类", icon: "text.alignleft")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Picker("阶段", selection: $page) {
+                ForEach(MaterialsPage.allCases) { page in
+                    Text(page.rawValue).tag(page)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 560)
+
+            switch page {
+            case .pack:
+                SectionMaterialPackPane()
+            case .aiOutput:
+                SectionMaterialOutputPane()
+            case .logs:
+                LogPane()
+            }
+        }
+    }
+}
+
+enum MaterialsPage: String, CaseIterable, Identifiable {
+    case pack = "材料包"
+    case aiOutput = "AI 输出"
+    case logs = "日志"
+    var id: String { rawValue }
+}
+
+struct SectionMaterialPackPane: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        Form {
+            Section("本步输入") {
+                PathField(title: "论文大纲", path: $model.material.outlinePath, mode: .openFile(["txt", "md"]))
+                PathField(title: "文献库表格", path: $model.material.libraryPath, mode: .openFile(["xlsx", "xls", "csv"]))
+                PathField(title: "06分类表", path: $model.material.classificationTable, mode: .openFile(["csv"]))
+                TextField("目标章节号，如 2.1", text: $model.material.targetSection)
+                TextField("Excel Sheet，可留空", text: $model.material.sheetName)
+                TextField("max_papers", text: $model.material.maxPapers)
+                TextField("备用批次大小", text: $model.material.batchSize)
+                Toggle("纳入间接相关文献", isOn: $model.material.includeIndirect)
+                PathField(title: "材料包输出目录", path: $model.material.outDir, mode: .directory)
+            }
+            Section("操作") {
+                HStack {
+                    Button("生成章节材料包") { model.makeSectionMaterialPack() }
+                        .keyboardShortcut(.return, modifiers: [.command])
+                    Button("复制 GPT Pro 操作说明") { model.copyStep07GPTInstructions() }
+                    Button("打开材料包目录") { model.openURLFromPath(model.material.outDir + "/" + model.material.targetSection) }
+                    Spacer()
+                    if model.isRunning { ProgressView().controlSize(.small) }
+                }
+            }
+            Section("生成后文件") {
+                FileListView(items: [
+                    "SECTION_x.x_UPLOAD_TO_GPT_PRO.md",
+                    "SECTION_x.x_UPLOAD_TO_GPT_PRO.zip",
+                    "outputs/SECTION_x.x_ANALYSIS_RESULT.csv",
+                    "SECTION_x.x_selection.csv",
+                    "section_materials_index.csv"
+                ])
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct SectionMaterialOutputPane: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        Form {
+            Section("GPT Pro 章节分析结果") {
+                PathField(title: "AI 输出目录", path: $model.material.outputsDir, mode: .directory)
+                PathField(title: "合并分析表", path: $model.material.mergedAnalysis, mode: .saveFile("csv"))
+            }
+            Section("操作") {
+                HStack {
+                    Button("扫描 outputs") { model.scanSectionOutputs() }
+                    Button("合并章节分析") { model.mergeSectionAnalysis() }
+                    Button("校验章节分析") { model.validateSectionAnalysis() }
+                    Button("打开 outputs") { model.openURLFromPath(model.material.outputsDir) }
+                    Spacer()
+                    if model.isRunning { ProgressView().controlSize(.small) }
+                }
+            }
+            Section("命名要求") {
+                Text("把 GPT Pro 下载的 SECTION_x.x_ANALYSIS_RESULT.csv 放入 outputs/。校验通过后，SECTION_x.x_analysis_merged.csv 将进入 08 段落大纲与论点聚类。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct InspectorPanel: View {
+    let step: WorkflowStep
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("检查器")
+                    .font(.title2.weight(.semibold))
+                GroupBox("本步分工") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        InspectorRow(label: "AI", value: step.aiRole)
+                        InspectorRow(label: "本地", value: step.localRole)
+                        InspectorRow(label: "人工", value: step.humanRole)
+                    }
+                }
+                GroupBox("输入文件") {
+                    FileListView(items: step.inputs)
+                }
+                GroupBox("输出文件") {
+                    FileListView(items: step.outputs)
+                }
+                GroupBox("下一步提示") {
+                    Text(nextStepHint(for: step.id))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(18)
+        }
+        .background(.bar)
+    }
+
+    private func nextStepHint(for id: String) -> String {
+        if id == "06" {
+            return "确认 step10_ai_classification_merged.csv 和 Zotero 标签同步完成后，进入 07 章节材料包生成。"
+        }
+        if id == "07" {
+            return "校验 SECTION_x.x_analysis_merged.csv 后，进入 08 段落大纲与论点聚类。"
+        }
+        return "每一步结束时请保留输出文件，并在下一步作为输入加载。"
+    }
+}
+
+struct InspectorRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct FileListView: View {
+    let items: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(items, id: \.self) { item in
+                Label(item, systemImage: "doc.text")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+struct PathField: View {
+    let title: String
+    @Binding var path: String
+    let mode: PathPickerMode
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .frame(width: 148, alignment: .leading)
+            TextField(title, text: $path)
+                .textFieldStyle(.roundedBorder)
+            Button("选择…") {
+                switch mode {
+                case .openFile(let extensions):
+                    if let url = NativeFilePicker.openFile(extensions: extensions) { path = url.path }
+                case .directory:
+                    if let url = NativeFilePicker.openDirectory() { path = url.path }
+                case .saveFile(let ext):
+                    if let url = NativeFilePicker.saveFile(defaultExtension: ext) { path = url.path }
+                }
+            }
+        }
+    }
+}
+
+enum PathPickerMode {
+    case openFile([String])
+    case directory
+    case saveFile(String)
+}
+
+enum NativeFilePicker {
+    static func openFile(extensions: [String]) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if !extensions.isEmpty {
+            let types = extensions.compactMap { UTType(filenameExtension: $0) }
+            if !types.isEmpty { panel.allowedContentTypes = types }
+        }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    static func openDirectory() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    static func saveFile(defaultExtension: String) -> URL? {
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        if let type = UTType(filenameExtension: defaultExtension) {
+            panel.allowedContentTypes = [type]
+        }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+}

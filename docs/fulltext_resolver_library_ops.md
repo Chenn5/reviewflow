@@ -1,0 +1,258 @@
+# DOI 全文解析器 + 本地 library ops queue
+
+这版项目把下面这条链路真正接起来了：
+
+```text
+远程 AI / 本地 AI
+    ↓ 通过 Research MCP 生成 proposal plan
+runs/library_ops_queue/plans/*.json
+    ↓
+本地执行器 reviewflow-library-ops execute
+    ↓
+DOI 全文解析器
+    ├── 先查本地 Zotero 是否已有 PDF
+    ├── 再查 Unpaywall OA 位置
+    ├── 再查 Crossref full-text links / TDM links
+    ├── Elsevier / ScienceDirect 优先走官方 API
+    └── 其他出版社可回退到本地浏览器 + institutional login
+    ↓
+下载到本地 execution_dir/downloads/
+    ↓
+生成 local_apply_bundle.json + local_apply_bundle.js
+    ↓
+Zotero 7 本地 JavaScript API 执行写入
+    ├── 已有条目：加 tag / note / 挂 PDF
+    └── 无条目：先创建父条目，再挂 PDF
+    ↓
+Zotero 本地文献库
+    ↓
+后续 Research MCP 继续通过 zotero_fetch(include_pdf_text=true) 读取全文片段
+```
+
+## 核心原则
+
+- 远程 / 公网 MCP 只负责：**提议**补文献、提议打标签、提议下载全文。
+- 本地执行器负责：真正下载、真正写入 Zotero、真正挂附件。
+- 默认本地写入路径是：**Zotero 7 Local JavaScript API**。
+- ReviewFlow Connector 插件仍保留，但只是备用入口。
+
+## 新增命令
+
+```bash
+reviewflow-library-ops resolve-doi
+reviewflow-library-ops propose-ingest
+reviewflow-library-ops propose-fulltext
+reviewflow-library-ops propose-tag
+reviewflow-library-ops list
+reviewflow-library-ops show
+reviewflow-library-ops execute
+reviewflow-library-ops execute-pending
+```
+
+## 远程 AI / MCP 端可用的新工具
+
+```text
+resolve_fulltext_path
+propose_ingest_candidate
+propose_tag_update
+propose_fulltext_fetch
+list_library_ops_queue
+fetch_library_ops_plan
+```
+
+## 一、手动测试 DOI 解析器
+
+```bash
+source .env.local
+reviewflow-library-ops resolve-doi \
+  --doi "10.1016/j.ensm.2024.103842" \
+  --title "Probing degradation at solid-state battery interfaces using machine-learning interatomic potential" \
+  --out runs/library_ops_queue/test_resolve_ensm.json
+```
+
+输出会包含：
+
+- `landing_url`
+- `publisher`
+- `recommended_route`
+- `chosen_candidate`
+- `local_match`
+- `crossref` / `unpaywall` / `elsevier` 相关线索
+
+## 二、远程 AI 提议“补文献入库”
+
+MCP 工具：
+
+```text
+propose_ingest_candidate(title, doi, metadata_json, target_collection, target_tags_csv)
+```
+
+本地 CLI 等价写法：
+
+```bash
+reviewflow-library-ops propose-ingest \
+  --title "Machine-learning interatomic potentials for interfaces in all-solid-state batteries" \
+  --doi "10.1557/s43579-026-00928-9" \
+  --target-tags "候选补充,#3.2" \
+  --queue-root runs/library_ops_queue
+```
+
+生成：
+
+```text
+runs/library_ops_queue/plans/ingest_candidate_*.json
+```
+
+## 三、远程 AI 提议“下载全文并挂到 Zotero”
+
+MCP 工具：
+
+```text
+propose_fulltext_fetch(item_key, doi, title, publisher_hint, target_tags_csv)
+```
+
+本地 CLI 等价写法：
+
+```bash
+reviewflow-library-ops propose-fulltext \
+  --item-key ABCD1234 \
+  --doi "10.1016/j.ensm.2024.103842" \
+  --title "Probing degradation at solid-state battery interfaces using machine-learning interatomic potential" \
+  --publisher-hint elsevier \
+  --target-tags "#3.2,全文已补" \
+  --queue-root runs/library_ops_queue
+```
+
+## 四、本地执行器消费 queue
+
+执行单个 plan：
+
+```bash
+reviewflow-library-ops execute \
+  --plan runs/library_ops_queue/plans/fulltext_fetch_20260423T000000Z.json \
+  --queue-root runs/library_ops_queue
+```
+
+批量执行 pending：
+
+```bash
+reviewflow-library-ops execute-pending \
+  --queue-root runs/library_ops_queue \
+  --limit 5
+```
+
+默认执行结果会生成到：
+
+```text
+runs/library_ops_queue/executions/<plan_id>/
+├── execution_report.json
+├── resolved.json
+├── downloads/
+├── local_apply_bundle.json
+├── local_apply_bundle.js
+└── RUN_IN_ZOTERO.md
+```
+
+## 五、institutional login / CARSI 的本地浏览器回退
+
+当 DOI 不走 OA，也没有你现成可用的 publisher API 时，本地执行器可以回退到浏览器路线。
+
+先准备一个持久化浏览器 profile：
+
+```bash
+export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow-playwright"
+```
+
+第一次执行时，本地浏览器会打开 publisher 页面。你可以在这个浏览器窗口里完成：
+
+- Institutional Login
+- CARSI
+- Shibboleth / OpenAthens
+- 学校统一身份认证
+
+之后 cookies 会保存在这个 profile 里，后续同一出版社通常就不需要重新登录。
+
+如果你明确知道这篇论文必须走浏览器，执行时可加：
+
+```bash
+reviewflow-library-ops execute \
+  --plan runs/library_ops_queue/plans/fulltext_fetch_*.json \
+  --queue-root runs/library_ops_queue \
+  --browser-profile-dir "$HOME/.reviewflow-playwright" \
+  --prefer-browser
+```
+
+## 六、写入 Zotero 的实际动作
+
+本地执行器不会直接改 sqlite，也不会默认走 zotero.org。
+
+它会生成：
+
+- `local_apply_bundle.json`
+- `local_apply_bundle.js`
+
+然后在 Zotero 7 中执行：
+
+```text
+Tools → Developer → Run JavaScript
+```
+
+运行 `local_apply_bundle.js` 后，将自动完成：
+
+- 如果不存在父条目：创建 journalArticle 父条目
+- 如果 DOI 已存在：复用已有条目
+- 添加 target tags
+- 写入 provenance note
+- 挂载下载好的 PDF 到对应父条目
+
+## 七、挂载成功后的全文读取
+
+挂到 Zotero 后，后续本地 MCP / 远程 MCP 都可以继续用：
+
+```text
+zotero_fetch(key, include_pdf_text=true)
+```
+
+来读取：
+
+- 标题 / 作者 / 期刊 / DOI
+- 笔记
+- PDF 文本片段
+
+## 环境变量建议
+
+```bash
+# Zotero local
+export ZOTERO_LOCAL_API="http://localhost:23119/api"
+export ZOTERO_DATA_DIR="$HOME/Zotero"
+
+# Elsevier
+export ELSEVIER_API_KEY="..."
+export ELSEVIER_INSTTOKEN="..."
+
+# OA / DOI resolver
+export UNPAYWALL_EMAIL="your_email@example.com"
+export CROSSREF_MAILTO="your_email@example.com"
+
+# Browser fallback
+export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow-playwright"
+export REVIEWFLOW_BROWSER_CHANNEL="chrome"
+```
+
+## 现在的边界
+
+### 已实现
+
+- DOI -> OA / Crossref / Elsevier / browser route 的优先级解析
+- 远程 AI / 本地 AI 生成 proposal plan
+- 本地执行器下载全文并生成 Zotero 本地写入 bundle
+- Zotero 7 本地 JavaScript API 负责真正加 tag / note / attachment
+
+### 仍然是 best-effort
+
+- 非 Elsevier publisher 的“官方 API”目前没有全部逐家接通；
+  现阶段主要依赖：OA / Crossref link / 本地浏览器 institutional login。
+- institutional login 自动化依赖本机浏览器 profile 和实际站点页面结构；
+  某些 publisher 页面需要人工完成首次登录。
+- 纯 HTTP Local API 仍然不作为默认写入通道；
+  默认本地写入仍是 Local JavaScript API，插件是备用。

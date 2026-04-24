@@ -1,0 +1,223 @@
+# ReviewFlow Research MCP：Zotero 7 + Scopus + ScienceDirect
+
+本模块把 ReviewFlow 的“文献来源层”做成一个只读 Research MCP。它的目标不是替 AI 写文章，而是为 07 以及后续步骤提供可查询的文献上下文。
+
+## 1. 推荐架构
+
+```text
+线上 GPT Pro / Deep Research / Claude / Cursor
+        ↓ HTTPS MCP，可选公网隧道
+ReviewFlow Research MCP，本机运行，只读
+        ├── Zotero 7 Local API：查本地文献、摘要、标签、笔记、PDF文本片段
+        ├── Scopus API：检索候选文献、补充元数据、摘要/引用信息
+        └── ScienceDirect API：检索 ScienceDirect 内容；按 DOI/PII 获取有权限全文 XML
+        ↓
+ReviewFlow 本地流程
+        ├── 06 分类结果
+        ├── 07 章节材料包
+        ├── 08 段落大纲
+        └── 后续事实核查 / 引言 / 配图 / 补充检索
+```
+
+## 2. 安装
+
+```bash
+cd reviewflow_ai_review_project
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install -e .
+pip install -r requirements-mcp.txt
+```
+
+## 3. 配置密钥
+
+复制示例：
+
+```bash
+cp configs/elsevier/elsevier.env.example .env.local
+```
+
+编辑 `.env.local`，填入你自己的信息：
+
+```bash
+export ELSEVIER_API_KEY="你的 Elsevier Developer Portal API Key"
+export ELSEVIER_INSTTOKEN="你的 Institutional Token，可选但推荐"
+export ZOTERO_LOCAL_API="http://localhost:23119/api"
+export ZOTERO_DATA_DIR="$HOME/Zotero"
+```
+
+加载：
+
+```bash
+source .env.local
+```
+
+不要把真实 key 提交到 Git 或发给 GPT。
+
+## 4. 测试 Elsevier API
+
+```bash
+reviewflow-elsevier check-config
+```
+
+运行一个小的 Scopus 测试：
+
+```bash
+reviewflow-elsevier scopus-search \
+  --query 'TITLE-ABS-KEY("all-solid-state battery" AND interface AND machine learning)' \
+  --count 5 \
+  --out runs/connectors/scopus_test.csv \
+  --raw-json runs/connectors/scopus_test_raw.json
+```
+
+ScienceDirect 检索：
+
+```bash
+reviewflow-elsevier sciencedirect-search \
+  --query '"all-solid-state battery" AND interface AND "machine learning"' \
+  --count 5 \
+  --out runs/connectors/sciencedirect_test.csv \
+  --raw-json runs/connectors/sciencedirect_test_raw.json
+```
+
+按 DOI 获取 ScienceDirect 全文，是否返回全文取决于机构权限和该文献是否在 ScienceDirect/Elsevier 范围内：
+
+```bash
+reviewflow-elsevier sciencedirect-fulltext \
+  --doi '10.xxxx/xxxxx' \
+  --out runs/connectors/sd_fulltext_test.json
+```
+
+## 5. 启动本地 Research MCP
+
+本地测试：
+
+```bash
+source .env.local
+./scripts/run_reviewflow_research_mcp.sh
+```
+
+默认地址：
+
+```text
+http://127.0.0.1:8020/sse/
+```
+
+如果要给线上 GPT 临时使用，需要公网 HTTPS 隧道：
+
+```bash
+source .env.local
+./scripts/run_reviewflow_research_public_sse.sh
+```
+
+另开一个终端：
+
+```bash
+./scripts/open_ngrok_tunnel.sh 8020
+```
+
+或：
+
+```bash
+./scripts/open_cloudflare_tunnel.sh 8020
+```
+
+ChatGPT Connector URL 填：
+
+```text
+https://YOUR-TUNNEL-HOST/sse/
+```
+
+## 6. MCP 工具能力
+
+### 通用工具
+
+```text
+status
+search
+fetch
+```
+
+`search` 支持：
+
+```text
+sources="zotero"
+sources="scopus"
+sources="sciencedirect"
+sources="all"
+```
+
+### Zotero 工具
+
+```text
+zotero_search(query, limit)
+zotero_fetch(key, include_pdf_text, max_chars)
+```
+
+`include_pdf_text=true` 时会尝试从 Zotero 本地附件中抽取 PDF 文本片段。需要：
+
+```text
+Zotero 7 正在运行
+Zotero Local API 可用
+ZOTERO_DATA_DIR 指向 Zotero 数据目录
+本地 PDF 是可抽取文本的 PDF
+```
+
+如果 PDF 是扫描件，本模块不会 OCR。
+
+### Elsevier / Scopus / ScienceDirect 工具
+
+```text
+scopus_search(query, limit, start)
+sciencedirect_search(query, limit, start)
+sciencedirect_fulltext_by_doi(doi, max_chars)
+find_supplemental_papers(query, existing_dois_csv, max_results)
+```
+
+`find_supplemental_papers` 用于 07 或后续步骤：当某个章节支撑文献不足时，给它一个检索式和已有 DOI 列表，它会从 Scopus / ScienceDirect 返回补充候选。
+
+## 7. 与 07 的衔接
+
+07 仍然以本地文件为主流程：
+
+```text
+06 分类表 + 原始文献库 + 大纲
+        ↓
+生成 SECTION_x.x_UPLOAD_TO_GPT_PRO.md
+```
+
+Research MCP 是增强层：
+
+```text
+1. GPT Pro 先读 07 上传包。
+2. 如果某篇本地文献摘要不足，可通过 zotero_fetch 读取 Zotero 笔记或 PDF 文本片段。
+3. 如果某章节文献数量不足，可通过 scopus_search / sciencedirect_search 找补充候选。
+4. 补充候选必须返回 DOI/EID/PII、标题、年份、来源和推荐理由。
+5. 用户确认后，再把候选文献加入 Zotero 和本地文献库，不能由 MCP 自动写入 Zotero。
+```
+
+## 8. 安全边界
+
+本 MCP 是只读设计：
+
+```text
+不会写 Zotero
+不会删除文献
+不会移动 collection
+不会批量下载无关全文
+不会把 API key 返回给模型
+```
+
+公网暴露 MCP 时，不要长期裸奔。推荐：
+
+```text
+短时间 ngrok / Cloudflare Tunnel 测试
+或放在 VPN / OAuth / 反向代理鉴权之后
+```
+
+批量写回 Zotero 仍然走：
+
+```text
+zotero_update_plan.json + ReviewFlow Zotero Connector.xpi
+```

@@ -1,0 +1,38 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local Python environments and build metadata
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+src/*.egg-info/
+
+# Secrets and local credentials
+.env
+.env.*
+!.env.example
+!*.env.example
+*.key
+*.pem
+*.p12
+*.sqlite
+
+# Generated Swift build products
+macos/ReviewFlowMac/.build/
+
+# Runtime outputs. Keep only the small checked-in demo pack.
+runs/*
+!runs/demo_step10/
+!runs/demo_step10/**
+
+# Downloaded or proprietary full text / generated bundles
+*.pdf
+runs/**/downloads/
+runs/**/executions/
+
+# OS/editor noise
+.idea/
+.vscode/

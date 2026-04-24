@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def queue_root(root: str | Path | None = None) -> Path:
+    p = Path(root or "runs/library_ops_queue").expanduser().resolve()
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def plans_dir(root: str | Path | None = None) -> Path:
+    p = queue_root(root) / "plans"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def executions_dir(root: str | Path | None = None) -> Path:
+    p = queue_root(root) / "executions"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _plan_id(plan_type: str) -> str:
+    return f"{plan_type}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+
+
+def create_plan(plan_type: str, payload: dict[str, Any], *, root: str | Path | None = None, source: str = "local", profile: str = "local") -> Path:
+    plan_id = _plan_id(plan_type)
+    data = {
+        "schema_version": "reviewflow.library_ops_plan.v1",
+        "plan_id": plan_id,
+        "plan_type": plan_type,
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "source": source,
+        "profile": profile,
+        **payload,
+    }
+    path = plans_dir(root) / f"{plan_id}.json"
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def load_plan(path: str | Path) -> dict[str, Any]:
+    p = Path(path).expanduser().resolve()
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def list_plans(*, root: str | Path | None = None, plan_type: str | None = None) -> list[Path]:
+    paths = sorted(plans_dir(root).glob("*.json"))
+    if not plan_type:
+        return paths
+    out = []
+    for p in paths:
+        if p.name.startswith(f"{plan_type}_"):
+            out.append(p)
+        else:
+            try:
+                if load_plan(p).get("plan_type") == plan_type:
+                    out.append(p)
+            except Exception:
+                pass
+    return out

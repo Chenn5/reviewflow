@@ -1,0 +1,17 @@
+[project]
+name = "reviewflow-ai-review-project"
+version = "0.7.0"
+description = "Human-AI-local-code workflow for AI-assisted review writing. Adds local-first Zotero sync, Step 06/07, and dual local/public Research MCP profiles."
+requires-python = ">=3.10"
+dependencies = ["pandas>=2.0", "openpyxl>=3.1", "pyyaml>=6.0", "pyzotero>=1.5.0", "rapidfuzz>=3.0", "requests>=2.31", "pypdf>=4.0"]
+
+[project.scripts]
+reviewflow-step10 = "reviewflow.step10.cli:main"
+reviewflow-step07 = "reviewflow.step07.cli:main"
+reviewflow-gui = "reviewflow.gui.app:main"
+reviewflow-elsevier = "reviewflow.elsevier.cli:main"
+reviewflow-research-mcp = "reviewflow.mcp.research_gateway:main"
+reviewflow-library-ops = "reviewflow.library_ops.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

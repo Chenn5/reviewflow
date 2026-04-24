@@ -1,0 +1,57 @@
+{
+  "schema_version": "reviewflow.zotero_update_plan.v1",
+  "created_at": "2026-04-22T00:00:00Z",
+  "source": {
+    "ai_table": "example",
+    "label": "example"
+  },
+  "recommended_apply_method": "zotero7_local_plugin",
+  "settings": {
+    "replace_existing_classification_tags": true,
+    "remove_tag_patterns": [
+      "^RE\\d+",
+      "^#{1,2}\\d+(?:\\.\\d+)+$",
+      "^AI分类待复核$",
+      "^无关$"
+    ],
+    "write_note": true,
+    "note_title": "AI章节分类记录"
+  },
+  "summary": {
+    "total_rows": 1,
+    "missing_zotero_key": 0,
+    "no_section": 0
+  },
+  "items": [
+    {
+      "row_index": 1,
+      "ref_id": "RE001",
+      "zotero_key": "CHANGE_ME",
+      "doi": "",
+      "title": "Example title",
+      "primary_sections": [
+        "2.1"
+      ],
+      "secondary_sections": [
+        "3.1"
+      ],
+      "add_tags": [
+        "RE001",
+        "#2.1",
+        "##3.1"
+      ],
+      "note": {
+        "enabled": true,
+        "marker": "reviewflow:step10:RE001",
+        "title": "AI章节分类记录",
+        "html": "<!-- reviewflow:step10:RE001 --><h3>AI章节分类记录</h3><p><b>编号：</b>RE001</p>"
+      },
+      "ai": {
+        "contribution": "Example",
+        "confidence": "0.90",
+        "reason": "Example"
+      },
+      "warnings": []
+    }
+  ]
+}

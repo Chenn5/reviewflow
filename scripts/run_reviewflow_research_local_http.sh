@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export REVIEWFLOW_MCP_PROFILE="${REVIEWFLOW_MCP_PROFILE:-local}"
+export REVIEWFLOW_MCP_HOST="${REVIEWFLOW_MCP_HOST:-127.0.0.1}"
+export REVIEWFLOW_MCP_PORT="${REVIEWFLOW_MCP_PORT:-8020}"
+export REVIEWFLOW_MCP_TRANSPORT="${REVIEWFLOW_MCP_TRANSPORT:-streamable-http}"
+reviewflow-research-mcp --profile "$REVIEWFLOW_MCP_PROFILE" --transport "$REVIEWFLOW_MCP_TRANSPORT" --host "$REVIEWFLOW_MCP_HOST" --port "$REVIEWFLOW_MCP_PORT"
