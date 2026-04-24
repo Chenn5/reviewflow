@@ -46,59 +46,11 @@ struct RootView: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .automatic) {
+                    ProjectServicesToolbar()
+                }
+
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if model.selectedStep.id == "06" {
-                        Button {
-                            model.makePromptPack()
-                        } label: {
-                            Label("生成任务包", systemImage: "tray.and.arrow.down")
-                        }
-                        .disabled(model.isRunning)
-
-                        Button {
-                            model.mergeAIOutputs()
-                        } label: {
-                            Label("合并", systemImage: "arrow.triangle.merge")
-                        }
-                        .disabled(model.isRunning)
-
-                        Button {
-                            model.validateAITable()
-                        } label: {
-                            Label("校验", systemImage: "checkmark.seal")
-                        }
-                        .disabled(model.isRunning)
-                    }
-
-                    if model.selectedStep.id == "07" {
-                        Button {
-                            model.makeSectionMaterialPack()
-                        } label: {
-                            Label("生成材料包", systemImage: "shippingbox")
-                        }
-                        .disabled(model.isRunning)
-
-                        Button {
-                            model.mergeSectionAnalysis()
-                        } label: {
-                            Label("合并", systemImage: "arrow.triangle.merge")
-                        }
-                        .disabled(model.isRunning)
-
-                        Button {
-                            model.validateSectionAnalysis()
-                        } label: {
-                            Label("校验", systemImage: "checkmark.seal")
-                        }
-                        .disabled(model.isRunning)
-                    }
-
-                    Button {
-                        model.openCurrentRunDirectory()
-                    } label: {
-                        Label("运行目录", systemImage: "folder")
-                    }
-
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) { model.showInspector.toggle() }
                     } label: {
@@ -106,6 +58,9 @@ struct RootView: View {
                     }
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            model.stopLibraryOpsWatcher()
         }
     }
 }
@@ -146,7 +101,6 @@ struct StepDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 StepHeader(step: step)
-                MCPControlPanel()
                 if step.id == "06" {
                     SectionClassificationView()
                 } else if step.id == "07" {
@@ -268,104 +222,167 @@ struct FileListCard: View {
     }
 }
 
-struct MCPControlPanel: View {
+struct ProjectServicesToolbar: View {
     @EnvironmentObject private var model: ReviewFlowModel
-    @State private var showLocalSettings = false
-    @State private var showRemoteSettings = false
+    @State private var showProjectSettings = false
 
     var body: some View {
-        GroupBox {
-            HStack(spacing: 12) {
-                MCPCompactRow(
-                    title: "本地 MCP",
-                    subtitle: "\(model.mcp.localTransport) · \(model.mcp.localHost):\(model.mcp.localPort)",
-                    isOn: $model.mcp.localEnabled,
-                    settingsAction: { showLocalSettings = true },
-                    copyAction: { model.copyLocalMCPCommand() }
-                )
-                MCPCompactRow(
-                    title: "远程 MCP",
-                    subtitle: "\(model.mcp.remoteTransport) · \(model.mcp.remoteHost):\(model.mcp.remotePort)",
-                    isOn: $model.mcp.remoteEnabled,
-                    settingsAction: { showRemoteSettings = true },
-                    copyAction: { model.copyRemoteMCPURL() }
-                )
-            }
+        HStack(spacing: 14) {
+            ToolbarIconToggle(
+                title: "本地 MCP",
+                systemImage: "personalhotspot",
+                subtitle: "\(model.mcp.localTransport) · \(model.mcp.localHost):\(model.mcp.localPort)",
+                isOn: $model.mcp.localEnabled
+            )
+            ToolbarIconToggle(
+                title: "远程 MCP",
+                systemImage: "network",
+                subtitle: "\(model.mcp.remoteTransport) · \(model.mcp.remoteHost):\(model.mcp.remotePort)",
+                isOn: $model.mcp.remoteEnabled
+            )
+            ToolbarWatcherSwitch()
+            ToolbarGearButton(help: "项目通用设置", action: { showProjectSettings = true })
         }
-        .sheet(isPresented: $showLocalSettings) {
-            MCPSettingsSheet(kind: .local)
+        .fixedSize(horizontal: true, vertical: false)
+        .sheet(isPresented: $showProjectSettings) {
+            ProjectSettingsSheet()
                 .environmentObject(model)
-                .frame(minWidth: 420, minHeight: 220)
-        }
-        .sheet(isPresented: $showRemoteSettings) {
-            MCPSettingsSheet(kind: .remote)
-                .environmentObject(model)
-                .frame(minWidth: 460, minHeight: 260)
+                .frame(minWidth: 560, minHeight: 560)
         }
     }
 }
 
-struct MCPCompactRow: View {
+struct ToolbarIconToggle: View {
     let title: String
+    let systemImage: String
     let subtitle: String
     @Binding var isOn: Bool
-    let settingsAction: () -> Void
-    let copyAction: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Toggle(isOn: $isOn) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.headline)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-            Button("设置", action: settingsAction)
-            Button("复制", action: copyAction)
+        ToolbarIconButton(
+            systemName: systemImage,
+            isActive: isOn,
+            help: "\(title)：\(isOn ? "开启" : "关闭") · \(subtitle)"
+        ) {
+            isOn.toggle()
         }
-        .padding(10)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
-enum MCPSettingsKind { case local, remote }
+struct ToolbarWatcherSwitch: View {
+    @EnvironmentObject private var model: ReviewFlowModel
 
-struct MCPSettingsSheet: View {
+    var body: some View {
+        ToolbarIconButton(
+            systemName: "bolt.circle",
+            isActive: model.isWatcherRunning,
+            help: "同步 Watcher：\(model.watcherStatus) · \(model.watcher.queueRoot) · \(model.watcher.targetCollection)"
+        ) {
+            if model.isWatcherRunning {
+                model.stopLibraryOpsWatcher()
+            } else {
+                model.startLibraryOpsWatcher()
+            }
+        }
+    }
+}
+
+struct ToolbarIconButton: View {
+    let systemName: String
+    let isActive: Bool
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(isActive ? .green : .secondary)
+                .symbolRenderingMode(.hierarchical)
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(help)
+    }
+}
+
+struct ToolbarGearButton: View {
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 19, weight: .medium))
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .help(help)
+    }
+}
+
+struct ProjectSettingsSheet: View {
     @EnvironmentObject private var model: ReviewFlowModel
     @Environment(\.dismiss) private var dismiss
-    let kind: MCPSettingsKind
 
     var body: some View {
         Form {
-            Section(kind == .local ? "本地 MCP 设置" : "远程 MCP 设置") {
-                if kind == .local {
-                    Picker("Transport", selection: $model.mcp.localTransport) {
-                        Text("sse").tag("sse")
-                        Text("streamable-http").tag("streamable-http")
-                    }
-                    TextField("Host", text: $model.mcp.localHost)
-                    TextField("Port", text: $model.mcp.localPort)
-                } else {
-                    Picker("Transport", selection: $model.mcp.remoteTransport) {
-                        Text("sse").tag("sse")
-                        Text("streamable-http").tag("streamable-http")
-                    }
-                    .onChange(of: model.mcp.remoteTransport) { newValue in
-                        model.mcp.remotePublicURL = MCPSettings.normalizedPublicURL(model.mcp.remotePublicURL, transport: newValue)
-                    }
-                    TextField("Host", text: $model.mcp.remoteHost)
-                    TextField("Port", text: $model.mcp.remotePort)
-                    TextField("Public URL", text: $model.mcp.remotePublicURL)
+            Section("本地 MCP") {
+                Toggle("启用本地 MCP", isOn: $model.mcp.localEnabled)
+                Picker("Transport", selection: $model.mcp.localTransport) {
+                    Text("sse").tag("sse")
+                    Text("streamable-http").tag("streamable-http")
+                }
+                TextField("Host", text: $model.mcp.localHost)
+                TextField("Port", text: $model.mcp.localPort)
+                Button("复制本地 MCP 启动命令") { model.copyLocalMCPCommand() }
+            }
+
+            Section("远程 MCP") {
+                Toggle("启用远程 MCP", isOn: $model.mcp.remoteEnabled)
+                Picker("Transport", selection: $model.mcp.remoteTransport) {
+                    Text("sse").tag("sse")
+                    Text("streamable-http").tag("streamable-http")
+                }
+                .onChange(of: model.mcp.remoteTransport) { newValue in
+                    model.mcp.remotePublicURL = MCPSettings.normalizedPublicURL(model.mcp.remotePublicURL, transport: newValue)
+                }
+                TextField("Host", text: $model.mcp.remoteHost)
+                TextField("Port", text: $model.mcp.remotePort)
+                TextField("Public URL", text: $model.mcp.remotePublicURL)
+                HStack {
+                    Button("复制远程 MCP 启动命令") { model.copyRemoteMCPCommand() }
+                    Button("复制 Connector URL") { model.copyRemoteMCPURL() }
                 }
             }
-            Section("操作") {
+
+            Section("自动同步 Watcher") {
+                TextField("Queue 根目录", text: $model.watcher.queueRoot)
+                TextField("目标 Collection", text: $model.watcher.targetCollection)
+                TextField("扫描间隔（秒）", text: $model.watcher.interval)
+                TextField("每轮最多处理", text: $model.watcher.limit)
+                Toggle("自动写回 Zotero", isOn: $model.watcher.autoApplyZotero)
+                Toggle("忽略启动前已有 plan", isOn: $model.watcher.ignoreExisting)
+                Toggle("允许浏览器回退", isOn: $model.watcher.allowBrowserFallback)
+                Toggle("允许缺少目标 Collection", isOn: $model.watcher.allowMissingTargetCollection)
+            }
+            Section("状态") {
                 HStack {
-                    if kind == .local {
-                        Button("复制启动命令") { model.copyLocalMCPCommand() }
+                    Label(model.watcherStatus, systemImage: model.isWatcherRunning ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(model.isWatcherRunning ? .green : .secondary)
+                    Spacer()
+                    Button("复制 Watcher 启动命令") { model.copyLibraryOpsWatcherCommand() }
+                }
+            }
+            Section("通用操作") {
+                HStack {
+                    if model.isWatcherRunning {
+                        Button("停止 Watcher", role: .destructive) { model.stopLibraryOpsWatcher() }
                     } else {
-                        Button("复制启动命令") { model.copyRemoteMCPCommand() }
-                        Button("复制 Connector URL") { model.copyRemoteMCPURL() }
+                        Button("启动 Watcher") { model.startLibraryOpsWatcher() }
                     }
                     Spacer()
                     Button("完成") { dismiss() }

@@ -66,6 +66,17 @@ struct MCPSettings {
     }
 }
 
+struct LibraryOpsWatcherSettings {
+    var queueRoot: String = "runs/library_ops_queue"
+    var targetCollection: String = "APRreview"
+    var interval: String = "5"
+    var limit: String = "10"
+    var autoApplyZotero: Bool = true
+    var ignoreExisting: Bool = true
+    var allowBrowserFallback: Bool = false
+    var allowMissingTargetCollection: Bool = false
+}
+
 @MainActor
 final class ReviewFlowModel: ObservableObject {
     @Published var steps: [WorkflowStep] = reviewWorkflowSteps
@@ -73,9 +84,16 @@ final class ReviewFlowModel: ObservableObject {
     @Published var section = SectionClassificationSettings()
     @Published var material = SectionMaterialSettings()
     @Published var mcp = MCPSettings()
+    @Published var watcher = LibraryOpsWatcherSettings()
     @Published var commandLog: String = ""
     @Published var isRunning: Bool = false
     @Published var showInspector: Bool = true
+    @Published var isWatcherRunning: Bool = false
+    @Published var watcherStatus: String = "未启动"
+
+    private var watcherProcess: Process?
+    private var watcherStdout: Pipe?
+    private var watcherStderr: Pipe?
 
     var selectedStep: WorkflowStep {
         steps.first { $0.id == (selectedStepID ?? "06") } ?? steps[5]
@@ -385,6 +403,102 @@ STEP06_FULL_RESULT.csv
         appendLog("远程 MCP / ChatGPT Connector URL 已复制到剪贴板。")
     }
 
+    func startLibraryOpsWatcher() {
+        guard !isWatcherRunning else {
+            appendLog("library-ops watcher 已在运行。")
+            return
+        }
+        if !watcher.allowMissingTargetCollection && watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            appendLog("ERROR: 自动同步 watcher 需要目标 Collection，例如 APRreview。")
+            return
+        }
+
+        let args = watcherArguments()
+        let command = watcherShellCommand(arguments: args)
+        let display = "reviewflow-library-ops " + args.map(shellQuote).joined(separator: " ")
+        appendLog("▶︎ 启动自动同步 watcher")
+        appendLog(display)
+
+        let process = Process()
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-lc", command]
+        process.currentDirectoryURL = URL(fileURLWithPath: section.projectRoot)
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONPATH"] = "src"
+        if !watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            env["REVIEWFLOW_TARGET_COLLECTION"] = watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        process.environment = env
+        process.standardOutput = stdout
+        process.standardError = stderr
+
+        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor in self?.appendWatcherOutput(text) }
+        }
+        stderr.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor in self?.appendWatcherOutput(text) }
+        }
+
+        process.terminationHandler = { [weak self, weak process] finished in
+            Task { @MainActor in
+                guard let self else { return }
+                if let process, self.watcherProcess === process {
+                    self.watcherStdout?.fileHandleForReading.readabilityHandler = nil
+                    self.watcherStderr?.fileHandleForReading.readabilityHandler = nil
+                    self.watcherProcess = nil
+                    self.watcherStdout = nil
+                    self.watcherStderr = nil
+                    self.isWatcherRunning = false
+                    self.watcherStatus = finished.terminationStatus == 0 ? "已停止" : "已退出（\(finished.terminationStatus)）"
+                    self.appendLog("■ library-ops watcher 退出码：\(finished.terminationStatus)")
+                }
+            }
+        }
+
+        do {
+            try process.run()
+            watcherProcess = process
+            watcherStdout = stdout
+            watcherStderr = stderr
+            isWatcherRunning = true
+            watcherStatus = "运行中"
+            appendLog("library-ops watcher 已启动。")
+        } catch {
+            watcherStatus = "启动失败"
+            appendLog("ERROR: watcher 启动失败：\(error.localizedDescription)")
+        }
+    }
+
+    func stopLibraryOpsWatcher() {
+        guard let process = watcherProcess else {
+            watcherStatus = "未启动"
+            return
+        }
+        appendLog("停止 library-ops watcher。")
+        process.terminate()
+        watcherStatus = "正在停止"
+    }
+
+    func copyLibraryOpsWatcherCommand() {
+        let args = watcherArguments()
+        let text = """
+        cd \(shellQuote(section.projectRoot))
+        source .venv/bin/activate
+        [ -f .env.local ] && source .env.local
+        export REVIEWFLOW_TARGET_COLLECTION=\(shellQuote(watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines)))
+        reviewflow-library-ops \(args.map(shellQuote).joined(separator: " "))
+        """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        appendLog("自动同步 watcher 启动命令已复制到剪贴板。")
+    }
+
     func openCurrentRunDirectory() {
         if selectedStepID == "06" {
             openURLFromPath(section.outDir)
@@ -487,6 +601,12 @@ STEP06_FULL_RESULT.csv
         commandLog.append(prefix + text + "\n")
     }
 
+    private func appendWatcherOutput(_ text: String) {
+        let cleaned = text.trimmingCharacters(in: .newlines)
+        guard !cleaned.isEmpty else { return }
+        appendLog(cleaned)
+    }
+
     private func absolutePath(_ path: String) -> String {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return section.projectRoot }
@@ -496,6 +616,48 @@ STEP06_FULL_RESULT.csv
 
     private func pathJoin(_ base: String, _ child: String) -> String {
         URL(fileURLWithPath: base).appendingPathComponent(child).path
+    }
+
+    private func watcherArguments() -> [String] {
+        var args = [
+            "watch",
+            "--queue-root", watcher.queueRoot,
+            "--limit", watcher.limit,
+            "--interval", watcher.interval
+        ]
+        if watcher.autoApplyZotero {
+            args.append("--auto-apply-zotero")
+        }
+        if watcher.ignoreExisting {
+            args.append("--ignore-existing")
+        }
+        if watcher.allowBrowserFallback {
+            args.append("--allow-browser-fallback")
+        }
+        if watcher.allowMissingTargetCollection {
+            args.append("--allow-missing-target-collection")
+        } else {
+            args.append(contentsOf: ["--require-target-collection", watcher.targetCollection])
+        }
+        return args
+    }
+
+    private func watcherShellCommand(arguments: [String]) -> String {
+        let root = shellQuote(section.projectRoot)
+        let collection = shellQuote(watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines))
+        let commandArgs = arguments.map(shellQuote).joined(separator: " ")
+        return [
+            "cd \(root)",
+            "if [ -f .venv/bin/activate ]; then source .venv/bin/activate; fi",
+            "if [ -f .env.local ]; then set -a; source .env.local; set +a; fi",
+            "export REVIEWFLOW_TARGET_COLLECTION=\(collection)",
+            "export PYTHONPATH=src${PYTHONPATH:+:$PYTHONPATH}",
+            "exec reviewflow-library-ops \(commandArgs)"
+        ].joined(separator: " && ")
+    }
+
+    private func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
 

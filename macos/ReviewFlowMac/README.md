@@ -64,3 +64,12 @@ Use it after Step 06 has produced `step06_ai_classification_merged.csv`:
 5. Upload `SECTION_2.1_UPLOAD_TO_GPT_PRO.md` to GPT Pro and paste the copied instruction.
 6. Put `SECTION_2.1_ANALYSIS_RESULT.csv` into the `outputs` folder.
 7. Merge and validate the result. The merged table becomes Step 08 input.
+
+## Library ops watcher
+
+The top MCP panel also includes an **自动同步 Watcher** row. This starts and stops the local `reviewflow-library-ops watch` process from the GUI.
+
+- MCP remains the read/propose channel for online AI.
+- The watcher is the local write executor that consumes `runs/library_ops_queue/plans/*.json`.
+- By default it requires the target Zotero collection, e.g. `APRreview`, ignores plans that existed before startup, and auto-applies generated Zotero JS locally.
+- Use the settings button to change queue root, target collection, polling interval, browser fallback, and auto-apply behavior.

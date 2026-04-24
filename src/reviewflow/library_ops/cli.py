@@ -2,11 +2,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from reviewflow.fulltext import resolve_fulltext
-from reviewflow.library_ops.executor import execute_plan, execute_pending
+from reviewflow.library_ops.executor import consume_pending_once, execute_plan, execute_pending, watch_pending
 from reviewflow.library_ops.queue import create_plan, list_plans, load_plan
+
+
+def _env_target_collection() -> str:
+    return os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or ""
+
+
+def _print_consumer_results(results) -> None:
+    print(f"Handled {len(results)} plan(s).")
+    for res in results:
+        suffix = f" - {res.message}" if res.message else ""
+        archive = f" -> {res.archived_plan}" if res.archived_plan else ""
+        print(f"- {res.status}: {res.plan_id}{archive}{suffix}")
 
 
 def main() -> None:
@@ -65,6 +78,33 @@ def main() -> None:
     p8.add_argument('--browser-profile-dir', default='')
     p8.add_argument('--prefer-browser', action='store_true')
     p8.add_argument('--auto-apply-zotero', action='store_true', help='On macOS, automatically inject generated JS bundles into Zotero 7.')
+
+    p9 = sub.add_parser('consume-pending', help='Claim pending plans once, execute them, and archive processed/failed plans.')
+    p9.add_argument('--queue-root', default='runs/library_ops_queue')
+    p9.add_argument('--plan-type', default='')
+    p9.add_argument('--limit', type=int, default=10)
+    p9.add_argument('--browser-profile-dir', default='')
+    p9.add_argument('--prefer-browser', action='store_true')
+    p9.add_argument('--auto-apply-zotero', action='store_true', help='On macOS, automatically inject generated JS bundles into Zotero 7.')
+    p9.add_argument('--dry-run-js', action='store_true')
+    p9.add_argument('--allow-browser-fallback', action='store_true', help='Allow automatic browser/institutional-login fallback. Disabled by default for unattended consumers.')
+    p9.add_argument('--require-target-collection', default=_env_target_collection(), help='Require this exact target collection before auto execution. Defaults to REVIEWFLOW_TARGET_COLLECTION/REVIEWFLOW_ZOTERO_COLLECTION.')
+    p9.add_argument('--allow-missing-target-collection', action='store_true', help='Permit auto execution without a target_collection. Use only for manual/local trusted queues.')
+
+    p10 = sub.add_parser('watch', help='Continuously consume library-ops queue plans for local Zotero auto-sync.')
+    p10.add_argument('--queue-root', default='runs/library_ops_queue')
+    p10.add_argument('--plan-type', default='')
+    p10.add_argument('--limit', type=int, default=10)
+    p10.add_argument('--interval', type=float, default=5.0)
+    p10.add_argument('--max-iterations', type=int, default=0, help='Stop after this many polling loops. 0 means run forever.')
+    p10.add_argument('--browser-profile-dir', default='')
+    p10.add_argument('--prefer-browser', action='store_true')
+    p10.add_argument('--auto-apply-zotero', action='store_true', help='On macOS, automatically inject generated JS bundles into Zotero 7.')
+    p10.add_argument('--dry-run-js', action='store_true')
+    p10.add_argument('--allow-browser-fallback', action='store_true', help='Allow automatic browser/institutional-login fallback. Disabled by default for unattended consumers.')
+    p10.add_argument('--require-target-collection', default=_env_target_collection(), help='Require this exact target collection before auto execution. Defaults to REVIEWFLOW_TARGET_COLLECTION/REVIEWFLOW_ZOTERO_COLLECTION.')
+    p10.add_argument('--allow-missing-target-collection', action='store_true', help='Permit auto execution without a target_collection. Use only for manual/local trusted queues.')
+    p10.add_argument('--ignore-existing', action='store_true', help='Ignore plans that already existed when the watcher started.')
 
     args = parser.parse_args()
 
@@ -132,6 +172,40 @@ def main() -> None:
         print(f'Executed {len(results)} plan(s).')
         for art in results:
             print(f'- {art.execution_dir}')
+    elif args.cmd == 'consume-pending':
+        results = consume_pending_once(
+            root=args.queue_root,
+            plan_type=args.plan_type or None,
+            limit=args.limit,
+            browser_profile_dir=args.browser_profile_dir or None,
+            prefer_browser=args.prefer_browser,
+            auto_apply_zotero=args.auto_apply_zotero,
+            dry_run_js=args.dry_run_js,
+            allow_browser_fallback=args.allow_browser_fallback,
+            require_target_collection=not args.allow_missing_target_collection,
+            required_target_collection=args.require_target_collection,
+        )
+        _print_consumer_results(results)
+    elif args.cmd == 'watch':
+        print(f"Watching {Path(args.queue_root).expanduser()} every {args.interval:g}s. Press Ctrl-C to stop.", flush=True)
+        results = watch_pending(
+            root=args.queue_root,
+            plan_type=args.plan_type or None,
+            limit=args.limit,
+            interval_seconds=args.interval,
+            max_iterations=args.max_iterations or None,
+            browser_profile_dir=args.browser_profile_dir or None,
+            prefer_browser=args.prefer_browser,
+            auto_apply_zotero=args.auto_apply_zotero,
+            dry_run_js=args.dry_run_js,
+            allow_browser_fallback=args.allow_browser_fallback,
+            require_target_collection=not args.allow_missing_target_collection,
+            required_target_collection=args.require_target_collection,
+            ignore_existing=args.ignore_existing,
+            on_results=_print_consumer_results,
+        )
+        if not results:
+            print("Handled 0 plan(s).")
 
 
 if __name__ == '__main__':

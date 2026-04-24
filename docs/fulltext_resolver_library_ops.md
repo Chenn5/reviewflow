@@ -145,6 +145,28 @@ reviewflow-library-ops execute-pending \
   --limit 5
 ```
 
+本地自动消费 queue：
+
+```bash
+export REVIEWFLOW_TARGET_COLLECTION="APRreview"
+
+reviewflow-library-ops watch \
+  --queue-root runs/library_ops_queue \
+  --auto-apply-zotero \
+  --require-target-collection "APRreview" \
+  --ignore-existing
+```
+
+`watch` 会持续扫描 `plans/*.json`，把新计划原子移动到 `in_progress/` 后执行。成功后计划会归档到 `processed/`，失败或不符合策略的计划会归档到 `failed/`，并在对应目录写入 `*.status.json`。这让远程 AI 只需要通过 MCP 生成 proposal plan，本机就能自动完成 Zotero 写回，同时避免同一个 plan 被重复执行。
+
+默认安全策略：
+
+- 自动消费要求 plan 具有有效 `target_collection`；建议固定为当前综述 collection，例如 `APRreview`
+- 无人值守模式默认不走浏览器 / institutional login fallback，只自动处理已有可下载 PDF 路线（OA / Crossref PDF / ScienceDirect API 等）
+- 如果 queue 里已有历史测试 plan，启动常驻 watcher 时建议加 `--ignore-existing`，只处理启动之后远程 AI 新提议的计划
+- 如需手工受信队列，可显式加 `--allow-missing-target-collection`
+- 如需允许本地浏览器回退，可显式加 `--allow-browser-fallback`
+
 默认执行结果会生成到：
 
 ```text

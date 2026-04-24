@@ -3,16 +3,18 @@ from __future__ import annotations
 import html
 import json
 import os
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from reviewflow.connectors.zotero_fulltext import extract_pdf_text, find_best_item
-from reviewflow.fulltext import download_via_browser, normalize_doi, resolve_fulltext, choose_downloadable_candidate
+from reviewflow.fulltext import download_via_browser, normalize_doi, resolve_fulltext
 from reviewflow.fulltext.resolver import sort_download_candidates
 from reviewflow.fulltext.resolver import ResolverConfig, download_candidate
-from reviewflow.library_ops.queue import executions_dir, load_plan, plans_dir, list_plans, queue_root
+from reviewflow.library_ops.queue import archive_plan, claim_plan, executions_dir, load_plan, list_plans
 from reviewflow.zotero.local_js_library_ops import build_library_ops_apply_script, build_library_ops_instructions
 from reviewflow.zotero.macos_auto_apply import auto_apply_js_in_zotero
 
@@ -29,6 +31,20 @@ class ExecutionArtifacts:
     extracted_text: Path | None = None
     auto_apply_ok: bool | None = None
     auto_apply_message: str = ""
+
+
+@dataclass(frozen=True)
+class ConsumerResult:
+    plan_id: str
+    status: str
+    plan_path: Path
+    archived_plan: Path | None = None
+    execution_dir: Path | None = None
+    report_json: Path | None = None
+    message: str = ""
+
+
+ALLOWED_AUTO_PLAN_TYPES = {"tag_update", "fulltext_fetch", "fulltext_resolve", "ingest_candidate"}
 
 
 def _utcnow() -> str:
@@ -150,6 +166,38 @@ def _target_collection(plan: dict[str, Any]) -> str:
     return str(raw or "").strip()
 
 
+def _status_write(plan_path: Path, payload: dict[str, Any]) -> Path:
+    path = plan_path.with_suffix(plan_path.suffix + ".status.json")
+    return _json_write(path, payload)
+
+
+def _plan_created_at(plan: dict[str, Any]) -> datetime | None:
+    raw = str(plan.get("created_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def validate_auto_plan(
+    plan: dict[str, Any],
+    *,
+    require_target_collection: bool = True,
+    required_target_collection: str = "",
+) -> None:
+    plan_type = str(plan.get("plan_type") or "")
+    if plan_type not in ALLOWED_AUTO_PLAN_TYPES:
+        raise ValueError(f"plan_type_not_allowed:{plan_type}")
+    collection = _target_collection(plan)
+    if require_target_collection and not collection:
+        raise ValueError("target_collection_required")
+    required = str(required_target_collection or "").strip()
+    if required and collection != required:
+        raise ValueError(f"target_collection_mismatch:{collection or '<empty>'} != {required}")
+
+
 def _ensure_metadata(plan: dict[str, Any]) -> dict[str, Any]:
     metadata = dict(plan.get("metadata") or {})
     doi = normalize_doi(plan.get("doi") or metadata.get("doi") or metadata.get("DOI") or "")
@@ -183,6 +231,7 @@ def resolve_doi_and_stage(
     download_dir: str | Path,
     browser_profile_dir: str | Path | None = None,
     prefer_browser: bool = False,
+    allow_browser_fallback: bool = True,
 ) -> tuple[dict[str, Any], Path | None, Path | None]:
     resolution = resolve_fulltext(doi, title=title, publisher_hint=publisher_hint)
     out_dir = Path(download_dir).expanduser().resolve()
@@ -221,6 +270,8 @@ def resolve_doi_and_stage(
             raise last_error
 
     if downloaded is None:
+        if not allow_browser_fallback:
+            raise RuntimeError(f"browser_fallback_not_allowed:{resolution.get('recommended_route') or 'unknown'}")
         landing_url = resolution.get("landing_url") or f"https://doi.org/{normalize_doi(doi)}"
         info = download_via_browser(
             landing_url,
@@ -336,6 +387,7 @@ def execute_plan(
     prefer_browser: bool = False,
     dry_run_js: bool = False,
     auto_apply_zotero: bool = False,
+    allow_browser_fallback: bool = True,
 ) -> ExecutionArtifacts:
     plan = load_plan(plan_path)
     plan_id = str(plan.get("plan_id") or Path(plan_path).stem)
@@ -353,6 +405,7 @@ def execute_plan(
             download_dir=download_dir,
             browser_profile_dir=browser_profile_dir,
             prefer_browser=prefer_browser,
+            allow_browser_fallback=allow_browser_fallback,
         )
         _json_write(exec_dir / "resolved.json", resolution)
 
@@ -416,3 +469,146 @@ def execute_pending(
             exec_dir = _execution_dir(plan.stem, root=root)
             _json_write(exec_dir / "execution_error.json", {"plan": str(plan), "error": str(exc), "time": _utcnow()})
     return out
+
+
+def consume_pending_once(
+    *,
+    root: str | Path | None = None,
+    plan_type: str | None = None,
+    limit: int = 10,
+    browser_profile_dir: str | Path | None = None,
+    prefer_browser: bool = False,
+    auto_apply_zotero: bool = False,
+    dry_run_js: bool = False,
+    allow_browser_fallback: bool = False,
+    require_target_collection: bool = True,
+    required_target_collection: str = "",
+    created_after: datetime | None = None,
+) -> list[ConsumerResult]:
+    """Claim, validate, execute, and archive pending plans exactly once."""
+    results: list[ConsumerResult] = []
+    handled = 0
+    for queued in list_plans(root=root, plan_type=plan_type):
+        if handled >= max(1, limit):
+            break
+        if created_after is not None:
+            try:
+                queued_plan = load_plan(queued)
+            except Exception:
+                queued_plan = {}
+            created_at = _plan_created_at(queued_plan)
+            if created_at is None or created_at < created_after:
+                continue
+        claimed = claim_plan(queued, root=root)
+        if claimed is None:
+            continue
+        handled += 1
+        plan_id = claimed.stem
+        try:
+            plan = load_plan(claimed)
+            plan_id = str(plan.get("plan_id") or claimed.stem)
+            validate_auto_plan(
+                plan,
+                require_target_collection=require_target_collection,
+                required_target_collection=required_target_collection,
+            )
+            artifacts = execute_plan(
+                claimed,
+                root=root,
+                browser_profile_dir=browser_profile_dir,
+                prefer_browser=prefer_browser,
+                dry_run_js=dry_run_js,
+                auto_apply_zotero=auto_apply_zotero,
+                allow_browser_fallback=allow_browser_fallback,
+            )
+            if auto_apply_zotero and artifacts.auto_apply_ok is False:
+                raise RuntimeError(f"auto_apply_failed:{artifacts.auto_apply_message}")
+            archived = archive_plan(claimed, "processed", root=root)
+            _status_write(archived, {
+                "schema_version": "reviewflow.library_ops_consumer_status.v1",
+                "status": "processed",
+                "time": _utcnow(),
+                "plan_id": plan_id,
+                "execution_dir": str(artifacts.execution_dir),
+                "report_json": str(artifacts.report_json),
+                "auto_apply_ok": artifacts.auto_apply_ok,
+                "auto_apply_message": artifacts.auto_apply_message,
+            })
+            results.append(ConsumerResult(
+                plan_id=plan_id,
+                status="processed",
+                plan_path=claimed,
+                archived_plan=archived,
+                execution_dir=artifacts.execution_dir,
+                report_json=artifacts.report_json,
+                message=artifacts.auto_apply_message,
+            ))
+        except Exception as exc:
+            try:
+                archived = archive_plan(claimed, "failed", root=root)
+            except Exception:
+                archived = claimed
+            _status_write(archived, {
+                "schema_version": "reviewflow.library_ops_consumer_status.v1",
+                "status": "failed",
+                "time": _utcnow(),
+                "plan_id": plan_id,
+                "error": str(exc),
+            })
+            exec_dir = _execution_dir(plan_id, root=root)
+            _json_write(exec_dir / "execution_error.json", {"plan": str(archived), "error": str(exc), "time": _utcnow()})
+            results.append(ConsumerResult(
+                plan_id=plan_id,
+                status="failed",
+                plan_path=claimed,
+                archived_plan=archived,
+                execution_dir=exec_dir,
+                report_json=exec_dir / "execution_error.json",
+                message=str(exc),
+            ))
+    return results
+
+
+def watch_pending(
+    *,
+    root: str | Path | None = None,
+    plan_type: str | None = None,
+    limit: int = 10,
+    interval_seconds: float = 5.0,
+    max_iterations: int | None = None,
+    browser_profile_dir: str | Path | None = None,
+    prefer_browser: bool = False,
+    auto_apply_zotero: bool = False,
+    dry_run_js: bool = False,
+    allow_browser_fallback: bool = False,
+    require_target_collection: bool = True,
+    required_target_collection: str = "",
+    ignore_existing: bool = False,
+    on_results: Callable[[list[ConsumerResult]], None] | None = None,
+) -> list[ConsumerResult]:
+    """Poll the queue and consume plans until stopped or max_iterations is reached."""
+    all_results: list[ConsumerResult] = []
+    iteration = 0
+    created_after = datetime.now(timezone.utc) if ignore_existing else None
+    while True:
+        iteration += 1
+        results = consume_pending_once(
+            root=root,
+            plan_type=plan_type,
+            limit=limit,
+            browser_profile_dir=browser_profile_dir,
+            prefer_browser=prefer_browser,
+            auto_apply_zotero=auto_apply_zotero,
+            dry_run_js=dry_run_js,
+            allow_browser_fallback=allow_browser_fallback,
+            require_target_collection=require_target_collection,
+            required_target_collection=required_target_collection,
+            created_after=created_after,
+        )
+        if results:
+            all_results.extend(results)
+            if on_results is not None:
+                on_results(results)
+        if max_iterations is not None and iteration >= max_iterations:
+            return all_results
+        time.sleep(max(0.2, float(interval_seconds)))
