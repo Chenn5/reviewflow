@@ -87,12 +87,15 @@ MCP 工具：
 propose_ingest_candidate(title, doi, metadata_json, target_collection, target_tags_csv)
 ```
 
+目标 collection 是文献所属综述的 Zotero collection 名称或 key；ReviewFlow 按“一篇综述一个 collection”处理，不把补充文献只留在总库视图里。
+
 本地 CLI 等价写法：
 
 ```bash
 reviewflow-library-ops propose-ingest \
   --title "Machine-learning interatomic potentials for interfaces in all-solid-state batteries" \
   --doi "10.1557/s43579-026-00928-9" \
+  --target-collection "APRreview" \
   --target-tags "候选补充,#3.2" \
   --queue-root runs/library_ops_queue
 ```
@@ -108,7 +111,7 @@ runs/library_ops_queue/plans/ingest_candidate_*.json
 MCP 工具：
 
 ```text
-propose_fulltext_fetch(item_key, doi, title, publisher_hint, target_tags_csv)
+propose_fulltext_fetch(item_key, doi, title, publisher_hint, target_tags_csv, target_collection)
 ```
 
 本地 CLI 等价写法：
@@ -119,6 +122,7 @@ reviewflow-library-ops propose-fulltext \
   --doi "10.1016/j.ensm.2024.103842" \
   --title "Probing degradation at solid-state battery interfaces using machine-learning interatomic potential" \
   --publisher-hint elsevier \
+  --target-collection "APRreview" \
   --target-tags "#3.2,全文已补" \
   --queue-root runs/library_ops_queue
 ```
@@ -201,6 +205,7 @@ Tools → Developer → Run JavaScript
 
 - 如果不存在父条目：创建 journalArticle 父条目
 - 如果 DOI 已存在：复用已有条目
+- 加入目标 collection（每篇文献只对应当前综述的一个 collection，例如 `APRreview`）
 - 添加 target tags
 - 写入 provenance note
 - 挂载下载好的 PDF 到对应父条目

@@ -166,7 +166,7 @@ https://你的地址.trycloudflare.com/sse/?session_id=UUIDv4
 - 临时使用，用完 Ctrl+C 关闭
 - 默认只读
 - 如果 ChatGPT 工具列表中出现 edit / update / create / delete / merge 类工具，先关闭
-- Step 10 批量写回仍走 ReviewFlow Zotero Connector 插件，不走公网 MCP
+- Step 06 批量写回仍走 ReviewFlow Zotero Connector 插件，不走公网 MCP
 - 公网 MCP 只作为 AI 查询层
 ```
 

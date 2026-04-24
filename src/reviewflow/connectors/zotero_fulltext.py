@@ -8,6 +8,7 @@ from typing import Any
 import requests
 
 DEFAULT_ZOTERO_LOCAL_API = "http://localhost:23119/api"
+_COLLECTION_NAME_CACHE: dict[str, str] = {}
 
 
 def base_url() -> str:
@@ -64,6 +65,21 @@ def children_for_item(key: str, limit: int = 100) -> list[dict[str, Any]]:
     return [x for x in data if isinstance(x, dict)]
 
 
+def collection_name(collection_key: str) -> str:
+    key = (collection_key or "").strip()
+    if not key:
+        return ""
+    if key in _COLLECTION_NAME_CACHE:
+        return _COLLECTION_NAME_CACHE[key]
+    try:
+        data = _get(f"/users/0/collections/{key}", {"format": "json"})
+        name = str(((data or {}).get("data") or {}).get("name") or "")
+    except Exception:
+        name = ""
+    _COLLECTION_NAME_CACHE[key] = name
+    return name
+
+
 def _creator_string(data: dict[str, Any]) -> str:
     names: list[str] = []
     for c in data.get("creators") or []:
@@ -80,6 +96,7 @@ def format_zotero_item(item: dict[str, Any]) -> dict[str, Any]:
     data = item.get("data", {}) if isinstance(item, dict) else {}
     key = item.get("key") or data.get("key") or ""
     tags = [t.get("tag") for t in data.get("tags") or [] if isinstance(t, dict) and t.get("tag")]
+    collection_keys = [str(x) for x in data.get("collections") or [] if x]
     return {
         "zotero_key": key,
         "title": data.get("title") or key,
@@ -91,6 +108,8 @@ def format_zotero_item(item: dict[str, Any]) -> dict[str, Any]:
         "url": data.get("url") or ("https://doi.org/" + str(data.get("DOI")) if data.get("DOI") else f"zotero://select/library/items/{key}"),
         "abstract": data.get("abstractNote") or "",
         "tags": tags,
+        "collection_keys": collection_keys,
+        "collections": [name for name in (collection_name(x) for x in collection_keys) if name],
         "item_type": data.get("itemType") or "",
     }
 

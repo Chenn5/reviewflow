@@ -6,6 +6,7 @@ requires-python = ">=3.10"
 dependencies = ["pandas>=2.0", "openpyxl>=3.1", "pyyaml>=6.0", "pyzotero>=1.5.0", "rapidfuzz>=3.0", "requests>=2.31", "pypdf>=4.0"]
 
 [project.scripts]
+reviewflow-step06 = "reviewflow.step10.cli:main"
 reviewflow-step10 = "reviewflow.step10.cli:main"
 reviewflow-step07 = "reviewflow.step07.cli:main"
 reviewflow-gui = "reviewflow.gui.app:main"

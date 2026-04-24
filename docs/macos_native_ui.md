@@ -45,7 +45,7 @@ batch size
 点击“生成 GPT Pro 单次上传包”后，本地调用：
 
 ```bash
-python3 -m reviewflow.step10.cli make-promptpack ...
+reviewflow-step06 make-promptpack ...
 ```
 
 优先上传：
@@ -65,8 +65,8 @@ outputs/STEP06_FULL_RESULT.csv
 GUI 调用：
 
 ```bash
-python3 -m reviewflow.step10.cli merge-ai ...
-python3 -m reviewflow.step10.cli validate-ai ...
+reviewflow-step06 merge-ai ...
+reviewflow-step06 validate-ai ...
 ```
 
 ### 3. Zotero 写回计划
@@ -83,4 +83,4 @@ zotero_plan/zotero_update_plan_report.csv
 
 ## 后续扩展
 
-下一步应接入 Step 07 `section_material_builder`。它会读取 `step10_ai_classification_merged.csv` 或 Zotero 标签，为每个章节导出写作材料包。GUI 层面只需增加一个新步骤页签，不需要改变整体信息架构。
+下一步应接入 Step 07 `section_material_builder`。它会读取 `step06_ai_classification_merged.csv` 或 Zotero 标签，为每个章节导出写作材料包。GUI 层面只需增加一个新步骤页签，不需要改变整体信息架构。

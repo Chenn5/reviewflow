@@ -32,12 +32,14 @@ def main() -> None:
     p3.add_argument('--doi', required=True)
     p3.add_argument('--title', default='')
     p3.add_argument('--publisher-hint', default='')
+    p3.add_argument('--target-collection', default='')
     p3.add_argument('--target-tags', default='')
     p3.add_argument('--queue-root', default='runs/library_ops_queue')
 
     p4 = sub.add_parser('propose-tag', help='Create a tag_update plan.')
     p4.add_argument('--item-key', required=True)
-    p4.add_argument('--add-tags', required=True)
+    p4.add_argument('--add-tags', default='')
+    p4.add_argument('--target-collection', default='')
     p4.add_argument('--note', default='')
     p4.add_argument('--queue-root', default='runs/library_ops_queue')
 
@@ -94,6 +96,7 @@ def main() -> None:
             'doi': args.doi,
             'title': args.title,
             'publisher_hint': args.publisher_hint,
+            'target_collection': args.target_collection,
             'target_tags': [x.strip() for x in args.target_tags.split(',') if x.strip()],
         }, root=args.queue_root, source='cli', profile='local')
         print(f'Created plan: {path}')
@@ -101,6 +104,7 @@ def main() -> None:
         path = create_plan('tag_update', {
             'item_key': args.item_key,
             'add_tags': [x.strip() for x in args.add_tags.split(',') if x.strip()],
+            'target_collection': args.target_collection,
             'note': args.note,
         }, root=args.queue_root, source='cli', profile='local')
         print(f'Created plan: {path}')

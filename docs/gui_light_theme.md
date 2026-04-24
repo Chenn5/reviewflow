@@ -69,7 +69,7 @@ python -m reviewflow.gui.app
 
 - `upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md`
 - `outputs/STEP06_FULL_RESULT.csv`
-- `step10_ai_classification_merged.csv`
+- `step06_ai_classification_merged.csv`
 - `zotero_plan/zotero_update_plan.json`
 - `zotero_plan/zotero_update_plan_preview.html`
 - `zotero_plan/zotero_update_plan_report.csv`

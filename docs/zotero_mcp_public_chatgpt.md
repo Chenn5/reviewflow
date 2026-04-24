@@ -26,7 +26,7 @@ Enable Local API / Allow other applications on this computer to communicate with
 测试：
 
 ```bash
-reviewflow-step10 test-local-zotero --out runs/zotero_local_api_status.json
+reviewflow-step06 test-local-zotero --out runs/zotero_local_api_status.json
 ```
 
 ## 推荐模式 A：ReviewFlow 只读 MCP 网关
@@ -130,7 +130,7 @@ https://<YOUR_NGROK_DOMAIN>/sse/?session_id=<UUIDv4>
 2. 只暴露 search / fetch / recent。
 3. 加 OAuth、Cloudflare Access 或反向代理认证。
 4. 记录访问日志。
-5. 所有写回仍走 step10_zotero_update_plan.json + Zotero 插件。
+5. 所有写回仍走 `zotero_update_plan.json` + Zotero 本地写回流程。
 ```
 
 ## 在本项目中的推荐分工

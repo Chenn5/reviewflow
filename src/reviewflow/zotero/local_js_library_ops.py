@@ -69,6 +69,13 @@ async function _rfEnsureItem(libraryID, op) {
   return item;
 }
 
+function _rfCacheItem(itemCache, op, item) {
+  for (const key of [item && item.key, op.item_key, op.doi, op.title]) {
+    const k = _rfString(key);
+    if (k) itemCache.set(k, item);
+  }
+}
+
 function _rfTagNames(item) {
   const tags = item.getTags ? item.getTags() : [];
   return (tags || []).map(t => typeof t === 'string' ? t : (t && t.tag ? t.tag : '')).filter(Boolean);
@@ -87,6 +94,57 @@ async function _rfAddTags(item, tags) {
   }
   if (added.length && !REVIEWFLOW_DRY_RUN) await item.saveTx();
   return added;
+}
+
+function _rfCollectionPath(collection) {
+  const names = [];
+  let current = collection;
+  while (current) {
+    names.unshift(_rfString(current.name));
+    current = current.parentID ? Zotero.Collections.get(current.parentID) : null;
+  }
+  return names.filter(Boolean).join('/');
+}
+
+async function _rfResolveCollection(libraryID, collectionRef) {
+  const ref = _rfString(collectionRef);
+  if (!ref) return null;
+  const library = Zotero.Libraries.get(libraryID);
+  if (library && library.waitForDataLoad) {
+    await library.waitForDataLoad('collection');
+  }
+  const keyRef = ref.startsWith('key:') ? ref.slice(4).trim() : '';
+  const collections = Zotero.Collections.getByLibrary(libraryID, true, false) || [];
+  for (const collection of collections) {
+    if (_rfString(collection.key) === ref || (keyRef && _rfString(collection.key) === keyRef)) {
+      return collection;
+    }
+  }
+  const wantedPath = ref.split('/').map(x => x.trim()).filter(Boolean).join('/');
+  const matches = collections.filter(collection => {
+    const name = _rfString(collection.name);
+    if (name === ref) return true;
+    return wantedPath && _rfCollectionPath(collection) === wantedPath;
+  });
+  if (matches.length === 1) return matches[0];
+  if (!matches.length) {
+    throw new Error('target_collection_not_found:' + ref);
+  }
+  throw new Error('target_collection_ambiguous:' + ref + ' => ' + matches.map(_rfCollectionPath).join('; '));
+}
+
+async function _rfAddToCollection(item, collectionRef) {
+  const collection = await _rfResolveCollection(item.libraryID, collectionRef);
+  if (!collection) return { status: 'skipped', details: '' };
+  const current = item.getCollections ? item.getCollections(true) : [];
+  if (current.includes(collection.id)) {
+    return { status: 'already_present', details: _rfCollectionPath(collection) + ' (' + collection.key + ')' };
+  }
+  if (!REVIEWFLOW_DRY_RUN) {
+    item.addToCollection(collection.id);
+    await item.saveTx();
+  }
+  return { status: REVIEWFLOW_DRY_RUN ? 'dry_run' : 'added_to_collection', details: _rfCollectionPath(collection) + ' (' + collection.key + ')' };
 }
 
 async function _rfUpsertNote(parentItem, noteCfg) {
@@ -148,16 +206,20 @@ async function run() {
       if (op.action === 'ensure_item') {
         item = await _rfEnsureItem(libraryID, op);
         row.item_key = item.key || row.item_key;
-        itemCache.set(row.item_key || op.plan_ref || op.ref || op.doi || op.title, item);
+        _rfCacheItem(itemCache, op, item);
         row.status = REVIEWFLOW_DRY_RUN ? 'dry_run' : 'ensured';
       } else {
         item = itemCache.get(op.item_key || op.doi || op.title) || await _rfEnsureItem(libraryID, op);
         row.item_key = item.key || row.item_key;
-        itemCache.set(row.item_key || op.plan_ref || op.ref || op.doi || op.title, item);
+        _rfCacheItem(itemCache, op, item);
         if (op.action === 'add_tags') {
           const added = await _rfAddTags(item, op.add_tags || []);
           row.status = REVIEWFLOW_DRY_RUN ? 'dry_run' : 'tagged';
           row.details = added.join(';');
+        } else if (op.action === 'add_to_collection') {
+          const res = await _rfAddToCollection(item, op.target_collection || '');
+          row.status = res.status;
+          row.details = res.details || '';
         } else if (op.action === 'upsert_note') {
           const res = await _rfUpsertNote(item, op.note || {});
           row.status = res.status;

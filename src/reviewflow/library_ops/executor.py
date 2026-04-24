@@ -119,6 +119,37 @@ def _build_provenance_note(plan: dict[str, Any], resolution: dict[str, Any] | No
     }
 
 
+def _build_plan_note(plan: dict[str, Any]) -> dict[str, Any] | None:
+    note = str(plan.get("note") or "").strip()
+    if not note:
+        return None
+    marker = f"reviewflow:library_ops:{plan.get('plan_id')}"
+    if note.lstrip().startswith("<"):
+        body = note
+    else:
+        body = "<p>" + html.escape(note).replace("\n", "<br/>") + "</p>"
+    return {
+        "marker": marker,
+        "html": "\n".join([
+            "<p><b>ReviewFlow library ops</b></p>",
+            f"<p>{html.escape(marker)}</p>",
+            body,
+        ]),
+    }
+
+
+def _target_collection(plan: dict[str, Any]) -> str:
+    raw = plan.get("target_collection")
+    if raw is None or raw == "":
+        raw = os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or ""
+    if isinstance(raw, (list, tuple)):
+        vals = [str(x).strip() for x in raw if str(x).strip()]
+        if len(vals) > 1:
+            raise ValueError("ReviewFlow library ops supports one target_collection per paper.")
+        return vals[0] if vals else ""
+    return str(raw or "").strip()
+
+
 def _ensure_metadata(plan: dict[str, Any]) -> dict[str, Any]:
     metadata = dict(plan.get("metadata") or {})
     doi = normalize_doi(plan.get("doi") or metadata.get("doi") or metadata.get("DOI") or "")
@@ -224,6 +255,25 @@ def resolve_doi_and_stage(
 
 
 def _bundle_for_plan(plan: dict[str, Any], resolution: dict[str, Any] | None, downloaded_file: Path | None) -> dict[str, Any]:
+    if plan.get("plan_type") == "tag_update":
+        item_key = str(plan.get("item_key") or "").strip()
+        operations: list[dict[str, Any]] = []
+        tags = [x for x in (plan.get("add_tags") or plan.get("target_tags") or []) if x]
+        if tags:
+            operations.append({"action": "add_tags", "item_key": item_key, "add_tags": tags})
+        collection = _target_collection(plan)
+        if collection:
+            operations.append({"action": "add_to_collection", "item_key": item_key, "target_collection": collection})
+        plan_note = _build_plan_note(plan)
+        if plan_note:
+            operations.append({"action": "upsert_note", "item_key": item_key, "note": plan_note})
+        return {
+            "schema_version": "reviewflow.library_ops_bundle.v1",
+            "created_at": _utcnow(),
+            "plan_ref": {"plan_id": plan.get("plan_id"), "plan_type": plan.get("plan_type")},
+            "operations": operations,
+        }
+
     doi = normalize_doi(plan.get("doi") or "")
     title = str(plan.get("title") or "").strip()
     metadata = _ensure_metadata(plan)
@@ -252,6 +302,10 @@ def _bundle_for_plan(plan: dict[str, Any], resolution: dict[str, Any] | None, do
     tags = [x for x in (plan.get("target_tags") or plan.get("add_tags") or []) if x]
     if tags:
         operations.append({"action": "add_tags", "item_key": item_key, "doi": doi, "title": title, "add_tags": tags})
+
+    collection = _target_collection(plan)
+    if collection:
+        operations.append({"action": "add_to_collection", "item_key": item_key, "doi": doi, "title": title, "target_collection": collection})
 
     provenance = _build_provenance_note(plan, resolution, downloaded_file)
     operations.append({"action": "upsert_note", "item_key": item_key, "doi": doi, "title": title, "note": provenance})

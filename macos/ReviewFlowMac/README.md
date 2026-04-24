@@ -55,7 +55,7 @@ open Package.swift
 
 The native macOS UI now includes Step 07 `section_material_pack`.
 
-Use it after Step 06 has produced `step10_ai_classification_merged.csv`:
+Use it after Step 06 has produced `step06_ai_classification_merged.csv`:
 
 1. Select Step 07 in the sidebar.
 2. Choose `outline`, `library_tagged.xlsx/csv`, and the Step 06 merged classification table.

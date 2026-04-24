@@ -35,7 +35,7 @@ def make_local_write_bundle(
         config_path=config_path,
         out_preview=preview,
         out_report=report,
-        source_label='step10_ai_classification',
+        source_label='step06_ai_classification',
     )
     build_apply_script(update_plan, js_path, dry_run=js_dry_run)
     build_run_instructions(update_plan, js_path, instructions)

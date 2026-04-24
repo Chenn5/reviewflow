@@ -70,6 +70,23 @@ on _menuTitles(menuRef)
     return xs
 end _menuTitles
 
+on _closeExistingRunJavaScriptWindow(procRef)
+    repeat with winName in {"Run JavaScript", "运行 JavaScript", "执行 JavaScript"}
+        try
+            tell application "System Events"
+                tell procRef
+                    if exists window (contents of winName) then
+                        click button 1 of window (contents of winName)
+                        delay 0.4
+                        return true
+                    end if
+                end tell
+            end tell
+        end try
+    end repeat
+    return false
+end _closeExistingRunJavaScriptWindow
+
 on _openRunJavaScript()
     set procRef to my _proc()
     tell application "System Events"
@@ -77,6 +94,11 @@ on _openRunJavaScript()
             set frontmost to true
         end tell
     end tell
+
+    -- Zotero keeps the JavaScript runner open after execution. When that
+    -- window is frontmost, the app menu bar can collapse to Apple/Zotero only,
+    -- so close any stale runner before trying to open a fresh one from menus.
+    my _closeExistingRunJavaScriptWindow(procRef)
 
     -- Strategy 1: Tools/工具 -> Developer/开发者 -> Run JavaScript/运行 JavaScript
     try

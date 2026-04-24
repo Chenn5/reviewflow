@@ -46,7 +46,56 @@ def read_csv_blocks_from_markdown(path: Path) -> list[pd.DataFrame]:
         block = block.strip()
         if block:
             dfs.append(pd.read_csv(StringIO(block), dtype=str).fillna(""))
+    dfs.extend(read_markdown_tables(text))
     return dfs
+
+
+def read_markdown_tables(text: str) -> list[pd.DataFrame]:
+    """Parse simple GitHub-flavored Markdown tables from GPT fallback output."""
+    tables: list[pd.DataFrame] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        if not _looks_like_table_row(lines[i]):
+            i += 1
+            continue
+        start = i
+        block: list[str] = []
+        while i < len(lines) and _looks_like_table_row(lines[i]):
+            block.append(lines[i])
+            i += 1
+        if len(block) >= 3 and _looks_like_separator_row(block[1]):
+            headers = _split_markdown_row(block[0])
+            rows = [_split_markdown_row(line) for line in block[2:]]
+            normalized_rows = [row for row in rows if len(row) == len(headers)]
+            if headers and normalized_rows and _has_required_step06_columns(headers):
+                tables.append(pd.DataFrame(normalized_rows, columns=headers).fillna(""))
+        if i == start:
+            i += 1
+    return tables
+
+
+def _looks_like_table_row(line: str) -> bool:
+    stripped = line.strip()
+    return stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 2
+
+
+def _looks_like_separator_row(line: str) -> bool:
+    cells = _split_markdown_row(line)
+    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell.strip()) for cell in cells)
+
+
+def _split_markdown_row(line: str) -> list[str]:
+    stripped = line.strip().strip("|")
+    return [cell.replace("\\|", "|").strip() for cell in re.split(r"(?<!\\)\|", stripped)]
+
+
+def _has_required_step06_columns(headers: list[str]) -> bool:
+    normalized = {header.strip().lower() for header in headers}
+    return all(
+        any(alias.strip().lower() in normalized for alias in ALIASES[key])
+        for key in ("ref_id", "direct")
+    )
 
 
 def validate_ai_table(ai_table: str | Path, outline: str | Path | None = None, manifest: str | Path | None = None) -> list[str]:

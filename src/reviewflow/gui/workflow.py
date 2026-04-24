@@ -81,7 +81,7 @@ WORKFLOW_STEPS: tuple[WorkflowStep, ...] = (
         local_role="生成单次上传包、导入/合并/校验 AI 表格、在 UI 内一键同步回 Zotero（本地写回包 + 自动执行），插件仅作备用。",
         human_role="复核低置信度、D 级、跨章节争议文献。",
         inputs=("outline.txt / outline.md", "library_tagged.xlsx / csv", "GPT Pro 单次上传结果 STEP06_FULL_RESULT.csv", "config.yaml 可选"),
-        outputs=("upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md", "outputs/STEP06_FULL_RESULT.csv", "step10_ai_classification_merged.csv", "zotero_plan/zotero_update_plan.json", "zotero_plan/*_local_apply.js", "Zotero #x.x / ##x.x 标签与笔记"),
+        outputs=("upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md", "outputs/STEP06_FULL_RESULT.csv", "step06_ai_classification_merged.csv", "zotero_plan/zotero_update_plan.json", "zotero_plan/*_local_apply.js", "Zotero #x.x / ##x.x 标签与笔记"),
     ),
     WorkflowStep(
         code="07",
@@ -91,7 +91,7 @@ WORKFLOW_STEPS: tuple[WorkflowStep, ...] = (
         ai_role="GPT Pro 逐篇分析文献如何支撑目标子章节，提炼可引用论据或数据。",
         local_role="读取分类表和文献库，按章节筛选、排序、限量、生成上传包、合并并校验 GPT 输出。",
         human_role="决定目标章节、是否纳入间接文献、max_papers；复核摘要不足或关键数据。",
-        inputs=("outline.txt / outline.md", "library_tagged.xlsx / csv", "step10_ai_classification_merged.csv"),
+        inputs=("outline.txt / outline.md", "library_tagged.xlsx / csv", "step06_ai_classification_merged.csv"),
         outputs=("section_materials_index.csv", "SECTION_x.x_UPLOAD_TO_GPT_PRO.md", "SECTION_x.x_ANALYSIS_RESULT.csv", "SECTION_x.x_analysis_merged.csv"),
     ),
     WorkflowStep(

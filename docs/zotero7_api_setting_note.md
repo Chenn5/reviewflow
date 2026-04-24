@@ -59,7 +59,7 @@ http://localhost:23119/api/
 用项目命令测试：
 
 ```bash
-reviewflow-step10 test-local-zotero --out runs/zotero_local_api_status.json
+reviewflow-step06 test-local-zotero --out runs/zotero_local_api_status.json
 ```
 
 或者用 curl：

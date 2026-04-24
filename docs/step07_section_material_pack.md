@@ -5,7 +5,7 @@ Step 07 接在 Step 06 之后使用。Step 06 已经让 GPT Pro 判断了每篇�
 ## 本步边界
 
 - GPT Pro 负责：逐篇分析这些文献如何支撑目标章节，提炼可引用论据、数据、机制或方法案例。
-- 本地代码负责：读取 `step10_ai_classification_merged.csv` 和文献库表格，按章节筛选、排序、限量、生成上传包、合并并校验 GPT 输出。
+- 本地代码负责：读取 `step06_ai_classification_merged.csv` 和文献库表格，按章节筛选、排序、限量、生成上传包、合并并校验 GPT 输出。
 - 人工负责：选择目标章节、是否纳入间接文献、max_papers；复核摘要不足或关键数据。
 
 ## 输入文件
@@ -13,10 +13,10 @@ Step 07 接在 Step 06 之后使用。Step 06 已经让 GPT Pro 判断了每篇�
 ```text
 outline.txt / outline.md
 library_tagged.xlsx / library_tagged.csv
-step10_ai_classification_merged.csv
+step06_ai_classification_merged.csv
 ```
 
-`step10_ai_classification_merged.csv` 来自 Step 06。文献库文件需要保留 `编号 / Key(ZoteroKey) / Title / Abstract Note` 等列。
+`step06_ai_classification_merged.csv` 来自 Step 06。文献库文件需要保留 `编号 / Key(ZoteroKey) / Title / Abstract Note` 等列。
 
 ## 生成章节材料包
 
@@ -26,7 +26,7 @@ step10_ai_classification_merged.csv
 reviewflow-step07 make-section-pack \
   --outline inputs/outline.txt \
   --library inputs/library_tagged.xlsx \
-  --classification runs/section_classification/step10_ai_classification_merged.csv \
+  --classification runs/section_classification/step06_ai_classification_merged.csv \
   --section 2.1 \
   --outdir runs/section_materials \
   --max-papers 80 \
@@ -45,7 +45,7 @@ reviewflow-step07 make-section-pack \
 reviewflow-step07 make-section-pack \
   --outline inputs/outline.txt \
   --library inputs/library_tagged.xlsx \
-  --classification runs/section_classification/step10_ai_classification_merged.csv \
+  --classification runs/section_classification/step06_ai_classification_merged.csv \
   --section all \
   --outdir runs/section_materials
 ```

@@ -718,7 +718,7 @@ struct InspectorPanel: View {
 
     private func nextStepHint(for id: String) -> String {
         if id == "06" {
-            return "确认 step10_ai_classification_merged.csv 和 Zotero 标签同步完成后，进入 07 章节材料包生成。"
+            return "确认 step06_ai_classification_merged.csv 和 Zotero 标签同步完成后，进入 07 章节材料包生成。"
         }
         if id == "07" {
             return "校验 SECTION_x.x_analysis_merged.csv 后，进入 08 段落大纲与论点聚类。"

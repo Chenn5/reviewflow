@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 from reviewflow.zotero.local_api import test_local_api, write_status_report
@@ -17,7 +18,7 @@ def _default_plan_paths(out: str | None, ai_table: str) -> tuple[str, str, str]:
         out_path = Path(out)
         json_path = out_path if out_path.suffix.lower() == ".json" else out_path.with_suffix(".json")
     else:
-        json_path = Path(ai_table).with_name("step10_zotero_update_plan.json")
+        json_path = Path(ai_table).with_name("step06_zotero_update_plan.json")
     return (
         str(json_path),
         str(json_path.with_name(json_path.stem + "_preview.html")),
@@ -26,7 +27,7 @@ def _default_plan_paths(out: str | None, ai_table: str) -> tuple[str, str, str]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="reviewflow-step10")
+    parser = argparse.ArgumentParser(prog=Path(sys.argv[0]).name)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("make-promptpack", help="Generate GPT Pro classification promptpack from outline + literature library.")

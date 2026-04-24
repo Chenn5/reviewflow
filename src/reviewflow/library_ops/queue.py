@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,8 @@ def executions_dir(root: str | Path | None = None) -> Path:
 
 
 def _plan_id(plan_type: str) -> str:
-    return f"{plan_type}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    return f"{plan_type}_{stamp}_{secrets.token_hex(3)}"
 
 
 def create_plan(plan_type: str, payload: dict[str, Any], *, root: str | Path | None = None, source: str = "local", profile: str = "local") -> Path:

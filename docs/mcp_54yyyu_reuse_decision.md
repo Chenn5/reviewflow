@@ -1,6 +1,6 @@
 # 54yyyu/zotero-mcp 复用决策
 
-结论：**复用，但不把它作为 ReviewFlow Step 10 的默认写回器。**
+结论：**复用，但不把它作为 ReviewFlow Step 06 的默认写回器。**
 
 ReviewFlow 复用 `zotero-mcp-server` 作为 AI 查询层：
 
@@ -25,4 +25,4 @@ Zotero 7 文献库
 }
 ```
 
-Step 10 的批量写回使用 `zotero_update_plan.json + ReviewFlow Zotero Connector`，MCP 用于 AI 查询和后续 agent/codex skill 扩展。
+Step 06 的批量写回使用 `zotero_update_plan.json + ReviewFlow Zotero Connector`，MCP 用于 AI 查询和后续 agent/codex skill 扩展。

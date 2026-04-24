@@ -4,6 +4,8 @@
 
 项目原则：**AI 步骤仍由 AI 完成，机械自动化步骤用本地代码替代，人工判断仍保留。**
 
+项目初衷与长期边界见：`docs/project_vision.md`。后续开发以 `AI_review_workflow_guidance.md` 作为流程源文档；每实现一个新步骤，先回到该文件对应章节确认输入、输出、AI 职责、本地代码职责和人工复核点。
+
 当前已实现重点：
 
 ```text
@@ -50,7 +52,7 @@ reviewflow-gui
 生成 GPT Pro 单次上传任务包：
 
 ```bash
-reviewflow-step10 make-promptpack \
+reviewflow-step06 make-promptpack \
   --outline inputs/outline.txt \
   --library inputs/library_tagged.xlsx \
   --outdir runs/section_classification \
@@ -78,16 +80,16 @@ runs/section_classification/outputs/STEP06_FULL_RESULT.csv
 合并：
 
 ```bash
-reviewflow-step10 merge-ai \
+reviewflow-step06 merge-ai \
   --inputs runs/section_classification/outputs/STEP06_FULL_RESULT.csv \
-  --out runs/section_classification/step10_ai_classification_merged.csv
+  --out runs/section_classification/step06_ai_classification_merged.csv
 ```
 
 校验：
 
 ```bash
-reviewflow-step10 validate-ai \
-  --ai-table runs/section_classification/step10_ai_classification_merged.csv \
+reviewflow-step06 validate-ai \
+  --ai-table runs/section_classification/step06_ai_classification_merged.csv \
   --outline inputs/outline.txt \
   --manifest runs/section_classification/step06_manifest.json
 ```
@@ -97,10 +99,10 @@ reviewflow-step10 validate-ai \
 ```bash
 cp configs/config.example.yaml config.yaml
 
-reviewflow-step10 sync-zotero \
+reviewflow-step06 sync-zotero \
   --mode local-api \
   --config config.yaml \
-  --ai-table runs/section_classification/step10_ai_classification_merged.csv \
+  --ai-table runs/section_classification/step06_ai_classification_merged.csv \
   --out runs/section_classification/zotero_plan/zotero_update_plan.json
 ```
 
@@ -122,7 +124,7 @@ ReviewFlow Connector 插件仍保留为备用入口。
 reviewflow-step07 make-section-pack \
   --outline inputs/outline.txt \
   --library inputs/library_tagged.xlsx \
-  --classification runs/section_classification/step10_ai_classification_merged.csv \
+  --classification runs/section_classification/step06_ai_classification_merged.csv \
   --section 2.1 \
   --outdir runs/section_materials \
   --max-papers 80 \
@@ -272,7 +274,7 @@ MCP：为 07 以后提供 Zotero/PDF/Scopus/ScienceDirect 查询增强
 - 默认写回：Zotero 7 Local JavaScript API（通过生成 *_local_apply.js，在 Zotero 内运行）
 - 插件：保留为备用入口
 
-Step 10 运行后，会生成：
+Step 06 运行后，会生成：
 
 - `zotero_update_plan.json`
 - `zotero_update_plan_preview.html`

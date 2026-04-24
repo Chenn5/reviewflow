@@ -92,7 +92,7 @@ class ReviewFlowApp(tk.Tk):
         self.vars["batch_size"] = sv("50")
         self.vars["outdir"] = sv("runs/section_classification")
         self.vars["ai_outputs_dir"] = sv("runs/section_classification/outputs")
-        self.vars["merged_table"] = sv("runs/section_classification/step10_ai_classification_merged.csv")
+        self.vars["merged_table"] = sv("runs/section_classification/step06_ai_classification_merged.csv")
         self.vars["config_path"] = sv("config.yaml")
         self.vars["zotero_library_type"] = sv("user")
         self.vars["zotero_library_id"] = sv("")
@@ -114,7 +114,7 @@ class ReviewFlowApp(tk.Tk):
         # Step 07 / section material pack
         self.vars["step07_outline"] = sv("runs/demo_step10/outline.md" if Path("runs/demo_step10/outline.md").exists() else "")
         self.vars["step07_library"] = sv("")
-        self.vars["step07_classification"] = sv("runs/section_classification/step10_ai_classification_merged.csv")
+        self.vars["step07_classification"] = sv("runs/section_classification/step06_ai_classification_merged.csv")
         self.vars["step07_section"] = sv("2.1")
         self.vars["step07_sheet"] = sv("")
         self.vars["step07_outdir"] = sv("runs/section_materials")
@@ -129,6 +129,7 @@ class ReviewFlowApp(tk.Tk):
         self.vars["step07_resolve_title"] = sv("")
         self.vars["step07_resolve_publisher_hint"] = sv("")
         self.vars["step07_resolve_item_key"] = sv("")
+        self.vars["step07_target_collection"] = sv(os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or "")
         self.vars["step07_resolve_tags"] = sv("")
         self.vars["step07_latest_plan"] = sv("")
 
@@ -356,7 +357,7 @@ class ReviewFlowApp(tk.Tk):
         top.pack(fill="x", pady=(0, 12))
         ttk.Label(top, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
         self._paragraph(top, "本步把 06 的章节分类表转成单章节写作素材包。GPT Pro 继续做章节素材分析；当章节文献不足时，可在本页直接走 DOI 全文解析器和本地 library ops queue，让远程 AI 提议补文献、本地执行器下载全文并准备挂回 Zotero。")
-        flow = tk.Label(top, text="输入：outline + library_tagged + step10_ai_classification_merged.csv → 选择章节 → 生成 SECTION_x.x_UPLOAD_TO_GPT_PRO.md → GPT Pro 生成 SECTION_x.x_ANALYSIS_RESULT.csv → 本地合并校验；若文献不足，可额外走 DOI resolver → library ops queue → 本地执行器 → Zotero 附件。", bg=CARD_BG, fg=PRIMARY, font=("Microsoft YaHei UI", 10, "bold"), wraplength=920, justify="left")
+        flow = tk.Label(top, text="输入：outline + library_tagged + step06_ai_classification_merged.csv → 选择章节 → 生成 SECTION_x.x_UPLOAD_TO_GPT_PRO.md → GPT Pro 生成 SECTION_x.x_ANALYSIS_RESULT.csv → 本地合并校验；若文献不足，可额外走 DOI resolver → library ops queue → 本地执行器 → Zotero 附件。", bg=CARD_BG, fg=PRIMARY, font=("Microsoft YaHei UI", 10, "bold"), wraplength=920, justify="left")
         flow.pack(anchor="w", pady=(10, 0))
         body = ttk.Frame(wrapper)
         body.pack(fill="both", expand=True)
@@ -390,7 +391,7 @@ class ReviewFlowApp(tk.Tk):
         ttk.Button(actions, text="生成章节材料包", style="Primary.TButton", command=self._generate_step07_pack).pack(side="left")
         ttk.Button(actions, text="复制 GPT Pro 操作说明", command=self._copy_step07_gpt_instructions).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开材料包目录", command=lambda: self._open_path(self._step07_section_dir())).pack(side="left", padx=(10, 0))
-        self.step07_status = tk.Label(card, text="等待生成章节材料包。请先完成 06 并选择 step10_ai_classification_merged.csv。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), justify="left", wraplength=900)
+        self.step07_status = tk.Label(card, text="等待生成章节材料包。请先完成 06 并选择 step06_ai_classification_merged.csv。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), justify="left", wraplength=900)
         self.step07_status.pack(anchor="w", pady=(6, 8))
         ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
         self.log_step07 = self._log_box(card, height=9)
@@ -420,6 +421,7 @@ class ReviewFlowApp(tk.Tk):
         self._entry_row(card, "DOI", "step07_resolve_doi")
         self._entry_row(card, "标题，可留空", "step07_resolve_title")
         self._entry_row(card, "publisher hint，可留空", "step07_resolve_publisher_hint")
+        self._entry_row(card, "目标分类/Collection", "step07_target_collection")
         self._entry_row(card, "目标标签，逗号分隔", "step07_resolve_tags")
         self._dir_row(card, "queue 根目录", "step07_queue_root")
         self._dir_row(card, "浏览器 profile 目录", "step07_browser_profile_dir")
@@ -649,7 +651,7 @@ class ReviewFlowApp(tk.Tk):
             out = make_promptpack(outline, library, outdir, sheet=sheet, batch_size=batch_size)
             self.vars["outdir"].set(str(out))
             self.vars["ai_outputs_dir"].set(str(out / "outputs"))
-            self.vars["merged_table"].set(str(out / "step10_ai_classification_merged.csv"))
+            self.vars["merged_table"].set(str(out / "step06_ai_classification_merged.csv"))
             self.vars["sync_report"].set(str(out / "sync_report_dryrun.csv"))
             self.vars["zotero_plan"].set(str(out / "zotero_plan" / "zotero_update_plan.json"))
             self._write_manifest(Path(out), "promptpack_generated", {"outline": outline, "library": library, "batch_size": batch_size, "sheet": sheet})
@@ -665,7 +667,7 @@ class ReviewFlowApp(tk.Tk):
         self.vars["outdir"].set(str(demo))
         self.vars["outline"].set(str(demo / "outline.md"))
         self.vars["ai_outputs_dir"].set(str(demo / "outputs"))
-        self.vars["merged_table"].set(str(demo / "step10_ai_classification_merged.csv"))
+        self.vars["merged_table"].set(str(demo / "step06_ai_classification_merged.csv"))
         self.vars["sync_report"].set(str(demo / "sync_report_dryrun.csv"))
         self.vars["zotero_plan"].set(str(demo / "zotero_plan" / "zotero_update_plan.json"))
         self._refresh_promptpack_summary()
@@ -801,7 +803,7 @@ STEP06_FULL_RESULT.csv
         self._append_log(self.log_zotero, f"已写入本地同步配置：{path}")
         messagebox.showinfo("已写入", f"本地同步配置文件已写入：{path}\n\n该文件不包含 Zotero API Key 或 library_id。")
 
-    def _build_step10_zotero_bundle(self) -> dict[str, Path]:
+    def _build_step06_zotero_bundle(self) -> dict[str, Path]:
         table = self.vars["merged_table"].get().strip()
         config = self.vars["config_path"].get().strip()
         out_json = Path(self.vars["zotero_plan"].get().strip() or "runs/section_classification/zotero_plan/zotero_update_plan.json")
@@ -824,11 +826,11 @@ STEP06_FULL_RESULT.csv
         return bundle
 
     def _sync_zotero(self) -> None:
-        self._safe(self.log_zotero, self._build_step10_zotero_bundle)
+        self._safe(self.log_zotero, self._build_step06_zotero_bundle)
 
     def _sync_zotero_auto(self) -> None:
         def run() -> None:
-            bundle = self._build_step10_zotero_bundle()
+            bundle = self._build_step06_zotero_bundle()
             result = auto_apply_js_in_zotero(bundle["local_apply_js"])
             self._append_log(self.log_zotero, f"Auto apply: {result.ok} - {result.message}")
             if result.stdout:
@@ -856,7 +858,7 @@ STEP06_FULL_RESULT.csv
         if upload.exists():
             msg = f"已生成 {section} 章节材料包。下一步：上传 {upload.name}，粘贴 GPT Pro 操作说明，下载 {result.name} 后放入 outputs/。\n上传文件：{upload}\n预期结果：{result}"
         else:
-            msg = "等待生成章节材料包。请先完成 06，并选择 step10_ai_classification_merged.csv。"
+            msg = "等待生成章节材料包。请先完成 06，并选择 step06_ai_classification_merged.csv。"
         self.step07_status.configure(text=msg)
 
     def _generate_step07_pack(self) -> None:
@@ -871,7 +873,7 @@ STEP06_FULL_RESULT.csv
             if not library or not Path(library).exists():
                 raise FileNotFoundError("请先选择文献库 Excel/CSV 文件。")
             if not classification or not Path(classification).exists():
-                raise FileNotFoundError("请先选择 06 生成的 step10_ai_classification_merged.csv。")
+                raise FileNotFoundError("请先选择 06 生成的 step06_ai_classification_merged.csv。")
             if not section:
                 raise ValueError("请填写目标章节号，例如 2.1。")
             sheet = self.vars["step07_sheet"].get().strip() or None
@@ -994,10 +996,11 @@ STEP06_FULL_RESULT.csv
         def run() -> None:
             title = self.vars["step07_resolve_title"].get().strip()
             doi = self.vars["step07_resolve_doi"].get().strip()
+            collection = self.vars["step07_target_collection"].get().strip()
             tags = [x.strip() for x in self.vars["step07_resolve_tags"].get().split(',') if x.strip()]
             if not title and not doi:
                 raise ValueError("请至少填写标题或 DOI。")
-            path = create_library_ops_plan('ingest_candidate', {"title": title, "doi": doi, "target_tags": tags, "metadata": {}}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
+            path = create_library_ops_plan('ingest_candidate', {"title": title, "doi": doi, "target_collection": collection, "target_tags": tags, "metadata": {}}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
             self.vars["step07_latest_plan"].set(str(path))
             self._append_log(self.log_step07_queue, f"已生成 ingest_candidate plan：{path}")
         self._safe(self.log_step07_queue, run)
@@ -1008,11 +1011,12 @@ STEP06_FULL_RESULT.csv
             title = self.vars["step07_resolve_title"].get().strip()
             hint = self.vars["step07_resolve_publisher_hint"].get().strip()
             item_key = self.vars["step07_resolve_item_key"].get().strip()
+            collection = self.vars["step07_target_collection"].get().strip()
             tags = [x.strip() for x in self.vars["step07_resolve_tags"].get().split(',') if x.strip()]
             if not doi:
                 raise ValueError("请先填写 DOI。")
             resolution = resolve_fulltext(doi, title=title, publisher_hint=hint)
-            path = create_library_ops_plan('fulltext_fetch', {"item_key": item_key or ((resolution.get('local_match') or {}).get('zotero_key') or ''), "doi": resolution.get('doi') or doi, "title": title or resolution.get('title') or '', "publisher_hint": hint or resolution.get('publisher') or '', "target_tags": tags, "resolution_snapshot": resolution}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
+            path = create_library_ops_plan('fulltext_fetch', {"item_key": item_key or ((resolution.get('local_match') or {}).get('zotero_key') or ''), "doi": resolution.get('doi') or doi, "title": title or resolution.get('title') or '', "publisher_hint": hint or resolution.get('publisher') or '', "target_collection": collection, "target_tags": tags, "resolution_snapshot": resolution}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
             self.vars["step07_latest_plan"].set(str(path))
             self._append_log(self.log_step07_queue, f"已生成 fulltext_fetch plan：{path}")
             self._append_log(self.log_step07_queue, f"recommended_route = {resolution.get('recommended_route')}")

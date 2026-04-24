@@ -16,6 +16,10 @@ def _elsevier_available() -> bool:
     return bool(os.environ.get("ELSEVIER_API_KEY") or os.environ.get("X_ELS_APIKEY"))
 
 
+def _default_target_collection() -> str:
+    return (os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or "").strip()
+
+
 def _client_or_none() -> ElsevierClient | None:
     if not _elsevier_available():
         return None
@@ -43,6 +47,7 @@ def _zotero_result(item: dict[str, Any]) -> dict[str, Any]:
                 f"Publication: {meta.get('publication')}",
                 f"DOI: {meta.get('doi')}",
                 f"Tags: {', '.join(meta.get('tags') or [])}",
+                f"Collections: {', '.join(meta.get('collections') or [])}",
                 f"Abstract: {abstract}",
             ]
             if x and not x.endswith(": ")
@@ -143,6 +148,7 @@ def create_server(profile: str = "local"):
             "elsevier_insttoken": bool(os.environ.get("ELSEVIER_INSTTOKEN") or os.environ.get("X_ELS_INSTTOKEN")),
             "queue_root": str(queue_root()),
             "browser_profile_dir": os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR", ""),
+            "default_target_collection": _default_target_collection(),
             "unpaywall_email": bool(os.environ.get("UNPAYWALL_EMAIL") or os.environ.get("REVIEWFLOW_CONTACT_EMAIL") or os.environ.get("CONTACT_EMAIL")),
         }
         try:
@@ -311,7 +317,7 @@ def create_server(profile: str = "local"):
                 "title": title,
                 "doi": doi,
                 "metadata": metadata,
-                "target_collection": target_collection,
+                "target_collection": target_collection or _default_target_collection(),
                 "target_tags": [x.strip() for x in target_tags_csv.split(",") if x.strip()],
             },
             source="mcp",
@@ -320,18 +326,23 @@ def create_server(profile: str = "local"):
         return {"status": "proposed", "plan_id": path.stem, "path": str(path)}
 
     @mcp.tool()
-    async def propose_tag_update(item_key: str, add_tags_csv: str, note: str = "") -> dict[str, Any]:
+    async def propose_tag_update(item_key: str, add_tags_csv: str = "", note: str = "", target_collection: str = "") -> dict[str, Any]:
         """Create a local queue plan to add tags or notes to a Zotero item."""
         path = create_plan(
             "tag_update",
-            {"item_key": item_key, "add_tags": [x.strip() for x in add_tags_csv.split(",") if x.strip()], "note": note},
+            {
+                "item_key": item_key,
+                "add_tags": [x.strip() for x in add_tags_csv.split(",") if x.strip()],
+                "target_collection": target_collection or _default_target_collection(),
+                "note": note,
+            },
             source="mcp",
             profile=profile,
         )
         return {"status": "proposed", "plan_id": path.stem, "path": str(path)}
 
     @mcp.tool()
-    async def propose_fulltext_fetch(item_key: str, doi: str, title: str = "", publisher_hint: str = "", target_tags_csv: str = "") -> dict[str, Any]:
+    async def propose_fulltext_fetch(item_key: str, doi: str, title: str = "", publisher_hint: str = "", target_tags_csv: str = "", target_collection: str = "") -> dict[str, Any]:
         """Create a local queue plan to fetch full text and attach it to an existing or future Zotero item."""
         resolution = resolve_fulltext(doi, title=title, publisher_hint=publisher_hint)
         path = create_plan(
@@ -341,6 +352,7 @@ def create_server(profile: str = "local"):
                 "doi": resolution.get("doi") or doi,
                 "title": title or resolution.get("title") or "",
                 "publisher_hint": publisher_hint or resolution.get("publisher") or "",
+                "target_collection": target_collection or _default_target_collection(),
                 "target_tags": [x.strip() for x in target_tags_csv.split(",") if x.strip()],
                 "resolution_snapshot": resolution,
             },

@@ -12,7 +12,7 @@ Zotero 7 本地桌面端
 
 ## 为什么这样分工
 
-Zotero 7 的本地 HTTP API 很适合本地读取，但不把它作为 Step 10 批量写标签的默认路径。ReviewFlow 的批量写回需要可审计、可预览、可重试，因此默认先生成 `zotero_update_plan.json`，再由运行在 Zotero 内部的插件执行本地写回。
+Zotero 7 的本地 HTTP API 很适合本地读取，但不把它作为 Step 06 批量写标签的默认路径。ReviewFlow 的批量写回需要可审计、可预览、可重试，因此默认先生成 `zotero_update_plan.json`，再由运行在 Zotero 内部的插件执行本地写回。
 
 ## 54yyyu/zotero-mcp 是否复用
 
@@ -20,7 +20,7 @@ Zotero 7 的本地 HTTP API 很适合本地读取，但不把它作为 Step 10 �
 
 适合交给 zotero-mcp：AI 查询本地 Zotero 文献库、根据标题/标签/collection 搜索文献、读取元数据/笔记/注释/PDF 文本、做语义检索。
 
-不建议默认交给 zotero-mcp：Step 10 的 100-600 篇文献批量写标签、大规模修改 tags/notes、删除/移动/合并条目。
+不建议默认交给 zotero-mcp：Step 06 的 100-600 篇文献批量写标签、大规模修改 tags/notes、删除/移动/合并条目。
 
 ## Zotero 7 准备
 
@@ -34,7 +34,7 @@ Zotero → Settings / Preferences → Advanced → API
 测试：
 
 ```bash
-reviewflow-step10 test-local-zotero --out runs/zotero_local_api_status.json
+reviewflow-step06 test-local-zotero --out runs/zotero_local_api_status.json
 ```
 
 
@@ -83,27 +83,27 @@ configs/mcp/cherry_studio_zotero_local.json
 
 Zotero 7 中安装 `dist/reviewflow-zotero-connector.xpi`。
 
-## Step 10 写回流程
+## Step 06 写回流程
 
 ```bash
-reviewflow-step10 sync-zotero \
-  --mode local-plan \
+reviewflow-step06 sync-zotero \
+  --mode local-api \
   --config config.yaml \
-  --ai-table runs/step10_gpt_pro/step10_ai_classification_merged.csv \
-  --out runs/step10_gpt_pro/zotero_update_plan.json
+  --ai-table runs/section_classification/step06_ai_classification_merged.csv \
+  --out runs/section_classification/zotero_update_plan.json
 ```
 
-打开 `zotero_update_plan_preview.html` 检查，然后在 Zotero 7 中：
+打开 `zotero_update_plan_preview.html` 检查，然后在 Zotero 7 中运行同目录生成的 `zotero_update_plan_local_apply.js`：
 
 ```text
-Tools / 工具 → ReviewFlow：导入 Zotero 写回计划…
+Tools / 工具 → Developer → Run JavaScript
 ```
 
-粘贴 `zotero_update_plan.json` 的绝对路径。
+ReviewFlow Connector 插件仍可作为备用入口导入 `zotero_update_plan.json`。
 
 ## 备用方案：Run JavaScript
 
-如果插件菜单没出现：
+如果需要使用旧的插件导入脚本：
 
 ```text
 Tools → Developer → Run JavaScript

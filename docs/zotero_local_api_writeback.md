@@ -2,7 +2,7 @@
 
 ## 当前默认路径
 
-1. `reviewflow-step10 sync-zotero --mode local-api`
+1. `reviewflow-step06 sync-zotero --mode local-api`
 2. 生成 `zotero_update_plan.json`、`*_preview.html`、`*_report.csv`
 3. 生成 `*_local_apply.js`
 4. 在 Zotero 7 中打开 `Tools → Developer → Run JavaScript`

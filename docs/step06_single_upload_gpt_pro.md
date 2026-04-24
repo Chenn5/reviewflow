@@ -1,5 +1,7 @@
 # Step 06 单次上传 / 单次下载模式
 
+本模式参考 `AI_review_workflow_guidance.md` 中的文献智能分类流程，并在 ReviewFlow 项目中整合为 Step 06 / section_classification。
+
 本模式用于线上 GPT Pro：用户不需要让 GPT 读取本地路径，也不需要分批手动上传多个文件。
 
 ## 文件流
@@ -21,29 +23,29 @@ ReviewFlow merge-ai + validate-ai
         ↓
 zotero_plan/zotero_update_plan.json
         ↓
-Zotero 7 ReviewFlow Connector 插件导入并写回
+Zotero 7 Local JavaScript API 本地写回
 ```
 
 ## 生成任务包
 
 ```bash
-reviewflow-step10 make-promptpack \
+reviewflow-step06 make-promptpack \
   --outline inputs/outline.txt \
   --library inputs/library_tagged.xlsx \
-  --outdir runs/step10_gpt_pro \
+  --outdir runs/section_classification \
   --batch-size 50
 ```
 
 优先上传：
 
 ```text
-runs/step10_gpt_pro/upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md
+runs/section_classification/upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md
 ```
 
 备用上传：
 
 ```text
-runs/step10_gpt_pro/upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.zip
+runs/section_classification/upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.zip
 ```
 
 ## GUI 中复制的 GPT Pro 操作说明
@@ -63,20 +65,20 @@ GUI 的“复制 GPT Pro 操作说明”已经改成单次上传模式。核心�
 GPT Pro 生成后，把文件保存到：
 
 ```text
-runs/step10_gpt_pro/outputs/STEP06_FULL_RESULT.csv
+runs/section_classification/outputs/STEP06_FULL_RESULT.csv
 ```
 
 ## 合并与校验
 
 ```bash
-reviewflow-step10 merge-ai \
-  --inputs runs/step10_gpt_pro/outputs/STEP06_FULL_RESULT.csv \
-  --out runs/step10_gpt_pro/step10_ai_classification_merged.csv
+reviewflow-step06 merge-ai \
+  --inputs runs/section_classification/outputs/STEP06_FULL_RESULT.csv \
+  --out runs/section_classification/step06_ai_classification_merged.csv
 
-reviewflow-step10 validate-ai \
-  --ai-table runs/step10_gpt_pro/step10_ai_classification_merged.csv \
+reviewflow-step06 validate-ai \
+  --ai-table runs/section_classification/step06_ai_classification_merged.csv \
   --outline inputs/outline.txt \
-  --manifest runs/step10_gpt_pro/step06_manifest.json
+  --manifest runs/section_classification/step06_manifest.json
 ```
 
 `step06_manifest.json` 会检查：
@@ -90,23 +92,25 @@ reviewflow-step10 validate-ai \
 ## 生成 Zotero 写回计划
 
 ```bash
-reviewflow-step10 sync-zotero \
-  --mode local-plan \
-  --ai-table runs/step10_gpt_pro/step10_ai_classification_merged.csv \
-  --out runs/step10_gpt_pro/zotero_plan/zotero_update_plan.json
+reviewflow-step06 sync-zotero \
+  --mode local-api \
+  --ai-table runs/section_classification/step06_ai_classification_merged.csv \
+  --out runs/section_classification/zotero_plan/zotero_update_plan.json
 ```
 
 然后在 Zotero 7 中：
 
 ```text
-Tools → ReviewFlow → 导入写回计划并预览
+Tools / 工具 → Developer → Run JavaScript
 ```
 
-选择：
+运行生成的本地 apply 脚本：
 
 ```text
-zotero_update_plan.json
+runs/section_classification/zotero_plan/zotero_update_plan_local_apply.js
 ```
+
+ReviewFlow Zotero Connector 插件仍可作为备用入口导入 `zotero_update_plan.json`。
 
 ## 失败兜底
 

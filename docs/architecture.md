@@ -1,5 +1,7 @@
 # AI综述项目总体架构
 
+`AI_review_workflow_guidance.md` 是 ReviewFlow 后续开发的流程源文档。新增步骤时先参考该文件对应章节，再把其中的 AI 判断、机械处理和人工复核拆分到本架构的三类执行者中。项目初衷和长期边界另见 `docs/project_vision.md`。
+
 ## 设计原则
 
 原流程不是“全自动写论文”，而是人机协作：
@@ -16,14 +18,14 @@
 | 文献导入 | Scopus/WoS → Zotero | 不负责 | 解析RIS/CSV、去重、导出元数据 | 检查漏检/误检 |
 | 文献分级 | A/B/C/D相关性 | 分级、提取关键信息 | 分批、校验、合并 | 抽查D级 |
 | 大纲生成 | 基于文献生成大纲 | 生成/优化大纲 | 准备输入、统计支撑数量 | 调整逻辑主线 |
-| Step 10 分类 | 文献匹配章节 | 主章节/次章节/核心贡献 | 生成promptpack、验证输出、同步Zotero | 复核低置信度 |
+| Step 06 分类 | 文献匹配章节 | 主章节/次章节/核心贡献 | 生成promptpack、验证输出、同步Zotero | 复核低置信度 |
 | 章节写作 | 章节/段落初稿 | 分析、聚类、写作指导 | 按标签筛选文献、生成段落材料包 | 修改、事实核查 |
 | 精修与核查 | 风格/事实/AIGC | 诊断、核查、给建议 | 管理核查表和版本 | 最终重写 |
 | 引文排版 | Word/Zotero | 不负责 | RE占位符替换、CSL格式化 | 定稿确认 |
 
 ## 当前已实现
 
-`src/reviewflow/step10`：
+项目 Step 06 / section_classification 当前实现位于 `src/reviewflow/step10`。这个目录名保留历史兼容；用户可见流程统一称 Step 06：
 
 1. `make-promptpack`：根据大纲和文献库生成 GPT Pro 分类任务包；
 2. `merge-ai`：合并 GPT Pro 批次输出；

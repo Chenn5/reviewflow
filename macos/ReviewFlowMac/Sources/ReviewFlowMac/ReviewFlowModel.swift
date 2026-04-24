@@ -10,7 +10,7 @@ struct SectionClassificationSettings {
     var batchSize: String = "50"
     var outDir: String = "runs/section_classification"
     var outputsDir: String = "runs/section_classification/outputs"
-    var mergedTable: String = "runs/section_classification/step10_ai_classification_merged.csv"
+    var mergedTable: String = "runs/section_classification/step06_ai_classification_merged.csv"
     var configPath: String = "config.yaml"
     var zoteroPlan: String = "runs/section_classification/zotero_plan/zotero_update_plan.json"
     var zoteroLocalJS: String = "runs/section_classification/zotero_plan/zotero_update_plan_local_apply.js"
@@ -19,7 +19,7 @@ struct SectionClassificationSettings {
 struct SectionMaterialSettings {
     var outlinePath: String = "runs/demo_step10/outline.md"
     var libraryPath: String = ""
-    var classificationTable: String = "runs/section_classification/step10_ai_classification_merged.csv"
+    var classificationTable: String = "runs/section_classification/step06_ai_classification_merged.csv"
     var targetSection: String = "2.1"
     var sheetName: String = ""
     var outDir: String = "runs/section_materials"
@@ -124,7 +124,7 @@ final class ReviewFlowModel: ObservableObject {
         runReviewFlowCLI(args, label: "生成 GPT Pro 单次上传包") { [weak self] in
             guard let self else { return }
             self.section.outputsDir = self.pathJoin(self.section.outDir, "outputs")
-            self.section.mergedTable = self.pathJoin(self.section.outDir, "step10_ai_classification_merged.csv")
+            self.section.mergedTable = self.pathJoin(self.section.outDir, "step06_ai_classification_merged.csv")
             self.section.zoteroPlan = self.pathJoin(self.pathJoin(self.section.outDir, "zotero_plan"), "zotero_update_plan.json")
             self.section.zoteroLocalJS = self.pathJoin(self.pathJoin(self.section.outDir, "zotero_plan"), "zotero_update_plan_local_apply.js")
         }

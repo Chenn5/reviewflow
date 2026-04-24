@@ -1,4 +1,6 @@
-# Codex Skill 草案：Step 10 文献智能分类
+# Codex Skill 草案：Step 06 文献智能分类
+
+来源参考 `AI_review_workflow_guidance.md` 中的文献智能分类流程。项目实现目录为 `src/reviewflow/step10`，该目录名保留历史兼容；用户可见流程统一称 Step 06 / section_classification。
 
 ## 目标
 
