@@ -240,7 +240,8 @@ struct ProjectServicesToolbar: View {
                 subtitle: "\(model.mcp.remoteTransport) · \(model.mcp.remoteHost):\(model.mcp.remotePort)",
                 isOn: $model.mcp.remoteEnabled
             )
-            ToolbarWatcherSwitch()
+            ToolbarWatcherSwitch(onSettings: { showProjectSettings = true })
+            ToolbarBrowserSessionSwitch()
             ToolbarGearButton(help: "项目通用设置", action: { showProjectSettings = true })
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -271,17 +272,77 @@ struct ToolbarIconToggle: View {
 
 struct ToolbarWatcherSwitch: View {
     @EnvironmentObject private var model: ReviewFlowModel
+    @State private var showPopover = false
+    let onSettings: () -> Void
+
+    var body: some View {
+        Button {
+            showPopover.toggle()
+        } label: {
+            Image(systemName: "bolt.circle")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(model.isWatcherRunning ? .green : .secondary)
+                .symbolRenderingMode(.hierarchical)
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help("同步 Watcher：\(model.watcherStatus) · \(model.watcher.queueRoot) · \(model.watcher.targetCollection)")
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: model.isWatcherRunning ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(model.isWatcherRunning ? .green : .secondary)
+                    Text("同步 Watcher")
+                        .font(.headline)
+                    Spacer()
+                    Text(model.watcherStatus)
+                        .foregroundStyle(.secondary)
+                }
+                Text("Queue: \(model.watcher.queueRoot)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Collection: \(model.watcher.targetCollection)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle("自动写回 Zotero", isOn: $model.watcher.autoApplyZotero)
+                Toggle("复用浏览器会话", isOn: $model.fulltext.browserSessionEnabled)
+                HStack {
+                    Button(model.isWatcherRunning ? "停止 Watcher" : "启动 Watcher") {
+                        if model.isWatcherRunning {
+                            model.stopLibraryOpsWatcher()
+                        } else {
+                            model.startLibraryOpsWatcher()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("设置") {
+                        showPopover = false
+                        onSettings()
+                    }
+                    Button("复制命令") {
+                        model.copyLibraryOpsWatcherCommand()
+                    }
+                }
+            }
+            .padding(16)
+            .frame(width: 360)
+        }
+    }
+}
+
+struct ToolbarBrowserSessionSwitch: View {
+    @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
         ToolbarIconButton(
-            systemName: "bolt.circle",
-            isActive: model.isWatcherRunning,
-            help: "同步 Watcher：\(model.watcherStatus) · \(model.watcher.queueRoot) · \(model.watcher.targetCollection)"
+            systemName: "safari",
+            isActive: model.fulltext.browserSessionEnabled,
+            help: "ReviewFlow 浏览器会话：\(model.fulltext.browserSessionEnabled ? "复用" : "关闭") · \(model.fulltext.browserCdpUrl)"
         ) {
-            if model.isWatcherRunning {
-                model.stopLibraryOpsWatcher()
-            } else {
-                model.startLibraryOpsWatcher()
+            model.fulltext.browserSessionEnabled.toggle()
+            if model.fulltext.browserSessionEnabled {
+                model.startBrowserSession(openLogins: false)
             }
         }
     }
@@ -356,6 +417,17 @@ struct ProjectSettingsSheet: View {
                 HStack {
                     Button("复制远程 MCP 启动命令") { model.copyRemoteMCPCommand() }
                     Button("复制 Connector URL") { model.copyRemoteMCPURL() }
+                }
+            }
+
+            Section("浏览器会话") {
+                Toggle("复用 ReviewFlow 浏览器会话", isOn: $model.fulltext.browserSessionEnabled)
+                TextField("CDP URL", text: $model.fulltext.browserCdpUrl)
+                TextField("Profile 目录", text: $model.fulltext.browserProfileDir)
+                HStack {
+                    Button("启动") { model.startBrowserSession(openLogins: false) }
+                    Button("登录页组") { model.startBrowserSession(openLogins: true) }
+                    Button("状态") { model.browserSessionStatus() }
                 }
             }
 
@@ -619,6 +691,8 @@ struct SectionMaterialsView: View {
                 SectionMaterialPackPane()
             case .aiOutput:
                 SectionMaterialOutputPane()
+            case .fulltext:
+                FulltextBrowserPane()
             case .logs:
                 LogPane()
             }
@@ -629,6 +703,7 @@ struct SectionMaterialsView: View {
 enum MaterialsPage: String, CaseIterable, Identifiable {
     case pack = "材料包"
     case aiOutput = "AI 输出"
+    case fulltext = "全文下载"
     case logs = "日志"
     var id: String { rawValue }
 }
@@ -694,6 +769,52 @@ struct SectionMaterialOutputPane: View {
             }
             Section("命名要求") {
                 Text("把 GPT Pro 下载的 SECTION_x.x_ANALYSIS_RESULT.csv 放入 outputs/。校验通过后，SECTION_x.x_analysis_merged.csv 将进入 08 段落大纲与论点聚类。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct FulltextBrowserPane: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+    private let publishers = ["auto", "springer", "nature", "wiley", "acs", "rsc", "aaas_science", "generic"]
+
+    var body: some View {
+        Form {
+            Section("全文下载 / 浏览器登录") {
+                TextField("DOI", text: $model.fulltext.doi)
+                TextField("Title，可留空", text: $model.fulltext.title)
+                Picker("Publisher hint", selection: $model.fulltext.publisherHint) {
+                    ForEach(publishers, id: \.self) { Text($0).tag($0) }
+                }
+                TextField("已有 ZoteroKey，可留空", text: $model.fulltext.itemKey)
+                TextField("目标 Collection", text: $model.fulltext.targetCollection)
+                TextField("目标标签，逗号分隔", text: $model.fulltext.targetTags)
+                PathField(title: "Queue 根目录", path: $model.fulltext.queueRoot, mode: .directory)
+                PathField(title: "浏览器 profile", path: $model.fulltext.browserProfileDir, mode: .directory)
+                PathField(title: "最近生成的 plan", path: $model.fulltext.latestPlan, mode: .openFile(["json"]))
+            }
+            Section("操作") {
+                HStack {
+                    Button("解析 DOI") { model.resolveFulltextDOI() }
+                    Button("生成补全文计划") { model.proposeFulltextPlan() }
+                        .keyboardShortcut(.return, modifiers: [.command])
+                    Button("生成补文献入库计划") { model.proposeIngestPlan() }
+                    Button("执行计划") { model.executeFulltextPlan(autoApply: false) }
+                    Button("执行并自动挂回 Zotero") { model.executeFulltextPlan(autoApply: true) }
+                    Spacer()
+                    if model.isRunning { ProgressView().controlSize(.small) }
+                }
+            }
+            Section("执行结果") {
+                Text(model.fulltext.resultSummary)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section("边界") {
+                Text("浏览器登录只在本机执行，使用 REVIEWFLOW_BROWSER_PROFILE_DIR 保存 session。GUI 执行计划时不会阻塞等待登录；如果 report 显示 login_required，请先打开浏览器完成机构登录，再点击执行计划。")
                     .foregroundStyle(.secondary)
             }
         }

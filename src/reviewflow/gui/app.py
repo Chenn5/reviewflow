@@ -23,6 +23,7 @@ from reviewflow.step07.section_pack import make_section_pack, section_prefix, se
 from reviewflow.step07.merge_validate import merge_section_outputs, validate_section_analysis
 from reviewflow.gui.workflow import WORKFLOW_STEPS, WorkflowStep
 from reviewflow.fulltext import resolve_fulltext
+from reviewflow.fulltext.browser_downloader import browser_session_open_doi, browser_session_open_logins, browser_session_status, ensure_browser_session
 from reviewflow.library_ops.queue import create_plan as create_library_ops_plan, list_plans as list_library_ops_plans
 from reviewflow.library_ops.executor import execute_plan as execute_library_ops_plan
 from reviewflow.zotero.macos_auto_apply import auto_apply_js_in_zotero
@@ -125,13 +126,16 @@ class ReviewFlowApp(tk.Tk):
         self.vars["step07_merged_analysis"] = sv("runs/section_materials/2.1/SECTION_2.1_analysis_merged.csv")
         self.vars["step07_queue_root"] = sv("runs/library_ops_queue")
         self.vars["step07_browser_profile_dir"] = sv(str(Path.home() / ".reviewflow-playwright"))
+        self.vars["step07_browser_session_enabled"] = bv(True)
+        self.vars["step07_browser_cdp_url"] = sv(os.environ.get("REVIEWFLOW_BROWSER_CDP_URL") or "http://127.0.0.1:9224")
         self.vars["step07_resolve_doi"] = sv("")
         self.vars["step07_resolve_title"] = sv("")
-        self.vars["step07_resolve_publisher_hint"] = sv("")
+        self.vars["step07_resolve_publisher_hint"] = sv("auto")
         self.vars["step07_resolve_item_key"] = sv("")
         self.vars["step07_target_collection"] = sv(os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or "")
         self.vars["step07_resolve_tags"] = sv("")
         self.vars["step07_latest_plan"] = sv("")
+        self.vars["step07_browser_result"] = sv("等待解析或执行。")
 
         self.vars["mcp_remote_transport"].trace_add("write", self._refresh_remote_public_url)
         self.vars["mcp_remote_public_url"].trace_add("write", lambda *_: None)
@@ -416,26 +420,29 @@ class ReviewFlowApp(tk.Tk):
     def _render_step07_queue_tab(self, parent: ttk.Frame) -> None:
         card = self._card(parent)
         card.pack(fill="both", expand=True, padx=2, pady=2)
-        ttk.Label(card, text="DOI 全文解析器 + 本地 library ops queue", style="SectionTitle.TLabel").pack(anchor="w")
+        ttk.Label(card, text="全文下载 / 浏览器登录", style="SectionTitle.TLabel").pack(anchor="w")
         self._entry_row(card, "已有 ZoteroKey，可留空", "step07_resolve_item_key")
         self._entry_row(card, "DOI", "step07_resolve_doi")
         self._entry_row(card, "标题，可留空", "step07_resolve_title")
-        self._entry_row(card, "publisher hint，可留空", "step07_resolve_publisher_hint")
+        self._combo_row(card, "publisher hint", "step07_resolve_publisher_hint", ("auto", "springer", "nature", "wiley", "acs", "rsc", "aaas_science", "generic"))
         self._entry_row(card, "目标分类/Collection", "step07_target_collection")
         self._entry_row(card, "目标标签，逗号分隔", "step07_resolve_tags")
         self._dir_row(card, "queue 根目录", "step07_queue_root")
         self._dir_row(card, "浏览器 profile 目录", "step07_browser_profile_dir")
         self._path_row(card, "最近生成的 plan", "step07_latest_plan", filetypes=(("JSON", "*.json"), ("All files", "*.*")))
         actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(14, 10))
-        ttk.Button(actions, text="解析 DOI 路径", command=self._step07_resolve_fulltext).pack(side="left")
+        ttk.Button(actions, text="解析 DOI", command=self._step07_resolve_fulltext).pack(side="left")
         ttk.Button(actions, text="生成补文献入库提议", command=self._step07_propose_ingest).pack(side="left", padx=(10, 0))
-        ttk.Button(actions, text="生成全文获取提议", style="Primary.TButton", command=self._step07_propose_fulltext).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="生成补全文计划", style="Primary.TButton", command=self._step07_propose_fulltext).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="扫描 queue", command=self._step07_scan_queue).pack(side="left", padx=(10, 0))
-        ttk.Button(actions, text="执行并自动挂回 Zotero", style="Primary.TButton", command=lambda: self._step07_execute_queue_plan(auto_apply=True)).pack(side="left", padx=(10, 0))
-        ttk.Button(actions, text="仅执行到 bundle", command=lambda: self._step07_execute_queue_plan(auto_apply=False)).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="执行计划", command=lambda: self._step07_execute_queue_plan(auto_apply=False, prefer_browser=True)).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开当前 DOI", command=self._step07_browser_session_open_current_doi).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="执行并自动挂回 Zotero", style="Primary.TButton", command=lambda: self._step07_execute_queue_plan(auto_apply=True, prefer_browser=True)).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开 queue", command=lambda: self._open_path(self.vars["step07_queue_root"].get())).pack(side="left", padx=(10, 0))
-        info = tk.Label(card, text="远程 / 本地 AI 先生成 proposal plan。本地执行器会完成 DOI 解析、OA / Crossref / Elsevier / browser route 选择、下载全文，并在 macOS 上直接触发 Zotero 自动挂回；如果自动执行失败，仍会保留 local_apply_bundle.js 作为备用。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), wraplength=900, justify="left")
+        info = tk.Label(card, text="本地浏览器只使用你自己的机构登录 / CARSI / OpenAthens / cookies。GUI 执行时不会阻塞等待密码；如果 report 显示 login_required，请先打开浏览器完成登录，再继续执行计划。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), wraplength=900, justify="left")
         info.pack(anchor="w", pady=(4, 10))
+        result = tk.Label(card, textvariable=self.vars["step07_browser_result"], bg="#F9FAFB", fg=TEXT, font=("Microsoft YaHei UI", 10), wraplength=900, justify="left", anchor="w", padx=12, pady=10)
+        result.pack(fill="x", pady=(0, 10))
         ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
         self.log_step07_queue = self._log_box(card, height=12)
     def _render_fileflow_tab(self, parent: ttk.Frame, step: WorkflowStep) -> None:
@@ -537,6 +544,18 @@ class ReviewFlowApp(tk.Tk):
         row.pack(fill="x")
         self._mcp_switch_row(row, "本地 MCP", "mcp_local_enabled", lambda: self._open_mcp_settings_dialog("local"), self._copy_local_mcp_command).pack(side="left", fill="x", expand=True, padx=(0, 8))
         self._mcp_switch_row(row, "远程 MCP", "mcp_remote_enabled", lambda: self._open_mcp_settings_dialog("remote"), self._copy_remote_mcp_url).pack(side="left", fill="x", expand=True, padx=(8, 0))
+        self._browser_session_toolbar(row).pack(side="left", padx=(12, 0))
+
+    def _browser_session_toolbar(self, parent: tk.Widget) -> tk.Frame:
+        f = tk.Frame(parent, bg="#F9FAFB", highlightbackground=BORDER, highlightthickness=1)
+        inner = tk.Frame(f, bg="#F9FAFB")
+        inner.pack(fill="x", padx=8, pady=8)
+        tk.Checkbutton(inner, text="◉", variable=self.vars["step07_browser_session_enabled"], indicatoron=False, width=3, bg="#E5E7EB", fg=TEXT, activebackground=LIGHT_BLUE, selectcolor=LIGHT_BLUE, relief="flat", bd=0).pack(side="left")
+        ttk.Button(inner, text="▣", width=3, command=lambda: self._step07_browser_session_start(open_logins=False)).pack(side="left", padx=(6, 0))
+        ttk.Button(inner, text="⇥", width=3, command=lambda: self._step07_browser_session_start(open_logins=True)).pack(side="left", padx=(6, 0))
+        ttk.Button(inner, text="↗", width=3, command=self._step07_browser_session_open_current_doi).pack(side="left", padx=(6, 0))
+        ttk.Button(inner, text="✓", width=3, command=self._step07_browser_session_status).pack(side="left", padx=(6, 0))
+        return f
 
     def _mcp_switch_row(self, parent: tk.Widget, title: str, enabled_key: str, settings_cmd, copy_cmd) -> tk.Frame:
         f = tk.Frame(parent, bg="#F9FAFB", highlightbackground=BORDER, highlightthickness=1)
@@ -985,10 +1004,18 @@ STEP06_FULL_RESULT.csv
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             self._append_log(self.log_step07_queue, f"recommended_route = {payload.get('recommended_route')}")
-            self._append_log(self.log_step07_queue, f"landing_url = {payload.get('landing_url')}")
+            self._append_log(self.log_step07_queue, f"publisher_route = {payload.get('publisher_route')}")
+            self._append_log(self.log_step07_queue, f"browser_landing_url = {payload.get('browser_landing_url')}")
             chosen = payload.get('chosen_candidate') or {}
             if chosen.get('url'):
                 self._append_log(self.log_step07_queue, f"chosen_candidate = {chosen.get('source')} {chosen.get('kind')} -> {chosen.get('url')}")
+            self.vars["step07_browser_result"].set(
+                f"route: {payload.get('recommended_route')}\n"
+                f"publisher: {payload.get('publisher_route') or payload.get('publisher')}\n"
+                f"browser landing: {payload.get('browser_landing_url')}\n"
+                f"browser candidates: {len(payload.get('browser_candidate_urls') or [])}\n"
+                f"report path: {out}"
+            )
             self._append_log(self.log_step07_queue, f"详情已保存：{out}")
         self._safe(self.log_step07_queue, run)
 
@@ -1000,7 +1027,8 @@ STEP06_FULL_RESULT.csv
             tags = [x.strip() for x in self.vars["step07_resolve_tags"].get().split(',') if x.strip()]
             if not title and not doi:
                 raise ValueError("请至少填写标题或 DOI。")
-            path = create_library_ops_plan('ingest_candidate', {"title": title, "doi": doi, "target_collection": collection, "target_tags": tags, "metadata": {}}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
+            hint = self.vars["step07_resolve_publisher_hint"].get().strip()
+            path = create_library_ops_plan('ingest_candidate', {"title": title, "doi": doi, "publisher_hint": hint, "target_collection": collection, "target_tags": tags, "metadata": {}, "browser_fallback": True}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
             self.vars["step07_latest_plan"].set(str(path))
             self._append_log(self.log_step07_queue, f"已生成 ingest_candidate plan：{path}")
         self._safe(self.log_step07_queue, run)
@@ -1016,7 +1044,7 @@ STEP06_FULL_RESULT.csv
             if not doi:
                 raise ValueError("请先填写 DOI。")
             resolution = resolve_fulltext(doi, title=title, publisher_hint=hint)
-            path = create_library_ops_plan('fulltext_fetch', {"item_key": item_key or ((resolution.get('local_match') or {}).get('zotero_key') or ''), "doi": resolution.get('doi') or doi, "title": title or resolution.get('title') or '', "publisher_hint": hint or resolution.get('publisher') or '', "target_collection": collection, "target_tags": tags, "resolution_snapshot": resolution}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
+            path = create_library_ops_plan('fulltext_fetch', {"item_key": item_key or ((resolution.get('local_match') or {}).get('zotero_key') or ''), "doi": resolution.get('doi') or doi, "title": title or resolution.get('title') or '', "publisher_hint": hint or resolution.get('publisher_route') or resolution.get('publisher') or '', "landing_url": resolution.get('browser_landing_url') or resolution.get('landing_url') or '', "candidate_urls": resolution.get('browser_candidate_urls') or [], "browser_fallback": True, "target_collection": collection, "target_tags": tags, "resolution_snapshot": resolution}, root=self.vars["step07_queue_root"].get().strip() or None, source='gui', profile='local')
             self.vars["step07_latest_plan"].set(str(path))
             self._append_log(self.log_step07_queue, f"已生成 fulltext_fetch plan：{path}")
             self._append_log(self.log_step07_queue, f"recommended_route = {resolution.get('recommended_route')}")
@@ -1035,14 +1063,132 @@ STEP06_FULL_RESULT.csv
             self.vars["step07_latest_plan"].set(str(paths[-1]))
         self._safe(self.log_step07_queue, run)
 
-    def _step07_execute_queue_plan(self, auto_apply: bool = True) -> None:
+    def _step07_open_browser_login(self) -> None:
+        def run() -> None:
+            hint = self.vars["step07_resolve_publisher_hint"].get().strip() or "generic"
+            publisher = "generic" if hint == "auto" else hint
+            profile = self.vars["step07_browser_profile_dir"].get().strip() or str(Path.home() / ".reviewflow-playwright")
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(self.project_root / "src")
+            cmd = [
+                sys.executable,
+                "-m",
+                "reviewflow.library_ops.cli",
+                "browser-login",
+                "--publisher",
+                publisher,
+                "--browser-profile-dir",
+                profile,
+            ]
+            subprocess.Popen(cmd, cwd=str(self.project_root), env=env)
+            self._append_log(self.log_step07_queue, f"已打开浏览器登录进程：publisher={publisher}, profile={profile}")
+            self.vars["step07_browser_result"].set("请在打开的浏览器中完成机构登录，然后回到 ReviewFlow 点击执行计划。")
+        self._safe(self.log_step07_queue, run)
+
+    def _step07_cdp_url(self) -> str:
+        return self.vars["step07_browser_cdp_url"].get().strip() or "http://127.0.0.1:9224"
+
+    def _step07_cdp_port(self) -> int:
+        try:
+            return int(urlsplit(self._step07_cdp_url()).port or 9224)
+        except Exception:
+            return 9224
+
+    def _step07_browser_session_status(self) -> None:
+        def run() -> None:
+            payload = browser_session_status(
+                self._step07_cdp_url(),
+                profile_dir=self.vars["step07_browser_profile_dir"].get().strip() or None,
+            )
+            pages = payload.get("pages") or []
+            lines = [
+                f"browser session: {'ready' if payload.get('ok') else 'not running'}",
+                f"cdp: {payload.get('cdp_url')}",
+                f"profile: {payload.get('profile_dir')}",
+                f"pages: {len(pages)}",
+            ]
+            for page in pages[:6]:
+                lines.append(f"- {page.get('title') or ''} {page.get('url') or ''}")
+            self.vars["step07_browser_result"].set("\n".join(lines))
+            self._append_log(self.log_step07_queue, lines[0])
+        self._safe(self.log_step07_queue, run)
+
+    def _step07_browser_session_start(self, open_logins: bool = False) -> None:
+        def run() -> None:
+            payload = ensure_browser_session(
+                profile_dir=self.vars["step07_browser_profile_dir"].get().strip() or None,
+                cdp_port=self._step07_cdp_port(),
+                open_login_publishers=["wiley", "acs", "rsc", "aaas_science", "springer", "nature"] if open_logins else None,
+            )
+            pages = ((payload.get("status") or {}).get("pages") or [])
+            self.vars["step07_browser_result"].set(
+                "\n".join([
+                    f"browser session: {'ready' if payload.get('ok') else 'not running'}",
+                    f"cdp: {payload.get('cdp_url')}",
+                    f"profile: {payload.get('profile_dir')}",
+                    f"opened login tabs: {bool(open_logins)}",
+                    f"pages: {len(pages)}",
+                    "请在该浏览器中登录出版社/机构账号，后续执行计划会复用它。",
+                ])
+            )
+            self._append_log(self.log_step07_queue, f"浏览器会话已启动：{payload.get('cdp_url')}")
+        self._safe(self.log_step07_queue, run)
+
+    def _step07_browser_session_open_current_doi(self) -> None:
+        def run() -> None:
+            doi = self.vars["step07_resolve_doi"].get().strip()
+            if not doi:
+                raise ValueError("请先输入 DOI。")
+            ensure_browser_session(
+                profile_dir=self.vars["step07_browser_profile_dir"].get().strip() or None,
+                cdp_port=self._step07_cdp_port(),
+            )
+            payload = browser_session_open_doi(
+                doi,
+                publisher_hint=self.vars["step07_resolve_publisher_hint"].get().strip() or "",
+                cdp_url=self._step07_cdp_url(),
+            )
+            self.vars["step07_browser_result"].set(
+                f"已在 ReviewFlow 浏览器会话打开 DOI。\ncdp: {payload.get('cdp_url')}\nlanding: {payload.get('landing_url')}"
+            )
+            self._append_log(self.log_step07_queue, f"已打开 DOI：{doi}")
+        self._safe(self.log_step07_queue, run)
+
+    def _update_step07_execution_result(self, report_path: Path) -> None:
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        lines = [
+            f"route: {report.get('route') or ''}",
+            f"publisher: {report.get('publisher') or ''}",
+            f"downloaded file: {report.get('downloaded_file') or ''}",
+            f"PDF valid: {report.get('pdf_valid')}",
+            f"Zotero apply status: {report.get('auto_apply_ok')}",
+            f"report path: {report_path}",
+        ]
+        if report.get("failure_reason"):
+            lines.append(f"failure_reason: {report.get('failure_reason')}")
+            lines.append(f"next_step: {report.get('recommended_next_step')}")
+        self.vars["step07_browser_result"].set("\n".join(lines))
+
+    def _step07_execute_queue_plan(self, auto_apply: bool = True, prefer_browser: bool = False) -> None:
         def run() -> None:
             plan = self.vars["step07_latest_plan"].get().strip()
             if not plan or not Path(plan).exists():
                 raise FileNotFoundError("请先选择或生成一个 plan 文件。")
-            artifacts = execute_library_ops_plan(plan, root=self.vars["step07_queue_root"].get().strip() or None, browser_profile_dir=self.vars["step07_browser_profile_dir"].get().strip() or None, auto_apply_zotero=auto_apply)
+            artifacts = execute_library_ops_plan(
+                plan,
+                root=self.vars["step07_queue_root"].get().strip() or None,
+                browser_profile_dir=self.vars["step07_browser_profile_dir"].get().strip() or None,
+                prefer_browser=prefer_browser,
+                browser_cdp_url=self._step07_cdp_url() if self.vars["step07_browser_session_enabled"].get() else None,
+                interactive_login=False,
+                auto_apply_zotero=auto_apply,
+            )
             self._append_log(self.log_step07_queue, f"执行目录：{artifacts.execution_dir}")
             self._append_log(self.log_step07_queue, f"Report：{artifacts.report_json}")
+            self._update_step07_execution_result(artifacts.report_json)
             if artifacts.downloaded_file:
                 self._append_log(self.log_step07_queue, f"Downloaded：{artifacts.downloaded_file}")
             if artifacts.apply_js:

@@ -4,6 +4,7 @@ import argparse
 import json
 import platform
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -204,23 +205,35 @@ def auto_apply_js_in_zotero(js_path: str | Path) -> AutoApplyResult:
         return AutoApplyResult(False, "local-js", f"JS file not found: {path}")
     if platform.system() != "Darwin":
         return AutoApplyResult(False, "unsupported", "Auto-apply is currently implemented for macOS only. Use the generated *_local_apply.js manually inside Zotero.")
-    proc = subprocess.run(
-        ["osascript", "-", str(path)],
-        input=_osascript_source(),
-        text=True,
-        capture_output=True,
-        timeout=40,
-        check=False,
-    )
-    stdout = (proc.stdout or "").strip()
-    stderr = (proc.stderr or "").strip()
-    if proc.returncode == 0:
-        detail = f"Strategy={stdout}" if stdout else "Strategy=unknown"
-        return AutoApplyResult(True, "osascript", f"Zotero auto-apply triggered. {detail}. If no changes appear, grant Accessibility permission to the terminal/app and try again.", proc.returncode, stdout, stderr)
-    msg = "Zotero auto-apply failed. Check that Zotero is running, that Terminal / ReviewFlow.app has Accessibility permission, and that the Zotero menu contains 'Run JavaScript'."
+    last_proc: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(1, 4):
+        proc = subprocess.run(
+            ["osascript", "-", str(path)],
+            input=_osascript_source(),
+            text=True,
+            capture_output=True,
+            timeout=40,
+            check=False,
+        )
+        stdout = (proc.stdout or "").strip()
+        stderr = (proc.stderr or "").strip()
+        if proc.returncode == 0:
+            detail = f"Strategy={stdout}" if stdout else "Strategy=unknown"
+            retry_note = f" after {attempt} attempt(s)" if attempt > 1 else ""
+            return AutoApplyResult(True, "osascript", f"Zotero auto-apply triggered{retry_note}. {detail}. If no changes appear, grant Accessibility permission to the terminal/app and try again.", proc.returncode, stdout, stderr)
+        last_proc = proc
+        if attempt < 3:
+            # Zotero's menu bar can briefly be unavailable while a stale Run
+            # JavaScript window is closing or focus returns from another app.
+            time.sleep(0.8)
+
+    stdout = ((last_proc.stdout if last_proc else "") or "").strip()
+    stderr = ((last_proc.stderr if last_proc else "") or "").strip()
+    exit_code = last_proc.returncode if last_proc else 1
+    msg = "Zotero auto-apply failed after 3 attempts. Check that Zotero is running, that Terminal / ReviewFlow.app has Accessibility permission, and that the Zotero menu contains 'Run JavaScript'."
     if stderr:
         msg += f" AppleScript error: {stderr}"
-    return AutoApplyResult(False, "osascript", msg, proc.returncode, stdout, stderr)
+    return AutoApplyResult(False, "osascript", msg, exit_code, stdout, stderr)
 
 
 def main() -> None:

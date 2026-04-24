@@ -175,15 +175,35 @@ async function _rfUpsertNote(parentItem, noteCfg) {
   return { status: 'dry-run', key: '' };
 }
 
-async function _rfAttachFile(parentItem, filePath, title) {
+function _rfCompactDoi(doi) {
+  return _rfString(doi).toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//, '').replace(/^doi:\s*/, '').replace(/[^a-z0-9]+/g, '');
+}
+
+async function _rfAttachFile(parentItem, filePath, title, sha256, doi) {
   const p = _rfString(filePath);
   if (!p) return { status: 'skipped', key: '' };
+  const hashTag = _rfString(sha256) ? 'reviewflow:sha256:' + _rfString(sha256) : '';
+  const doiCompact = _rfCompactDoi(doi);
+  const doiTag = doiCompact ? 'reviewflow:doi:' + doiCompact : '';
   const existingChildren = parentItem.getAttachments ? parentItem.getAttachments() : [];
   for (const childID of existingChildren) {
     const child = Zotero.Items.get(childID);
     if (!child) continue;
     const cpath = _rfString(child.getField && child.getField('path'));
     const ctitle = _rfString(child.getField && child.getField('title'));
+    const childTags = new Set(_rfTagNames(child));
+    if (hashTag && childTags.has(hashTag)) {
+      return { status: 'already_present', key: child.key || '', warning: 'duplicate_sha256' };
+    }
+    if (doiTag && childTags.has(doiTag)) {
+      return { status: 'already_present', key: child.key || '', warning: 'duplicate_doi' };
+    }
+    if (doiCompact) {
+      const childHay = (cpath + ' ' + ctitle + ' ' + _rfString(child.getField && child.getField('filename'))).toLowerCase().replace(/[^a-z0-9]+/g, '');
+      if (childHay.includes(doiCompact)) {
+        return { status: 'already_present', key: child.key || '', warning: 'duplicate_doi_filename' };
+      }
+    }
     if (cpath.endsWith(PathUtils.filename(p)) || (title && ctitle === _rfString(title))) {
       return { status: 'already_present', key: child.key || '' };
     }
@@ -191,6 +211,11 @@ async function _rfAttachFile(parentItem, filePath, title) {
   if (REVIEWFLOW_DRY_RUN) return { status: 'dry-run', key: '' };
   const file = _rfFile(p);
   const att = await Zotero.Attachments.importFromFile({ file, libraryID: parentItem.libraryID, parentItemID: parentItem.id, title: _rfString(title) || PathUtils.filename(p) });
+  if (att && (hashTag || doiTag)) {
+    if (hashTag) att.addTag(hashTag);
+    if (doiTag) att.addTag(doiTag);
+    await att.saveTx();
+  }
   return { status: 'attached', key: att && att.key ? att.key : '' };
 }
 
@@ -225,9 +250,9 @@ async function run() {
           row.status = res.status;
           row.details = res.key || '';
         } else if (op.action === 'attach_pdf') {
-          const res = await _rfAttachFile(item, op.file_path || '', op.title_override || op.title || 'Full text PDF');
+          const res = await _rfAttachFile(item, op.file_path || '', op.title_override || op.title || 'Full text PDF', op.sha256 || '', op.doi || '');
           row.status = res.status;
-          row.details = res.key || '';
+          row.details = [res.key || '', res.warning || ''].filter(Boolean).join(';');
         } else {
           row.status = 'skipped';
         }

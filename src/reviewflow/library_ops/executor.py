@@ -11,7 +11,15 @@ from pathlib import Path
 from typing import Any
 
 from reviewflow.connectors.zotero_fulltext import extract_pdf_text, find_best_item
-from reviewflow.fulltext import download_via_browser, normalize_doi, resolve_fulltext
+from reviewflow.fulltext import normalize_doi, resolve_fulltext
+from reviewflow.fulltext.browser_downloader import (
+    BrowserDownloadResult,
+    BrowserFulltextDownloader,
+    browser_session_enabled,
+    default_browser_cdp_url,
+    download_from_attached_browser,
+    validate_pdf_file,
+)
 from reviewflow.fulltext.resolver import sort_download_candidates
 from reviewflow.fulltext.resolver import ResolverConfig, download_candidate
 from reviewflow.library_ops.queue import archive_plan, claim_plan, executions_dir, load_plan, list_plans
@@ -63,11 +71,81 @@ def _json_write(path: Path, data: dict[str, Any]) -> Path:
     return path
 
 
+def _auto_apply_report_timeout_seconds() -> float:
+    raw = os.environ.get("REVIEWFLOW_AUTO_APPLY_REPORT_TIMEOUT_MS", "12000")
+    try:
+        return max(0.0, float(raw) / 1000.0)
+    except ValueError:
+        return 12.0
+
+
+def _read_apply_report_status(report_path: Path) -> tuple[bool, str]:
+    try:
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return False, f"Zotero apply report exists but could not be read: {exc}"
+    summary = payload.get("summary") or {}
+    try:
+        total = int(summary.get("total") or 0)
+        errors = int(summary.get("errors") or 0)
+    except Exception:
+        total = 0
+        errors = 1
+    if errors:
+        return False, f"Zotero apply report completed with {errors} error(s): {report_path}"
+    return True, f"Zotero apply report confirmed ({total} operation(s)): {report_path}"
+
+
+def _wait_for_apply_report(report_path: Path, *, timeout_seconds: float | None = None) -> tuple[bool, str]:
+    timeout = _auto_apply_report_timeout_seconds() if timeout_seconds is None else max(0.0, timeout_seconds)
+    deadline = time.monotonic() + timeout
+    while True:
+        if report_path.exists():
+            return _read_apply_report_status(report_path)
+        if time.monotonic() >= deadline:
+            return False, f"Zotero auto-apply was triggered but no apply report appeared within {timeout:.1f}s: {report_path}"
+        time.sleep(0.25)
+
+
 def _candidate_is_pdf(candidate: dict[str, Any]) -> bool:
     url_l = str(candidate.get("url") or "").lower()
     ctype = str(candidate.get("content_type") or "").lower()
     kind = str(candidate.get("kind") or "").lower()
     return ("pdf" in ctype) or kind.endswith("pdf") or url_l.endswith(".pdf") or ".pdf?" in url_l
+
+
+def _candidate_is_xml(candidate: dict[str, Any]) -> bool:
+    url_l = str(candidate.get("url") or "").lower()
+    ctype = str(candidate.get("content_type") or "").lower()
+    kind = str(candidate.get("kind") or "").lower()
+    return ("xml" in ctype) or kind.endswith("xml") or "httpaccept=text/xml" in url_l
+
+
+def _file_header(path: Path | None, limit: int = 16) -> str:
+    if not path:
+        return ""
+    try:
+        return path.read_bytes()[:limit].decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
+def _next_step_for_failure(reason: str, publisher: str = "") -> str:
+    reason = (reason or "").strip()
+    publisher_label = publisher or "publisher"
+    if reason in {"login_required", "needs_login"}:
+        return f"需要在本地浏览器中完成 {publisher_label} 机构登录后重试。"
+    if reason == "manual_verification_required":
+        return f"需要在可见浏览器中完成人机验证，然后使用同一个浏览器 profile 重试 {publisher_label} 下载。"
+    if reason in {"subscription_required", "access_denied"}:
+        return "页面可访问但机构账号可能没有全文权限；请人工确认订阅权限或换用 OA/馆际互借来源。"
+    if reason == "no_pdf_found":
+        return "已找到落地页但没有可识别 PDF 链接；可手动检查页面结构并补充 publisher selector。"
+    if "not_pdf" in reason or "downloaded_payload_not_pdf" in reason:
+        return "下载到的内容不是 PDF，已拒绝挂 Zotero；请查看 attempted_candidates 和 file_header。"
+    if reason == "pdf_not_available_xml_saved":
+        return "已保存 XML/文本全文片段，但没有可挂载的 PDF 附件。"
+    return "查看 execution_report.json 中的 attempted_candidates 和 resolved.json 后重试。"
 
 
 def _crossref_item_metadata(doi: str, title: str = "") -> dict[str, Any]:
@@ -129,6 +207,12 @@ def _build_provenance_note(plan: dict[str, Any], resolution: dict[str, Any] | No
             lines.append(f"<p><b>Resolved URL:</b> <a href='{html.escape(str(chosen['url']))}'>{html.escape(str(chosen['url']))}</a></p>")
     if downloaded_file:
         lines.append(f"<p><b>Downloaded file:</b> {html.escape(str(downloaded_file.name))}</p>")
+    sha = ""
+    if resolution:
+        browser_result = resolution.get("browser_result") or {}
+        sha = str(browser_result.get("sha256") or resolution.get("sha256") or "")
+    if sha:
+        lines.append(f"<p><b>SHA-256:</b> {html.escape(sha)}</p>")
     return {
         "marker": marker,
         "html": "\n".join(lines),
@@ -223,17 +307,48 @@ def _ensure_metadata(plan: dict[str, Any]) -> dict[str, Any]:
     return metadata
 
 
+def _download_sha256(resolution: dict[str, Any] | None, downloaded_file: Path | None) -> str:
+    if resolution:
+        browser_result = resolution.get("browser_result") or {}
+        if browser_result.get("sha256"):
+            return str(browser_result.get("sha256"))
+    if not downloaded_file or not downloaded_file.exists():
+        return ""
+    try:
+        import hashlib
+
+        return hashlib.sha256(downloaded_file.read_bytes()).hexdigest()
+    except Exception:
+        return ""
+
+
 def resolve_doi_and_stage(
     doi: str,
     *,
     title: str = "",
     publisher_hint: str = "",
+    landing_url: str = "",
+    candidate_urls: list[str] | None = None,
     download_dir: str | Path,
     browser_profile_dir: str | Path | None = None,
+    browser_channel: str | None = None,
+    browser_timeout_ms: int = 120000,
+    headless_browser: bool = False,
+    interactive_login: bool = True,
     prefer_browser: bool = False,
+    browser_cdp_url: str | None = None,
     allow_browser_fallback: bool = True,
 ) -> tuple[dict[str, Any], Path | None, Path | None]:
     resolution = resolve_fulltext(doi, title=title, publisher_hint=publisher_hint)
+    if landing_url:
+        resolution["browser_landing_url"] = landing_url
+        resolution["landing_url"] = resolution.get("landing_url") or landing_url
+    if candidate_urls:
+        merged_urls: list[str] = []
+        for url in list(resolution.get("browser_candidate_urls") or []) + list(candidate_urls or []):
+            if url and url not in merged_urls:
+                merged_urls.append(url)
+        resolution["browser_candidate_urls"] = merged_urls
     out_dir = Path(download_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -244,45 +359,75 @@ def resolve_doi_and_stage(
     if route == "zotero_existing_attachment":
         return resolution, None, None
 
-    attempts: list[dict[str, str]] = []
-    ordered_candidates = [
-        c for c in sort_download_candidates(resolution.get("candidates") or [], preferred_kind="pdf")
-        if _candidate_is_pdf(c)
-    ]
+    attempts: list[dict[str, Any]] = []
+    browser_result: BrowserDownloadResult | None = None
+    ordered_candidates = sort_download_candidates(resolution.get("candidates") or [], preferred_kind="pdf")
+    pdf_candidates = [c for c in ordered_candidates if _candidate_is_pdf(c)]
+    xml_candidates = [c for c in ordered_candidates if _candidate_is_xml(c)]
+    direct_candidates = pdf_candidates + [c for c in xml_candidates if c not in pdf_candidates]
 
-    if ordered_candidates and not prefer_browser:
-        last_error: Exception | None = None
-        for candidate in ordered_candidates:
+    if direct_candidates and not prefer_browser:
+        for candidate in direct_candidates:
+            row = {
+                "url": str(candidate.get("url") or ""),
+                "source": str(candidate.get("source") or ""),
+                "kind": str(candidate.get("kind") or ""),
+                "status": "started",
+            }
+            attempts.append(row)
             try:
                 dl = download_candidate(candidate, out_dir, doi=doi, title=title)
                 downloaded = Path(dl["path"]).resolve()
+                row.update({"status": "downloaded", "path": str(downloaded), "content_type": dl.get("content_type") or ""})
                 resolution["chosen_candidate"] = candidate
                 break
             except Exception as exc:
-                last_error = exc
-                attempts.append({
-                    "url": str(candidate.get("url") or ""),
-                    "source": str(candidate.get("source") or ""),
-                    "kind": str(candidate.get("kind") or ""),
-                    "error": str(exc),
-                })
-        if downloaded is None and route not in {"institutional_browser", "landing_page_browser"} and last_error is not None:
-            raise last_error
+                row.update({"status": "failed", "error": str(exc)})
 
-    if downloaded is None:
-        if not allow_browser_fallback:
-            raise RuntimeError(f"browser_fallback_not_allowed:{resolution.get('recommended_route') or 'unknown'}")
-        landing_url = resolution.get("landing_url") or f"https://doi.org/{normalize_doi(doi)}"
-        info = download_via_browser(
-            landing_url,
-            out_dir,
-            doi=doi,
-            browser_profile_dir=browser_profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR"),
-            browser_channel=os.environ.get("REVIEWFLOW_BROWSER_CHANNEL", "chrome"),
-            headless=False,
-        )
-        p = info.get("path")
-        downloaded = Path(p).resolve() if p else None
+    if downloaded is None and allow_browser_fallback:
+        landing_url = resolution.get("browser_landing_url") or resolution.get("landing_url") or f"https://doi.org/{normalize_doi(doi)}"
+        browser_candidates = list(resolution.get("browser_candidate_urls") or [])
+        failed_direct_urls = [a.get("url") for a in attempts if a.get("url")]
+        for url in failed_direct_urls:
+            if url not in browser_candidates:
+                browser_candidates.append(url)
+        if browser_cdp_url is None and browser_session_enabled():
+            browser_cdp_url = default_browser_cdp_url()
+        if browser_cdp_url:
+            browser_result = download_from_attached_browser(
+                cdp_url=browser_cdp_url,
+                downloads_dir=out_dir,
+                doi=doi,
+                title=title,
+                publisher_hint=publisher_hint or resolution.get("publisher_route") or resolution.get("publisher") or "",
+                landing_url=landing_url,
+                candidate_urls=browser_candidates,
+                timeout_ms=browser_timeout_ms,
+            )
+        else:
+            downloader = BrowserFulltextDownloader(
+                profile_dir=str(browser_profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow-playwright")),
+                downloads_dir=str(out_dir),
+                browser_channel=browser_channel if browser_channel is not None else os.environ.get("REVIEWFLOW_BROWSER_CHANNEL") or None,
+                headless=headless_browser,
+                timeout_ms=browser_timeout_ms,
+            )
+            browser_result = downloader.download_by_doi(
+                doi=doi,
+                title=title,
+                publisher_hint=publisher_hint or resolution.get("publisher_route") or resolution.get("publisher") or "",
+                landing_url=landing_url,
+                candidate_urls=browser_candidates,
+                require_pdf=True,
+                interactive_login=interactive_login,
+            )
+        resolution["browser_result"] = browser_result.to_dict()
+        if browser_result.downloaded_file:
+            downloaded = Path(browser_result.downloaded_file).expanduser().resolve()
+        if browser_result.text_excerpt_file:
+            text_path = Path(browser_result.text_excerpt_file).expanduser().resolve()
+    elif downloaded is None and not allow_browser_fallback:
+        resolution["failure_reason"] = f"browser_fallback_not_allowed:{resolution.get('recommended_route') or 'unknown'}"
 
     if attempts:
         resolution["download_attempts"] = attempts
@@ -301,6 +446,13 @@ def resolve_doi_and_stage(
             txt = ""
         text_path = downloaded.with_suffix(downloaded.suffix + ".txt")
         text_path.write_text(txt[:80000], encoding="utf-8")
+
+    if downloaded is None and browser_result and browser_result.error:
+        resolution["failure_reason"] = browser_result.error
+    elif downloaded is None and attempts:
+        resolution["failure_reason"] = str(attempts[-1].get("error") or attempts[-1].get("status") or "download_failed")
+    elif downloaded and downloaded.suffix.lower() != ".pdf":
+        resolution["failure_reason"] = "pdf_not_available_xml_saved"
 
     return resolution, downloaded, text_path
 
@@ -369,6 +521,7 @@ def _bundle_for_plan(plan: dict[str, Any], resolution: dict[str, Any] | None, do
             "title": title,
             "file_path": str(downloaded_file),
             "title_override": downloaded_file.name,
+            "sha256": _download_sha256(resolution, downloaded_file),
         })
 
     return {
@@ -384,7 +537,12 @@ def execute_plan(
     *,
     root: str | Path | None = None,
     browser_profile_dir: str | Path | None = None,
+    browser_channel: str | None = None,
+    browser_timeout_ms: int = 120000,
+    headless_browser: bool = False,
+    interactive_login: bool = True,
     prefer_browser: bool = False,
+    browser_cdp_url: str | None = None,
     dry_run_js: bool = False,
     auto_apply_zotero: bool = False,
     allow_browser_fallback: bool = True,
@@ -396,17 +554,40 @@ def execute_plan(
     resolution: dict[str, Any] | None = None
     downloaded_file: Path | None = None
     text_path: Path | None = None
+    resolution_error = ""
 
     if plan.get("plan_type") in {"fulltext_fetch", "fulltext_resolve", "ingest_candidate"} and plan.get("doi"):
-        resolution, downloaded_file, text_path = resolve_doi_and_stage(
-            plan.get("doi") or "",
-            title=plan.get("title") or "",
-            publisher_hint=plan.get("publisher_hint") or "",
-            download_dir=download_dir,
-            browser_profile_dir=browser_profile_dir,
-            prefer_browser=prefer_browser,
-            allow_browser_fallback=allow_browser_fallback,
-        )
+        try:
+            plan_candidate_urls = list(plan.get("candidate_urls") or [])
+            if plan.get("candidate_url"):
+                plan_candidate_urls.append(str(plan.get("candidate_url")))
+            plan_allows_browser = bool(plan.get("browser_fallback", True))
+            resolution, downloaded_file, text_path = resolve_doi_and_stage(
+                plan.get("doi") or "",
+                title=plan.get("title") or "",
+                publisher_hint=plan.get("publisher_hint") or "",
+                landing_url=plan.get("landing_url") or "",
+                candidate_urls=plan_candidate_urls,
+                download_dir=download_dir,
+                browser_profile_dir=browser_profile_dir,
+                browser_channel=browser_channel,
+                browser_timeout_ms=browser_timeout_ms,
+                headless_browser=headless_browser,
+                interactive_login=interactive_login,
+                prefer_browser=prefer_browser,
+                browser_cdp_url=browser_cdp_url,
+                allow_browser_fallback=allow_browser_fallback and plan_allows_browser,
+            )
+        except Exception as exc:
+            resolution_error = str(exc)
+            resolution = {
+                "doi": normalize_doi(plan.get("doi") or ""),
+                "title": plan.get("title") or "",
+                "publisher": plan.get("publisher_hint") or "",
+                "recommended_route": "error",
+                "failure_reason": resolution_error,
+                "download_attempts": [],
+            }
         _json_write(exec_dir / "resolved.json", resolution)
 
     bundle = _bundle_for_plan(plan, resolution, downloaded_file)
@@ -420,6 +601,33 @@ def execute_plan(
         auto_res = auto_apply_js_in_zotero(js_path)
         auto_apply_ok = auto_res.ok
         auto_apply_message = auto_res.message
+        if auto_res.ok:
+            report_ok, report_message = _wait_for_apply_report(exec_dir / "local_apply_report.json")
+            auto_apply_ok = report_ok
+            auto_apply_message = f"{auto_apply_message} {report_message}"
+
+    browser_result = (resolution or {}).get("browser_result") or {}
+    direct_attempts = list((resolution or {}).get("download_attempts") or [])
+    browser_attempts = list(browser_result.get("attempted_candidates") or [])
+    attempted_candidates = direct_attempts + browser_attempts
+    pdf_validation = validate_pdf_file(downloaded_file) if downloaded_file and downloaded_file.suffix.lower() == ".pdf" else None
+    pdf_valid = bool(pdf_validation and pdf_validation.ok)
+    failure_reason = (
+        resolution_error
+        or str((resolution or {}).get("failure_reason") or "")
+        or str(browser_result.get("error") or "")
+    )
+    if downloaded_file and downloaded_file.suffix.lower() != ".pdf" and not failure_reason:
+        failure_reason = "pdf_not_available_xml_saved"
+    if not downloaded_file and plan.get("plan_type") in {"fulltext_fetch", "fulltext_resolve", "ingest_candidate"} and plan.get("doi") and not failure_reason and (resolution or {}).get("recommended_route") != "zotero_existing_attachment":
+        failure_reason = "no_downloaded_file"
+    content_type = str(browser_result.get("content_type") or "")
+    if not content_type:
+        chosen = (resolution or {}).get("chosen_candidate") or {}
+        content_type = str(chosen.get("content_type") or "")
+    sha256 = (pdf_validation.sha256 if pdf_validation else None) or str(browser_result.get("sha256") or "") or _download_sha256(resolution, downloaded_file)
+    file_header = pdf_validation.file_header if pdf_validation else _file_header(downloaded_file)
+    file_size = (pdf_validation.file_size if pdf_validation else None) or (downloaded_file.stat().st_size if downloaded_file and downloaded_file.exists() else None)
 
     report = {
         "schema_version": "reviewflow.library_ops_report.v1",
@@ -430,10 +638,28 @@ def execute_plan(
         "execution_dir": str(exec_dir),
         "downloaded_file": str(downloaded_file) if downloaded_file else "",
         "text_excerpt_path": str(text_path) if text_path else "",
+        "browser_used": bool(browser_result),
+        "route": str(browser_result.get("route") or (resolution or {}).get("recommended_route") or ""),
+        "publisher": str(browser_result.get("publisher") or (resolution or {}).get("publisher_route") or (resolution or {}).get("publisher") or plan.get("publisher_hint") or ""),
+        "attempted_candidates": attempted_candidates,
+        "needs_login": bool(browser_result.get("needs_login")),
+        "login_prompted": bool(browser_result.get("login_prompted")),
+        "download_ok": bool(downloaded_file and downloaded_file.exists()),
+        "pdf_valid": pdf_valid,
+        "file_header": file_header,
+        "sha256": sha256 or "",
+        "content_type": content_type,
+        "file_size": file_size,
+        "failure_reason": failure_reason,
+        "warnings": list((pdf_validation.warnings if pdf_validation else []) + list(browser_result.get("warnings") or [])),
         "bundle_json": str(bundle_path),
         "apply_js": str(js_path),
         "apply_instructions": str(md_path),
-        "recommended_next_step": ("Auto-apply triggered inside Zotero 7." if auto_apply_zotero else "Open Zotero 7 -> Tools -> Developer -> Run JavaScript, and execute local_apply_bundle.js"),
+        "recommended_next_step": (
+            _next_step_for_failure(failure_reason, str(browser_result.get("publisher") or (resolution or {}).get("publisher") or ""))
+            if failure_reason
+            else ("Auto-apply triggered inside Zotero 7." if auto_apply_zotero else "Open Zotero 7 -> Tools -> Developer -> Run JavaScript, and execute local_apply_bundle.js")
+        ),
         "auto_apply_ok": auto_apply_ok,
         "auto_apply_message": auto_apply_message,
     }
@@ -458,13 +684,18 @@ def execute_pending(
     plan_type: str | None = None,
     limit: int = 10,
     browser_profile_dir: str | Path | None = None,
+    browser_channel: str | None = None,
+    browser_timeout_ms: int = 120000,
+    headless_browser: bool = False,
+    interactive_login: bool = True,
     prefer_browser: bool = False,
+    browser_cdp_url: str | None = None,
     auto_apply_zotero: bool = False,
 ) -> list[ExecutionArtifacts]:
     out: list[ExecutionArtifacts] = []
     for plan in list_plans(root=root, plan_type=plan_type)[: max(1, limit)]:
         try:
-            out.append(execute_plan(plan, root=root, browser_profile_dir=browser_profile_dir, prefer_browser=prefer_browser, auto_apply_zotero=auto_apply_zotero))
+            out.append(execute_plan(plan, root=root, browser_profile_dir=browser_profile_dir, browser_channel=browser_channel, browser_timeout_ms=browser_timeout_ms, headless_browser=headless_browser, interactive_login=interactive_login, prefer_browser=prefer_browser, browser_cdp_url=browser_cdp_url, auto_apply_zotero=auto_apply_zotero))
         except Exception as exc:
             exec_dir = _execution_dir(plan.stem, root=root)
             _json_write(exec_dir / "execution_error.json", {"plan": str(plan), "error": str(exc), "time": _utcnow()})
@@ -477,7 +708,12 @@ def consume_pending_once(
     plan_type: str | None = None,
     limit: int = 10,
     browser_profile_dir: str | Path | None = None,
+    browser_channel: str | None = None,
+    browser_timeout_ms: int = 120000,
+    headless_browser: bool = False,
+    interactive_login: bool = True,
     prefer_browser: bool = False,
+    browser_cdp_url: str | None = None,
     auto_apply_zotero: bool = False,
     dry_run_js: bool = False,
     allow_browser_fallback: bool = False,
@@ -516,7 +752,12 @@ def consume_pending_once(
                 claimed,
                 root=root,
                 browser_profile_dir=browser_profile_dir,
+                browser_channel=browser_channel,
+                browser_timeout_ms=browser_timeout_ms,
+                headless_browser=headless_browser,
+                interactive_login=interactive_login,
                 prefer_browser=prefer_browser,
+                browser_cdp_url=browser_cdp_url,
                 dry_run_js=dry_run_js,
                 auto_apply_zotero=auto_apply_zotero,
                 allow_browser_fallback=allow_browser_fallback,
@@ -577,7 +818,12 @@ def watch_pending(
     interval_seconds: float = 5.0,
     max_iterations: int | None = None,
     browser_profile_dir: str | Path | None = None,
+    browser_channel: str | None = None,
+    browser_timeout_ms: int = 120000,
+    headless_browser: bool = False,
+    interactive_login: bool = True,
     prefer_browser: bool = False,
+    browser_cdp_url: str | None = None,
     auto_apply_zotero: bool = False,
     dry_run_js: bool = False,
     allow_browser_fallback: bool = False,
@@ -597,7 +843,12 @@ def watch_pending(
             plan_type=plan_type,
             limit=limit,
             browser_profile_dir=browser_profile_dir,
+            browser_channel=browser_channel,
+            browser_timeout_ms=browser_timeout_ms,
+            headless_browser=headless_browser,
+            interactive_login=interactive_login,
             prefer_browser=prefer_browser,
+            browser_cdp_url=browser_cdp_url,
             auto_apply_zotero=auto_apply_zotero,
             dry_run_js=dry_run_js,
             allow_browser_fallback=allow_browser_fallback,

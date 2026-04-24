@@ -73,8 +73,23 @@ struct LibraryOpsWatcherSettings {
     var limit: String = "10"
     var autoApplyZotero: Bool = true
     var ignoreExisting: Bool = true
-    var allowBrowserFallback: Bool = false
+    var allowBrowserFallback: Bool = true
     var allowMissingTargetCollection: Bool = false
+}
+
+struct FulltextBrowserSettings {
+    var doi: String = ""
+    var title: String = ""
+    var publisherHint: String = "auto"
+    var itemKey: String = ""
+    var targetCollection: String = "APRreview"
+    var targetTags: String = ""
+    var queueRoot: String = "runs/library_ops_queue"
+    var browserProfileDir: String = "\(NSHomeDirectory())/.reviewflow-playwright"
+    var browserSessionEnabled: Bool = true
+    var browserCdpUrl: String = ProcessInfo.processInfo.environment["REVIEWFLOW_BROWSER_CDP_URL"] ?? "http://127.0.0.1:9224"
+    var latestPlan: String = ""
+    var resultSummary: String = "等待解析或执行。"
 }
 
 @MainActor
@@ -85,6 +100,7 @@ final class ReviewFlowModel: ObservableObject {
     @Published var material = SectionMaterialSettings()
     @Published var mcp = MCPSettings()
     @Published var watcher = LibraryOpsWatcherSettings()
+    @Published var fulltext = FulltextBrowserSettings()
     @Published var commandLog: String = ""
     @Published var isRunning: Bool = false
     @Published var showInspector: Bool = true
@@ -94,6 +110,10 @@ final class ReviewFlowModel: ObservableObject {
     private var watcherProcess: Process?
     private var watcherStdout: Pipe?
     private var watcherStderr: Pipe?
+
+    init() {
+        section.projectRoot = Self.detectProjectRoot()
+    }
 
     var selectedStep: WorkflowStep {
         steps.first { $0.id == (selectedStepID ?? "06") } ?? steps[5]
@@ -108,6 +128,9 @@ final class ReviewFlowModel: ObservableObject {
             material.outlinePath = "runs/demo_step10/outline.md"
         }
         mcp.remotePublicURL = MCPSettings.normalizedPublicURL(mcp.remotePublicURL, transport: mcp.remoteTransport)
+        if fulltext.targetCollection.isEmpty {
+            fulltext.targetCollection = ProcessInfo.processInfo.environment["REVIEWFLOW_TARGET_COLLECTION"] ?? ProcessInfo.processInfo.environment["REVIEWFLOW_ZOTERO_COLLECTION"] ?? ""
+        }
         appendLog("ReviewFlow Mac 已启动。项目目录：\(root)")
         appendLog("Research MCP 默认：local=\(mcp.localHost):\(mcp.localPort)，remote=\(mcp.remoteHost):\(mcp.remotePort)")
     }
@@ -403,6 +426,143 @@ STEP06_FULL_RESULT.csv
         appendLog("远程 MCP / ChatGPT Connector URL 已复制到剪贴板。")
     }
 
+    func resolveFulltextDOI() {
+        guard !fulltext.doi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: 请先填写 DOI。")
+            return
+        }
+        let out = pathJoin(fulltext.queueRoot, "last_resolve.json")
+        var args = ["resolve-doi", "--doi", fulltext.doi, "--publisher-hint", fulltext.publisherHint, "--out", out]
+        if !fulltext.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args.append(contentsOf: ["--title", fulltext.title])
+        }
+        runReviewFlowCLI(args, label: "解析 DOI 全文路径", module: "reviewflow.library_ops.cli") { [weak self] in
+            guard let self else { return }
+            self.fulltext.resultSummary = self.readResolveSummary(path: out)
+        }
+    }
+
+    func proposeFulltextPlan() {
+        guard !fulltext.doi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: 请先填写 DOI。")
+            return
+        }
+        var args = [
+            "propose-fulltext",
+            "--doi", fulltext.doi,
+            "--publisher-hint", fulltext.publisherHint,
+            "--queue-root", fulltext.queueRoot
+        ]
+        if !fulltext.itemKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--item-key", fulltext.itemKey]) }
+        if !fulltext.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--title", fulltext.title]) }
+        if !fulltext.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--target-collection", fulltext.targetCollection]) }
+        if !fulltext.targetTags.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--target-tags", fulltext.targetTags]) }
+        runReviewFlowCLI(args, label: "生成补全文计划", module: "reviewflow.library_ops.cli") { [weak self] in
+            guard let self else { return }
+            self.fulltext.latestPlan = self.latestPlanPath(queueRoot: self.fulltext.queueRoot) ?? self.fulltext.latestPlan
+            self.fulltext.resultSummary = "已生成 plan：\(self.fulltext.latestPlan)"
+        }
+    }
+
+    func proposeIngestPlan() {
+        guard !fulltext.doi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !fulltext.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: 请至少填写标题或 DOI。")
+            return
+        }
+        var args = [
+            "propose-ingest",
+            "--title", fulltext.title.isEmpty ? fulltext.doi : fulltext.title,
+            "--doi", fulltext.doi,
+            "--publisher-hint", fulltext.publisherHint,
+            "--queue-root", fulltext.queueRoot
+        ]
+        if !fulltext.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--target-collection", fulltext.targetCollection]) }
+        if !fulltext.targetTags.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--target-tags", fulltext.targetTags]) }
+        runReviewFlowCLI(args, label: "生成补文献入库计划", module: "reviewflow.library_ops.cli") { [weak self] in
+            guard let self else { return }
+            self.fulltext.latestPlan = self.latestPlanPath(queueRoot: self.fulltext.queueRoot) ?? self.fulltext.latestPlan
+            self.fulltext.resultSummary = "已生成 ingest plan：\(self.fulltext.latestPlan)"
+        }
+    }
+
+    func executeFulltextPlan(autoApply: Bool) {
+        guard !fulltext.latestPlan.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: 请先生成或选择 plan。")
+            return
+        }
+        var args = [
+            "execute",
+            "--plan", fulltext.latestPlan,
+            "--queue-root", fulltext.queueRoot,
+            "--prefer-browser",
+            "--browser-profile-dir", fulltext.browserProfileDir,
+            "--no-interactive-login"
+        ]
+        if fulltext.browserSessionEnabled {
+            args.append(contentsOf: ["--browser-cdp-url", fulltext.browserCdpUrl])
+        }
+        if autoApply { args.append("--auto-apply-zotero") }
+        runReviewFlowCLI(args, label: autoApply ? "执行并自动挂回 Zotero" : "执行全文下载计划", module: "reviewflow.library_ops.cli") { [weak self] in
+            guard let self else { return }
+            let planID = URL(fileURLWithPath: self.fulltext.latestPlan).deletingPathExtension().lastPathComponent
+            let report = self.pathJoin(self.pathJoin(self.pathJoin(self.fulltext.queueRoot, "executions"), planID), "execution_report.json")
+            self.fulltext.resultSummary = self.readExecutionSummary(path: report)
+        }
+    }
+
+    func openFulltextBrowserLogin() {
+        let publisher = fulltext.publisherHint == "auto" ? "generic" : fulltext.publisherHint
+        let command = [
+            "export PYTHONPATH=src${PYTHONPATH:+:$PYTHONPATH}",
+            "python3 -m reviewflow.library_ops.cli browser-login --publisher \(shellQuote(publisher)) --browser-profile-dir \(shellQuote(fulltext.browserProfileDir))"
+        ].joined(separator: " && ")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-lc", command]
+        process.currentDirectoryURL = URL(fileURLWithPath: section.projectRoot)
+        do {
+            try process.run()
+            appendLog("已打开机构登录浏览器：publisher=\(publisher), profile=\(fulltext.browserProfileDir)")
+        } catch {
+            appendLog("ERROR: 打开机构登录浏览器失败：\(error.localizedDescription)")
+        }
+        fulltext.resultSummary = "请在打开的浏览器中完成机构登录，然后回到 ReviewFlow 点击执行计划。"
+    }
+
+    func browserSessionStatus() {
+        let args = ["browser-session", "status", "--cdp-url", fulltext.browserCdpUrl, "--browser-profile-dir", fulltext.browserProfileDir]
+        runReviewFlowCLI(args, label: "检查浏览器会话", module: "reviewflow.library_ops.cli") { [weak self] in
+            self?.fulltext.resultSummary = "已检查浏览器会话：\(self?.fulltext.browserCdpUrl ?? "")"
+        }
+    }
+
+    func startBrowserSession(openLogins: Bool) {
+        var args = ["browser-session", "start", "--cdp-url", fulltext.browserCdpUrl, "--browser-profile-dir", fulltext.browserProfileDir]
+        if let port = URL(string: fulltext.browserCdpUrl)?.port {
+            args.append(contentsOf: ["--cdp-port", String(port)])
+        }
+        if openLogins {
+            args.append("--open-logins")
+        }
+        runReviewFlowCLI(args, label: openLogins ? "启动浏览器会话并打开登录页组" : "启动浏览器会话", module: "reviewflow.library_ops.cli") { [weak self] in
+            self?.fulltext.resultSummary = "浏览器会话已启动。请在该窗口中完成机构/出版社登录。"
+        }
+    }
+
+    func openCurrentDOIInBrowserSession() {
+        guard !fulltext.doi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: 请先输入 DOI。")
+            return
+        }
+        var args = ["browser-session", "open-doi", "--doi", fulltext.doi, "--publisher", fulltext.publisherHint == "auto" ? "" : fulltext.publisherHint, "--cdp-url", fulltext.browserCdpUrl, "--browser-profile-dir", fulltext.browserProfileDir]
+        if let port = URL(string: fulltext.browserCdpUrl)?.port {
+            args.append(contentsOf: ["--cdp-port", String(port)])
+        }
+        runReviewFlowCLI(args, label: "在浏览器会话打开 DOI", module: "reviewflow.library_ops.cli") { [weak self] in
+            self?.fulltext.resultSummary = "已在 ReviewFlow 浏览器会话打开当前 DOI。"
+        }
+    }
+
     func startLibraryOpsWatcher() {
         guard !isWatcherRunning else {
             appendLog("library-ops watcher 已在运行。")
@@ -429,6 +589,11 @@ STEP06_FULL_RESULT.csv
         env["PYTHONPATH"] = "src"
         if !watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             env["REVIEWFLOW_TARGET_COLLECTION"] = watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if fulltext.browserSessionEnabled {
+            env["REVIEWFLOW_BROWSER_SESSION_ENABLED"] = "1"
+            env["REVIEWFLOW_BROWSER_CDP_URL"] = fulltext.browserCdpUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            env["REVIEWFLOW_BROWSER_PROFILE_DIR"] = fulltext.browserProfileDir.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         process.environment = env
         process.standardOutput = stdout
@@ -520,9 +685,36 @@ STEP06_FULL_RESULT.csv
         commandLog = ""
     }
 
+    private static func detectProjectRoot() -> String {
+        if let envRoot = ProcessInfo.processInfo.environment["REVIEWFLOW_PROJECT_ROOT"], isProjectRoot(envRoot) {
+            return URL(fileURLWithPath: envRoot).standardizedFileURL.path
+        }
+        let starts = [
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL,
+            Bundle.main.bundleURL.standardizedFileURL
+        ]
+        for start in starts {
+            var url = start
+            for _ in 0..<12 {
+                if isProjectRoot(url.path) { return url.path }
+                let parent = url.deletingLastPathComponent()
+                if parent.path == url.path { break }
+                url = parent
+            }
+        }
+        return FileManager.default.currentDirectoryPath
+    }
+
+    private static func isProjectRoot(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let src = url.appendingPathComponent("src/reviewflow").path
+        let pyproject = url.appendingPathComponent("pyproject.toml").path
+        return FileManager.default.fileExists(atPath: src) && FileManager.default.fileExists(atPath: pyproject)
+    }
+
     private func inferProjectRoot() -> String {
-        var url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
-        for _ in 0..<8 {
+        var url = URL(fileURLWithPath: section.projectRoot).standardizedFileURL
+        for _ in 0..<12 {
             let src = url.appendingPathComponent("src/reviewflow").path
             let pyproject = url.appendingPathComponent("pyproject.toml").path
             if FileManager.default.fileExists(atPath: src) && FileManager.default.fileExists(atPath: pyproject) {
@@ -537,16 +729,18 @@ STEP06_FULL_RESULT.csv
 
     private func runReviewFlowCLI(_ args: [String], label: String, module: String = "reviewflow.step10.cli", extraEnvironment: [String: String] = [:], afterSuccess: (() -> Void)? = nil) {
         guard !isRunning else { return }
-        let root = section.projectRoot
+        let root = inferProjectRoot()
+        section.projectRoot = root
+        let python = pythonExecutable(root: root)
         let env = extraEnvironment
         isRunning = true
         appendLog("▶︎ \(label)")
-        appendLog("python3 -m \(module) \(args.joined(separator: " "))")
+        appendLog("\(python) -m \(module) \(args.joined(separator: " "))")
 
         Task.detached {
             let result = ProcessRunner.run(
-                executable: "/usr/bin/env",
-                arguments: ["python3", "-m", module] + args,
+                executable: python,
+                arguments: ["-m", module] + args,
                 currentDirectory: root,
                 environment: env.merging(["PYTHONPATH": "src"]) { current, _ in current }
             )
@@ -587,6 +781,54 @@ STEP06_FULL_RESULT.csv
             let name = url.lastPathComponent
             return name.hasPrefix("\(prefix)_B") && name.contains("ANALYSIS_RESULT") && ["csv", "md"].contains(url.pathExtension.lowercased())
         }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func latestPlanPath(queueRoot: String) -> String? {
+        let dir = URL(fileURLWithPath: absolutePath(pathJoin(queueRoot, "plans")))
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
+        return urls
+            .filter { $0.pathExtension.lowercased() == "json" }
+            .sorted {
+                let l = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return l < r
+            }
+            .last?
+            .path
+    }
+
+    private func readResolveSummary(path: String) -> String {
+        let p = absolutePath(path)
+        guard
+            let data = FileManager.default.contents(atPath: p),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return "解析已完成，详情：\(p)" }
+        let route = obj["recommended_route"] as? String ?? ""
+        let publisher = (obj["publisher_route"] as? String) ?? (obj["publisher"] as? String) ?? ""
+        let landing = (obj["browser_landing_url"] as? String) ?? (obj["landing_url"] as? String) ?? ""
+        let candidates = (obj["browser_candidate_urls"] as? [Any])?.count ?? 0
+        return "route: \(route)\npublisher: \(publisher)\nbrowser landing: \(landing)\nbrowser candidates: \(candidates)\nreport path: \(p)"
+    }
+
+    private func readExecutionSummary(path: String) -> String {
+        let p = absolutePath(path)
+        guard
+            let data = FileManager.default.contents(atPath: p),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return "执行已完成，请查看日志。预期 report：\(p)" }
+        var lines = [
+            "route: \(obj["route"] as? String ?? "")",
+            "publisher: \(obj["publisher"] as? String ?? "")",
+            "downloaded file: \(obj["downloaded_file"] as? String ?? "")",
+            "PDF valid: \(String(describing: obj["pdf_valid"] ?? ""))",
+            "Zotero apply status: \(String(describing: obj["auto_apply_ok"] ?? ""))",
+            "report path: \(p)"
+        ]
+        if let failure = obj["failure_reason"] as? String, !failure.isEmpty {
+            lines.append("failure_reason: \(failure)")
+            lines.append("next_step: \(obj["recommended_next_step"] as? String ?? "")")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func step07Prefix(_ section: String) -> String {
@@ -633,6 +875,12 @@ STEP06_FULL_RESULT.csv
         }
         if watcher.allowBrowserFallback {
             args.append("--allow-browser-fallback")
+            args.append("--prefer-browser")
+            args.append(contentsOf: ["--browser-profile-dir", fulltext.browserProfileDir])
+            if fulltext.browserSessionEnabled {
+                args.append("--use-browser-session")
+                args.append(contentsOf: ["--browser-cdp-url", fulltext.browserCdpUrl])
+            }
         }
         if watcher.allowMissingTargetCollection {
             args.append("--allow-missing-target-collection")
@@ -643,17 +891,29 @@ STEP06_FULL_RESULT.csv
     }
 
     private func watcherShellCommand(arguments: [String]) -> String {
-        let root = shellQuote(section.projectRoot)
+        let resolvedRoot = inferProjectRoot()
+        section.projectRoot = resolvedRoot
+        let root = shellQuote(resolvedRoot)
         let collection = shellQuote(watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines))
+        let python = shellQuote(pythonExecutable(root: resolvedRoot))
         let commandArgs = arguments.map(shellQuote).joined(separator: " ")
         return [
             "cd \(root)",
-            "if [ -f .venv/bin/activate ]; then source .venv/bin/activate; fi",
+            "test -d src/reviewflow",
+            "test -x \(python)",
             "if [ -f .env.local ]; then set -a; source .env.local; set +a; fi",
             "export REVIEWFLOW_TARGET_COLLECTION=\(collection)",
             "export PYTHONPATH=src${PYTHONPATH:+:$PYTHONPATH}",
-            "exec reviewflow-library-ops \(commandArgs)"
+            "exec \(python) -m reviewflow.library_ops.cli \(commandArgs)"
         ].joined(separator: " && ")
+    }
+
+    private func pythonExecutable(root: String) -> String {
+        let venvPython = URL(fileURLWithPath: root).appendingPathComponent(".venv/bin/python3").standardizedFileURL.path
+        if FileManager.default.isExecutableFile(atPath: venvPython) {
+            return venvPython
+        }
+        return "/usr/bin/python3"
     }
 
     private func shellQuote(_ value: String) -> String {

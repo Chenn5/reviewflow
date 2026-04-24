@@ -221,3 +221,27 @@ Research MCP 是增强层：
 ```text
 zotero_update_plan.json + ReviewFlow Zotero Connector.xpi
 ```
+
+## 9. Library Ops 与浏览器全文权限边界
+
+Research MCP 支持 `local` / `public` profile 分层：
+
+```text
+public profile:
+  resolve_fulltext_path
+  propose_fulltext_fetch
+  propose_ingest_candidate
+  propose_tag_update
+  list_library_ops_queue
+  get_library_ops_plan
+  不执行下载，不打开浏览器，不写 Zotero
+
+local profile:
+  以上工具
+  execute_library_ops_plan
+  browser_login_status
+  browser_open_login
+  browser_download_fulltext_for_plan
+```
+
+公网 profile 只能把计划写入本机 queue；真正下载 PDF、使用浏览器登录、生成 Zotero apply bundle 和自动写回都必须在本机 local profile 或 CLI 执行。

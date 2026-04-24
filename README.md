@@ -346,4 +346,50 @@ reviewflow-library-ops execute \
 
 ```text
 docs/fulltext_resolver_library_ops.md
+docs/fulltext_browser_login_download.md
+```
+
+本地浏览器全文测试示例：
+
+```bash
+reviewflow-library-ops browser-login \
+  --publisher wiley \
+  --browser-profile-dir "$REVIEWFLOW_BROWSER_PROFILE_DIR"
+
+reviewflow-library-ops browser-download \
+  --doi "10.1002/anie.202520479" \
+  --publisher-hint wiley \
+  --out-dir runs/library_ops_queue/browser_download_tests \
+  --browser-profile-dir "$REVIEWFLOW_BROWSER_PROFILE_DIR"
+```
+
+ACS/Wiley 等需要人机验证或机构登录时，推荐启动约定好的 ReviewFlow 浏览器会话。用户本人在这个窗口里登录各出版社/机构账号，后续下载和执行 plan 都复用它：
+
+```bash
+reviewflow-library-ops browser-session start \
+  --browser-profile-dir "$REVIEWFLOW_BROWSER_PROFILE_DIR" \
+  --browser-channel chrome \
+  --cdp-port 9224 \
+  --open-logins
+
+reviewflow-library-ops browser-session open-doi \
+  --doi "10.1021/jacs.6c00787" \
+  --publisher acs
+
+reviewflow-library-ops browser-attach-download \
+  --doi "10.1021/jacs.6c00787" \
+  --publisher-hint acs \
+  --out-dir runs/library_ops_queue/browser_download_tests/acs_jacs_6c00787 \
+  --cdp-url "${REVIEWFLOW_BROWSER_CDP_URL:-http://127.0.0.1:9224}"
+```
+
+已有 plan 时可用同一个窗口执行并挂回 Zotero：
+
+```bash
+reviewflow-library-ops execute \
+  --plan runs/library_ops_queue/plans/<plan>.json \
+  --queue-root runs/library_ops_queue \
+  --prefer-browser \
+  --use-browser-session \
+  --auto-apply-zotero
 ```

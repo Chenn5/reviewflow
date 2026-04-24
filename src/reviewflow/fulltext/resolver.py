@@ -13,6 +13,7 @@ import requests
 
 from reviewflow.connectors.zotero_fulltext import find_item_by_doi
 from reviewflow.elsevier.client import ElsevierApiError, ElsevierClient, ElsevierConfigError
+from reviewflow.fulltext.publisher_routes import build_publisher_route, identify_publisher
 
 DOI_RE = re.compile(r"10\.\d{4,9}/[-._;()/:A-Z0-9]+", re.I)
 PDF_URL_RE = re.compile(r"https?://[^\s'\"]+?\.pdf(?:\?[^\s'\"]*)?", re.I)
@@ -42,24 +43,8 @@ def normalize_doi(value: str) -> str:
     return m.group(0) if m else raw
 
 
-def guess_publisher(doi: str, publisher_hint: str = "") -> str:
-    doi_l = normalize_doi(doi).lower()
-    hint = (publisher_hint or "").lower()
-    if doi_l.startswith("10.1016/") or "elsevier" in hint or "sciencedirect" in hint:
-        return "elsevier"
-    if doi_l.startswith("10.1007/") or "springer" in hint or "nature" in hint:
-        return "springer"
-    if doi_l.startswith("10.1002/") or "wiley" in hint:
-        return "wiley"
-    if doi_l.startswith("10.1021/") or "acs" in hint:
-        return "acs"
-    if doi_l.startswith("10.1039/") or "rsc" in hint:
-        return "rsc"
-    if doi_l.startswith("10.1126/") or "aaas" in hint or re.search(r"\bscience\b", hint):
-        return "aaas"
-    if doi_l.startswith("10.1038/"):
-        return "nature"
-    return "unknown"
+def guess_publisher(doi: str, publisher_hint: str = "", landing_url: str = "") -> str:
+    return identify_publisher(doi, publisher_hint=publisher_hint, landing_url=landing_url)
 
 
 def _requests_session(cfg: ResolverConfig) -> requests.Session:
@@ -282,8 +267,8 @@ def resolve_fulltext(doi: str, *, title: str = "", publisher_hint: str = "", con
             "attachments": local_item.get("attachments") or [],
         }
 
-    publisher = guess_publisher(doi_n, publisher_hint)
     landing_url = _landing_url_from_doi(doi_n, cfg)
+    publisher = guess_publisher(doi_n, publisher_hint, landing_url=landing_url)
     crossref_msg = _crossref_metadata(doi_n, cfg)
     crossref_links = _normalize_crossref_links(crossref_msg)
     upw = _unpaywall(doi_n, cfg)
@@ -299,6 +284,18 @@ def resolve_fulltext(doi: str, *, title: str = "", publisher_hint: str = "", con
     candidates.extend(crossref_links)
     candidates.extend(elsevier_candidates)
 
+    browser_seed_urls = [
+        str(c.get("url") or "")
+        for c in sort_download_candidates(candidates, preferred_kind="pdf")
+        if c.get("url")
+    ]
+    browser_route = build_publisher_route(
+        doi_n,
+        publisher_hint=publisher_hint or publisher,
+        landing_url=landing_url,
+        candidate_urls=browser_seed_urls,
+    )
+
     chosen = choose_downloadable_candidate(candidates)
     if local_match and any(att.get("has_local_path") for att in local_match.get("attachments") or []):
         recommended = "zotero_existing_attachment"
@@ -308,7 +305,7 @@ def resolve_fulltext(doi: str, *, title: str = "", publisher_hint: str = "", con
         recommended = "crossref_fulltext_link"
     elif chosen and chosen.get("source") == "elsevier":
         recommended = "sciencedirect_api"
-    elif publisher in {"springer", "wiley", "acs", "rsc", "aaas", "nature"}:
+    elif publisher in {"springer", "wiley", "acs", "rsc", "aaas_science", "nature"}:
         recommended = "institutional_browser"
     else:
         recommended = "landing_page_browser"
@@ -318,6 +315,11 @@ def resolve_fulltext(doi: str, *, title: str = "", publisher_hint: str = "", con
         "title": title or (crossref_msg.get("title") or [""])[0],
         "publisher": publisher,
         "landing_url": landing_url,
+        "browser_route_available": bool(browser_route.landing_url),
+        "browser_landing_url": browser_route.landing_url,
+        "publisher_route": browser_route.publisher,
+        "browser_candidate_urls": browser_route.candidate_urls,
+        "browser_selectors": browser_route.selectors,
         "recommended_route": recommended,
         "local_match": local_match,
         "local_match_error": local_match_error,

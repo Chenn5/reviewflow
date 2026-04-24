@@ -9,6 +9,17 @@ from typing import Any
 from reviewflow.connectors.zotero_fulltext import fetch_item_context, format_zotero_item, search_items
 from reviewflow.elsevier.client import ElsevierClient, ElsevierConfigError
 from reviewflow.fulltext import resolve_fulltext
+from reviewflow.fulltext.browser_downloader import (
+    browser_session_open_doi as open_session_doi,
+    browser_session_open_logins as open_session_logins,
+    browser_session_status,
+    default_browser_cdp_port,
+    default_browser_cdp_url,
+    ensure_browser_session,
+    open_debug_browser,
+    open_publisher_login,
+)
+from reviewflow.library_ops.executor import execute_plan
 from reviewflow.library_ops.queue import create_plan, list_plans, load_plan, queue_root, executions_dir, plans_dir
 
 
@@ -134,7 +145,7 @@ def create_server(profile: str = "local"):
         instructions=(
             "ReviewFlow research connector. It can search/fetch the user's local Zotero 7 library, "
             "optionally extract local PDF text, and query Elsevier Scopus/ScienceDirect APIs when configured. "
-            "It can also create local library-ops plans for DOI fulltext resolution, candidate ingestion, tag updates, and PDF attachment."
+            "Public profile tools only propose local library-ops plans. Local profile tools may execute plans, open the local browser, and trigger Zotero writeback on the user's machine."
         ),
     )
 
@@ -295,6 +306,9 @@ def create_server(profile: str = "local"):
                     "doi": resolution.get("doi") or doi,
                     "title": title or resolution.get("title") or "",
                     "publisher_hint": publisher_hint or resolution.get("publisher") or "",
+                    "browser_fallback": True,
+                    "landing_url": resolution.get("browser_landing_url") or resolution.get("landing_url") or "",
+                    "candidate_urls": resolution.get("browser_candidate_urls") or [],
                     "resolution_snapshot": resolution,
                 },
                 source="mcp",
@@ -319,6 +333,7 @@ def create_server(profile: str = "local"):
                 "metadata": metadata,
                 "target_collection": target_collection or _default_target_collection(),
                 "target_tags": [x.strip() for x in target_tags_csv.split(",") if x.strip()],
+                "browser_fallback": True,
             },
             source="mcp",
             profile=profile,
@@ -354,6 +369,9 @@ def create_server(profile: str = "local"):
                 "publisher_hint": publisher_hint or resolution.get("publisher") or "",
                 "target_collection": target_collection or _default_target_collection(),
                 "target_tags": [x.strip() for x in target_tags_csv.split(",") if x.strip()],
+                "browser_fallback": True,
+                "landing_url": resolution.get("browser_landing_url") or resolution.get("landing_url") or "",
+                "candidate_urls": resolution.get("browser_candidate_urls") or [],
                 "resolution_snapshot": resolution,
             },
             source="mcp",
@@ -376,6 +394,111 @@ def create_server(profile: str = "local"):
         if not path.exists():
             raise FileNotFoundError(f"No plan found: {pid}")
         return load_plan(path)
+
+    @mcp.tool()
+    async def get_library_ops_plan(plan_id: str) -> dict[str, Any]:
+        """Alias for fetch_library_ops_plan, kept for ChatGPT connector naming."""
+        return await fetch_library_ops_plan(plan_id)
+
+    if profile == "local":
+        @mcp.tool()
+        async def execute_library_ops_plan(plan_id: str, prefer_browser: bool = True, auto_apply_zotero: bool = False, browser_cdp_url: str = "") -> dict[str, Any]:
+            """Local-only: execute a library-ops plan on this Mac and generate/apply the Zotero local JS bundle."""
+            pid = (plan_id or "").strip()
+            if not pid:
+                raise ValueError("plan_id is required")
+            candidates = [
+                plans_dir() / f"{pid}.json",
+                queue_root() / "in_progress" / f"{pid}.json",
+            ]
+            path = next((p for p in candidates if p.exists()), None)
+            if path is None:
+                raise FileNotFoundError(f"No queued plan found: {pid}")
+            artifacts = execute_plan(
+                path,
+                root=queue_root(),
+                prefer_browser=prefer_browser,
+                interactive_login=False,
+                browser_cdp_url=browser_cdp_url or None,
+                auto_apply_zotero=auto_apply_zotero,
+            )
+            report = {}
+            if artifacts.report_json and artifacts.report_json.exists():
+                report = json.loads(artifacts.report_json.read_text(encoding="utf-8"))
+            return {
+                "status": "executed",
+                "plan_id": pid,
+                "execution_dir": str(artifacts.execution_dir),
+                "report_json": str(artifacts.report_json),
+                "downloaded_file": str(artifacts.downloaded_file) if artifacts.downloaded_file else "",
+                "auto_apply_ok": artifacts.auto_apply_ok,
+                "auto_apply_message": artifacts.auto_apply_message,
+                "report": report,
+            }
+
+        @mcp.tool()
+        async def browser_login_status() -> dict[str, Any]:
+            """Local-only: report the configured browser profile path without exposing cookies."""
+            profile_dir = os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or str(Path.home() / ".reviewflow-playwright")
+            p = Path(profile_dir).expanduser()
+            cdp_url = default_browser_cdp_url()
+            return {
+                "profile_dir": str(p),
+                "exists": p.exists(),
+                "browser_channel": os.environ.get("REVIEWFLOW_BROWSER_CHANNEL", ""),
+                "session": browser_session_status(cdp_url, profile_dir=profile_dir),
+                "cookie_values_exposed": False,
+            }
+
+        @mcp.tool()
+        async def browser_open_login(publisher: str) -> dict[str, Any]:
+            """Local-only: open a visible browser for institutional/CARSI login. No credentials are handled by MCP."""
+            return open_publisher_login(
+                publisher,
+                profile_dir=os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or None,
+                browser_channel=os.environ.get("REVIEWFLOW_BROWSER_CHANNEL") or None,
+                headless=False,
+                timeout_ms=int(os.environ.get("REVIEWFLOW_BROWSER_DOWNLOAD_TIMEOUT_MS", "120000")),
+                hold_ms=300000,
+            )
+
+        @mcp.tool()
+        async def browser_open_debug(publisher: str = "", doi: str = "", url: str = "", cdp_port: int = 0) -> dict[str, Any]:
+            """Local-only: open a visible debug browser for manual login/human verification, then later attach to it."""
+            return open_debug_browser(
+                publisher=publisher or None,
+                doi=doi or None,
+                url=url or None,
+                profile_dir=os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or None,
+                browser_channel=os.environ.get("REVIEWFLOW_BROWSER_CHANNEL") or None,
+                cdp_port=cdp_port or default_browser_cdp_port(),
+            )
+
+        @mcp.tool()
+        async def browser_session_start(open_logins: bool = True) -> dict[str, Any]:
+            """Local-only: start/reuse the standard ReviewFlow browser session and optionally open publisher login tabs."""
+            return ensure_browser_session(
+                profile_dir=os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or None,
+                browser_channel=os.environ.get("REVIEWFLOW_BROWSER_CHANNEL") or None,
+                cdp_port=default_browser_cdp_port(),
+                open_login_publishers=["wiley", "acs", "rsc", "aaas_science", "springer", "nature"] if open_logins else None,
+            )
+
+        @mcp.tool()
+        async def browser_session_open_logins(publishers_csv: str = "wiley,acs,rsc,aaas_science,springer,nature") -> dict[str, Any]:
+            """Local-only: open publisher login tabs in the standard ReviewFlow browser session."""
+            publishers = [x.strip() for x in publishers_csv.split(",") if x.strip()]
+            return open_session_logins(publishers, cdp_url=default_browser_cdp_url())
+
+        @mcp.tool()
+        async def browser_session_open_doi(doi: str, publisher_hint: str = "") -> dict[str, Any]:
+            """Local-only: open one DOI landing page in the standard ReviewFlow browser session."""
+            return open_session_doi(doi, publisher_hint=publisher_hint, cdp_url=default_browser_cdp_url())
+
+        @mcp.tool()
+        async def browser_download_fulltext_for_plan(plan_id: str, browser_cdp_url: str = "") -> dict[str, Any]:
+            """Local-only: execute one queued fulltext plan with browser preference and no blocking login prompt."""
+            return await execute_library_ops_plan(plan_id, prefer_browser=True, auto_apply_zotero=False, browser_cdp_url=browser_cdp_url)
 
     return mcp
 

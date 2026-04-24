@@ -40,6 +40,8 @@ Zotero 本地文献库
 
 ```bash
 reviewflow-library-ops resolve-doi
+reviewflow-library-ops browser-login
+reviewflow-library-ops browser-download
 reviewflow-library-ops propose-ingest
 reviewflow-library-ops propose-fulltext
 reviewflow-library-ops propose-tag
@@ -264,7 +266,93 @@ export CROSSREF_MAILTO="your_email@example.com"
 # Browser fallback
 export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow-playwright"
 export REVIEWFLOW_BROWSER_CHANNEL="chrome"
+export REVIEWFLOW_BROWSER_DOWNLOAD_TIMEOUT_MS="120000"
+export REVIEWFLOW_BROWSER_SESSION_ENABLED="1"
+export REVIEWFLOW_BROWSER_CDP_PORT="9224"
+export REVIEWFLOW_BROWSER_CDP_URL="http://127.0.0.1:9224"
 ```
+
+更完整的本地浏览器登录、PDF 校验和失败排查说明见：
+
+```text
+docs/fulltext_browser_login_download.md
+```
+
+## 八、常用浏览器全文命令
+
+解析 Wiley DOI：
+
+```bash
+reviewflow-library-ops resolve-doi \
+  --doi "10.1002/anie.202520479" \
+  --publisher-hint wiley \
+  --out runs/library_ops_queue/test_wiley_resolve.json
+```
+
+启动 ReviewFlow 浏览器会话，并打开常用 publisher 登录页组：
+
+```bash
+reviewflow-library-ops browser-session start \
+  --browser-profile-dir "$REVIEWFLOW_BROWSER_PROFILE_DIR" \
+  --browser-channel chrome \
+  --open-logins
+```
+
+直接通过本地浏览器下载：
+
+```bash
+reviewflow-library-ops browser-download \
+  --doi "10.1002/anie.202520479" \
+  --publisher-hint wiley \
+  --out-dir runs/library_ops_queue/browser_download_tests \
+  --browser-profile-dir "$REVIEWFLOW_BROWSER_PROFILE_DIR"
+```
+
+ACS 等需要 Cloudflare 人机验证时，在 ReviewFlow 浏览器会话中打开 DOI，登录后再连接当前窗口下载：
+
+```bash
+reviewflow-library-ops browser-session open-doi \
+  --doi "10.1021/jacs.6c00787" \
+  --publisher acs
+
+reviewflow-library-ops browser-attach-download \
+  --doi "10.1021/jacs.6c00787" \
+  --publisher-hint acs \
+  --out-dir runs/library_ops_queue/browser_download_tests/acs_jacs_6c00787 \
+  --cdp-url "$REVIEWFLOW_BROWSER_CDP_URL"
+```
+
+生成补全文 plan 并优先浏览器执行：
+
+```bash
+reviewflow-library-ops propose-fulltext \
+  --doi "10.1002/anie.202520479" \
+  --title "Molding of Li5.5PS4.5Cl1.5 Particles Based on Regulating Li+ Transport for All-Solid-State Li Metal Battery" \
+  --publisher-hint wiley \
+  --target-tags "全文待补,Wiley测试" \
+  --queue-root runs/library_ops_queue
+
+reviewflow-library-ops execute \
+  --plan runs/library_ops_queue/plans/<plan>.json \
+  --queue-root runs/library_ops_queue \
+  --prefer-browser \
+  --browser-profile-dir "$REVIEWFLOW_BROWSER_PROFILE_DIR" \
+  --use-browser-session \
+  --auto-apply-zotero
+```
+
+如果 `.env.local` 中设置了 `REVIEWFLOW_BROWSER_SESSION_ENABLED=1`，`execute --prefer-browser` 会自动使用 `REVIEWFLOW_BROWSER_CDP_URL`。也可以显式指定：
+
+```bash
+reviewflow-library-ops execute \
+  --plan runs/library_ops_queue/plans/<plan>.json \
+  --queue-root runs/library_ops_queue \
+  --prefer-browser \
+  --browser-cdp-url "$REVIEWFLOW_BROWSER_CDP_URL" \
+  --auto-apply-zotero
+```
+
+`execution_report.json` 会记录 `browser_used`、`attempted_candidates`、`needs_login`、`download_ok`、`pdf_valid`、`file_header`、`sha256`、`content_type` 和 `failure_reason`。
 
 ## 现在的边界
 
