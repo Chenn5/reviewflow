@@ -1,5 +1,5 @@
 # ReviewFlow Step 06 sync configuration
-# API key 不建议写入本文件；GUI 会通过 ZOTERO_API_KEY 环境变量传给 Web API 写回命令。
+# API key 不建议写入本文件；GUI 会通过进程环境变量 ZOTERO_API_KEY 传给 Web API 写回命令。
 
 zotero:
   preferred_mode: web_api

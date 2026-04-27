@@ -438,8 +438,15 @@ struct ProjectSettingsSheet: View {
                             Text("group").tag("group")
                         }
                         TextField("User ID / Group ID", text: $model.zoteroWeb.libraryID)
-                        SecureField("API Key（保存到 Keychain）", text: $model.zoteroWeb.apiKey)
+                        SecureField("API Key（随设置保存）", text: $model.zoteroWeb.apiKey)
+                            .onChange(of: model.zoteroWeb.apiKey) { _ in
+                                model.savePersistedSettings(showLog: false)
+                            }
+                            .onSubmit {
+                                model.savePersistedSettings()
+                            }
                         TextField("API Key 环境变量", text: $model.zoteroWeb.apiKeyEnv)
+                        Toggle("跳过已成功报告", isOn: $model.zoteroWeb.skipSuccessfulReport)
                     }
                     Section("写回测试") {
                         TextField("同步报告 CSV", text: $model.zoteroWeb.syncReport)
@@ -537,7 +544,7 @@ struct ProjectSettingsSheet: View {
 
             Divider()
             HStack {
-                Text("设置会自动保存；API Key 存储在 macOS Keychain。")
+                Text("设置会自动保存；API Key 随本机 app 设置保存，不写入 config.yaml。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -842,6 +849,7 @@ struct ZoteroSyncPane: View {
                 PathField(title: "AI 分类表", path: $model.section.mergedTable, mode: .openFile(["csv"]))
                 PathField(title: "Web API 同步报告 CSV", path: $model.zoteroWeb.syncReport, mode: .saveFile("csv"))
                 PathField(title: "本地备用计划 JSON", path: $model.section.zoteroPlan, mode: .saveFile("json"))
+                Toggle("跳过已成功报告", isOn: $model.zoteroWeb.skipSuccessfulReport)
             }
             Section("同步状态") {
                 Text(model.zoteroSyncStatus)

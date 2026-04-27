@@ -10,7 +10,7 @@ import pandas as pd
 
 from reviewflow.step10.merge_validate import merge_ai_outputs, validate_ai_table
 from reviewflow.step10.promptpack import make_promptpack
-from reviewflow.step10.zotero_sync import resolve_zotero_web_api_config
+from reviewflow.step10.zotero_sync import resolve_zotero_web_api_config, sync_zotero
 
 
 class Step10WorkflowTests(unittest.TestCase):
@@ -29,6 +29,44 @@ class Step10WorkflowTests(unittest.TestCase):
         self.assertEqual(resolved.library_type, "group")
         self.assertEqual(resolved.library_id, "12345")
         self.assertEqual(resolved.api_key, "abc")
+
+    def test_web_api_sync_can_skip_successful_existing_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ai_table = root / "ai.csv"
+            report = root / "sync_report.csv"
+            pd.DataFrame(
+                [
+                    {
+                        "编号": "RE001",
+                        "ZoteroKey": "ABC12345",
+                        "最直接相关章节": "2.1",
+                        "间接相关章节": "无",
+                        "核心贡献与应用点": "Already synced.",
+                        "置信度": "0.91",
+                        "分类理由": "Prior report says synced.",
+                    }
+                ]
+            ).to_csv(ai_table, index=False, encoding="utf-8-sig")
+            pd.DataFrame(
+                [
+                    {
+                        "ref_id": "RE001",
+                        "status": "synced",
+                        "zotero_key": "ABC12345",
+                        "added_tags": "#2.1",
+                        "removed_tags": "",
+                        "message": "previous success",
+                    }
+                ]
+            ).to_csv(report, index=False, encoding="utf-8-sig")
+
+            sync_zotero(ai_table, None, report, dry_run=False, skip_success_report=report)
+            out = pd.read_csv(report, dtype=str).fillna("")
+
+            self.assertEqual(len(out), 1)
+            self.assertEqual(out.loc[0, "ref_id"], "RE001")
+            self.assertEqual(out.loc[0, "status"], "skipped_success")
 
     def test_markdown_table_output_can_be_merged_and_validated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

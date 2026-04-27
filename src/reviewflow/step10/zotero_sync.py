@@ -44,6 +44,7 @@ class ZoteroWebAPIConfig:
 
 
 DEFAULT_REMOVE_TAG_PATTERNS = [r"^RE\d+", r"^#{1,2}\d+(?:\.\d+)*$", r"^AI分类待复核$", r"^无关$", r"^未分类$"]
+REPORT_COLUMNS = ["ref_id", "status", "zotero_key", "added_tags", "removed_tags", "message"]
 
 
 def resolve_zotero_web_api_config(config: dict[str, Any]) -> ZoteroWebAPIConfig:
@@ -173,7 +174,13 @@ class ZoteroBackend:
         return None
 
 
-def sync_zotero(ai_table: str | Path, config_path: str | Path | None, out_report: str | Path, dry_run: bool = True) -> Path:
+def sync_zotero(
+    ai_table: str | Path,
+    config_path: str | Path | None,
+    out_report: str | Path,
+    dry_run: bool = True,
+    skip_success_report: str | Path | None = None,
+) -> Path:
     config = read_config(config_path) if config_path else {}
     sync_cfg = config.get("sync", {})
     df = read_table(ai_table)
@@ -187,12 +194,21 @@ def sync_zotero(ai_table: str | Path, config_path: str | Path | None, out_report
     confidence_col = pick_col(df, ALIASES["confidence"], required=False, label="confidence")
     reason_col = pick_col(df, ALIASES["reason"], required=False, label="reason")
 
-    backend = ZoteroBackend(config)
+    success_ref_ids, success_pairs, success_zotero_keys = successful_report_keys(skip_success_report, dry_run=dry_run)
+    backend: ZoteroBackend | None = None
     reports: list[SyncReportRow] = []
+    out = Path(out_report)
     for _, row in df.iterrows():
         ref_id = clean_text(row.get(ref_col, ""))
+        original_item_key = clean_text(row.get(key_col, "")) if key_col else ""
+        if should_skip_success(ref_id, original_item_key, success_ref_ids, success_pairs, success_zotero_keys):
+            reports.append(SyncReportRow(ref_id, "skipped_success", original_item_key, "", "", f"skipped from {Path(skip_success_report).name if skip_success_report else 'previous report'}"))
+            write_sync_report(out, reports)
+            continue
         try:
-            item_key = clean_text(row.get(key_col, "")) if key_col else ""
+            if backend is None:
+                backend = ZoteroBackend(config)
+            item_key = original_item_key
             if not item_key and doi_col:
                 item_key = backend.find_by_doi(clean_text(row.get(doi_col, ""))) or ""
             if not item_key and title_col:
@@ -215,10 +231,60 @@ def sync_zotero(ai_table: str | Path, config_path: str | Path | None, out_report
             reports.append(SyncReportRow(ref_id, "dry_run" if dry_run else "synced", item_key, ";".join(added), ";".join(removed), f"tags={tags}; note={note_msg}"))
         except Exception as exc:
             reports.append(SyncReportRow(ref_id, "error", "", "", "", str(exc)))
+        write_sync_report(out, reports)
+    if not reports:
+        write_sync_report(out, reports)
+    return out
+
+
+def write_sync_report(out_report: str | Path, reports: list[SyncReportRow]) -> None:
     out = Path(out_report)
     out.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame([r.__dict__ for r in reports]).to_csv(out, index=False, encoding="utf-8-sig")
-    return out
+    pd.DataFrame([r.__dict__ for r in reports], columns=REPORT_COLUMNS).to_csv(out, index=False, encoding="utf-8-sig")
+
+
+def successful_report_keys(skip_success_report: str | Path | None, *, dry_run: bool) -> tuple[set[str], set[tuple[str, str]], set[str]]:
+    if not skip_success_report:
+        return set(), set(), set()
+    path = Path(skip_success_report)
+    if not path.exists():
+        return set(), set(), set()
+    try:
+        df = pd.read_csv(path, dtype=str).fillna("")
+    except Exception:
+        return set(), set(), set()
+    required = {"status"}
+    if not required.issubset(set(df.columns)):
+        return set(), set(), set()
+    success_statuses = {"synced", "skipped_success"}
+    if dry_run:
+        success_statuses.add("dry_run")
+    ref_ids: set[str] = set()
+    pairs: set[tuple[str, str]] = set()
+    zotero_keys: set[str] = set()
+    for _, row in df.iterrows():
+        status = clean_text(row.get("status", "")).lower()
+        if status not in success_statuses:
+            continue
+        ref_id = clean_text(row.get("ref_id", ""))
+        zotero_key = clean_text(row.get("zotero_key", ""))
+        if ref_id:
+            ref_ids.add(ref_id)
+        if ref_id and zotero_key:
+            pairs.add((ref_id, zotero_key))
+        if zotero_key:
+            zotero_keys.add(zotero_key)
+    return ref_ids, pairs, zotero_keys
+
+
+def should_skip_success(ref_id: str, zotero_key: str, success_ref_ids: set[str], success_pairs: set[tuple[str, str]], success_zotero_keys: set[str]) -> bool:
+    ref = clean_text(ref_id)
+    key = clean_text(zotero_key)
+    if ref and ref in success_ref_ids:
+        return True
+    if ref and key and (ref, key) in success_pairs:
+        return True
+    return bool(key and not ref and key in success_zotero_keys)
 
 
 def build_tags(row: pd.Series, ref_col: str, direct_col: str, indirect_col: str | None, confidence_col: str | None, sync_cfg: dict[str, Any]) -> list[str]:

@@ -68,6 +68,7 @@ def main() -> None:
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--mode", choices=["local-api", "plugin-backup", "web-api"], default="local-api", help="local-api: generate local-first bundle (plan + JS apply script + preview + local status); plugin-backup: generate JSON for Zotero plugin; web-api: write via Zotero Web API.")
     s.add_argument("--local-api-base-url", default="http://localhost:23119/api")
+    s.add_argument("--skip-success-report", default="", help="Existing Web API sync report CSV. Rows already marked synced are skipped; error/missing rows still run.")
 
     args = parser.parse_args()
     if args.cmd == "make-promptpack":
@@ -125,7 +126,13 @@ def main() -> None:
             print(f"Preview HTML: {out_preview}")
             print(f"CSV report: {out_report}")
         else:
-            out = sync_zotero(args.ai_table, args.config, args.out or "sync_report.csv", dry_run=args.dry_run)
+            out = sync_zotero(
+                args.ai_table,
+                args.config,
+                args.out or "sync_report.csv",
+                dry_run=args.dry_run,
+                skip_success_report=args.skip_success_report or None,
+            )
             print(f"Web API sync report written to: {out}")
             try:
                 import pandas as pd

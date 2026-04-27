@@ -97,6 +97,7 @@ class ReviewFlowApp(tk.Tk):
         self.vars["zotero_library_type"] = sv("user")
         self.vars["zotero_library_id"] = sv("")
         self.vars["zotero_api_key"] = sv("")
+        self.vars["skip_success_report"] = bv(True)
         self.vars["sync_report"] = sv("runs/section_classification/zotero_plan/zotero_web_api_sync_report.csv")
         self.vars["zotero_plan"] = sv("runs/section_classification/zotero_plan/zotero_update_plan.json")
         self.vars["zotero_local_js"] = sv("runs/section_classification/zotero_plan/zotero_update_plan_local_apply.js")
@@ -338,6 +339,7 @@ class ReviewFlowApp(tk.Tk):
         ttk.Entry(api, textvariable=self.vars["zotero_library_id"], width=16).pack(side="left", padx=(8, 16))
         ttk.Label(api, text="API Key").pack(side="left")
         ttk.Entry(api, textvariable=self.vars["zotero_api_key"], width=28, show="•").pack(side="left", padx=(8, 0))
+        ttk.Checkbutton(card, text="跳过已成功报告", variable=self.vars["skip_success_report"]).pack(anchor="w", pady=(8, 0))
         self._path_row(card, "AI 分类表", "merged_table", filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
         self._path_row(card, "Web API 同步报告 CSV", "sync_report", save=True, filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
         self._path_row(card, "本地备用计划 JSON", "zotero_plan", save=True, filetypes=(("JSON", "*.json"), ("All files", "*.*")))
@@ -873,7 +875,13 @@ STEP06_FULL_RESULT.csv
                 os.environ["ZOTERO_LIBRARY_TYPE"] = self.vars["zotero_library_type"].get().strip() or "user"
                 if api_key:
                     os.environ["ZOTERO_API_KEY"] = api_key
-                out = sync_zotero(table, Path(config) if config and Path(config).exists() else None, report, dry_run=dry_run)
+                out = sync_zotero(
+                    table,
+                    Path(config) if config and Path(config).exists() else None,
+                    report,
+                    dry_run=dry_run,
+                    skip_success_report=report if self.vars["skip_success_report"].get() else None,
+                )
             finally:
                 for key, value in old_env.items():
                     if value is None:

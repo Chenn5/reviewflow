@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
 import AppKit
-import Security
 
 struct SectionClassificationSettings: Codable {
     var projectRoot: String = FileManager.default.currentDirectoryPath
@@ -74,6 +73,31 @@ struct ZoteroWebAPISettings: Codable {
     var apiKey: String = ""
     var apiKeyEnv: String = "ZOTERO_API_KEY"
     var syncReport: String = "runs/section_classification/zotero_plan/zotero_web_api_sync_report.csv"
+    var skipSuccessfulReport: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case libraryType
+        case libraryID
+        case apiKey
+        case apiKeyEnv
+        case syncReport
+        case skipSuccessfulReport
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let defaults = ZoteroWebAPISettings()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled
+        libraryType = try container.decodeIfPresent(String.self, forKey: .libraryType) ?? defaults.libraryType
+        libraryID = try container.decodeIfPresent(String.self, forKey: .libraryID) ?? defaults.libraryID
+        apiKey = try container.decodeIfPresent(String.self, forKey: .apiKey) ?? defaults.apiKey
+        apiKeyEnv = try container.decodeIfPresent(String.self, forKey: .apiKeyEnv) ?? defaults.apiKeyEnv
+        syncReport = try container.decodeIfPresent(String.self, forKey: .syncReport) ?? defaults.syncReport
+        skipSuccessfulReport = try container.decodeIfPresent(Bool.self, forKey: .skipSuccessfulReport) ?? defaults.skipSuccessfulReport
+    }
 }
 
 struct LibraryOpsWatcherSettings: Codable {
@@ -113,43 +137,6 @@ struct PersistedReviewFlowSettings: Codable {
     var fulltext: FulltextBrowserSettings
 }
 
-enum ReviewFlowKeychain {
-    private static let service = "local.reviewflow.mac"
-
-    static func read(account: String) -> String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return "" }
-        return String(data: data, encoding: .utf8) ?? ""
-    }
-
-    static func write(_ value: String, account: String) {
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        if value.isEmpty {
-            SecItemDelete(base as CFDictionary)
-            return
-        }
-        let data = Data(value.utf8)
-        let updateStatus = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if updateStatus == errSecItemNotFound {
-            var add = base
-            add[kSecValueData as String] = data
-            SecItemAdd(add as CFDictionary, nil)
-        }
-    }
-}
-
 @MainActor
 final class ReviewFlowModel: ObservableObject {
     @Published var steps: [WorkflowStep] = reviewWorkflowSteps
@@ -172,14 +159,12 @@ final class ReviewFlowModel: ObservableObject {
     private var watcherStderr: Pipe?
     private var loadedPersistedSettings = false
     private let settingsDefaultsKey = "reviewflow.persistedSettings.v1"
-    private let zoteroAPIKeyAccount = "zotero-web-api-key"
 
     init() {
         loadedPersistedSettings = loadPersistedSettings()
         if !loadedPersistedSettings {
             section.projectRoot = Self.detectProjectRoot()
         }
-        zoteroWeb.apiKey = ReviewFlowKeychain.read(account: zoteroAPIKeyAccount)
     }
 
     var selectedStep: WorkflowStep {
@@ -212,24 +197,23 @@ final class ReviewFlowModel: ObservableObject {
         appendLog("Research MCP 默认：local=\(mcp.localHost):\(mcp.localPort)，remote=\(mcp.remoteHost):\(mcp.remotePort)")
     }
 
-    func savePersistedSettings() {
-        var zoteroToPersist = zoteroWeb
-        zoteroToPersist.apiKey = ""
+    func savePersistedSettings(showLog: Bool = true) {
         let payload = PersistedReviewFlowSettings(
             selectedStepID: selectedStepID,
             showInspector: showInspector,
             section: section,
             material: material,
             mcp: mcp,
-            zoteroWeb: zoteroToPersist,
+            zoteroWeb: zoteroWeb,
             watcher: watcher,
             fulltext: fulltext
         )
         do {
             let data = try JSONEncoder().encode(payload)
             UserDefaults.standard.set(data, forKey: settingsDefaultsKey)
-            ReviewFlowKeychain.write(zoteroWeb.apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: zoteroAPIKeyAccount)
-            appendLog("设置已保存。")
+            if showLog {
+                appendLog("设置已保存。")
+            }
         } catch {
             appendLog("ERROR: 保存设置失败：\(error.localizedDescription)")
         }
@@ -434,18 +418,24 @@ columns:
             "--ai-table", section.mergedTable,
             "--out", reportPath
         ]
+        if zoteroWeb.skipSuccessfulReport {
+            args.append(contentsOf: ["--skip-success-report", reportPath])
+        }
         if dryRun { args.append("--dry-run") }
         if FileManager.default.fileExists(atPath: absolutePath(section.configPath)) {
             args.append(contentsOf: ["--config", section.configPath])
         }
         let action = dryRun ? "Web API 预演" : "Web API 同步"
-        zoteroSyncStatus = "\(action)运行中：正在访问 zotero.org 并生成报告。"
+        let skipText = zoteroWeb.skipSuccessfulReport ? "，会跳过旧报告中已成功的行" : ""
+        zoteroSyncStatus = "\(action)运行中：正在访问 zotero.org 并生成报告\(skipText)。"
         appendLog("提示：Web API 预演不会写入 Zotero，但会逐条读取条目来计算将要增加/删除的标签与笔记。")
+        if zoteroWeb.skipSuccessfulReport {
+            appendLog("提示：已启用跳过成功报告。旧报告中 status=synced 的行会跳过，status=error 或缺失的行会继续执行。")
+        }
         runReviewFlowCLI(
             args,
             label: dryRun ? "Web API 写回预演" : "Web API 同步回 Zotero",
             extraEnvironment: env,
-            timeoutSeconds: 600,
             afterFinish: { [weak self] result in
             guard let self else { return }
             let report = self.absolutePath(reportPath)
@@ -453,7 +443,7 @@ columns:
                 self.zoteroSyncStatus = "\(action)超时：已停止命令。"
                 self.showAlert(
                     title: "\(action)超时",
-                    message: "10 分钟内没有完成，ReviewFlow 已停止该命令。请检查网络、Zotero API Key 权限，或先用较小的分类表测试。",
+                    message: "ReviewFlow 已停止该命令。请检查网络、Zotero API Key 权限，或先用较小的分类表测试。",
                     style: .warning
                 )
             } else if result.exitCode == 0 {
