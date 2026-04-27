@@ -4,14 +4,32 @@ import csv
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
 from reviewflow.step10.merge_validate import merge_ai_outputs, validate_ai_table
 from reviewflow.step10.promptpack import make_promptpack
+from reviewflow.step10.zotero_sync import resolve_zotero_web_api_config
 
 
 class Step10WorkflowTests(unittest.TestCase):
+    def test_zotero_web_api_config_supports_nested_and_env_values(self) -> None:
+        config = {
+            "zotero": {
+                "web_api": {
+                    "library_type": "group",
+                    "library_id": "12345",
+                    "api_key": "abc",
+                }
+            }
+        }
+        with patch.dict("os.environ", {}, clear=True):
+            resolved = resolve_zotero_web_api_config(config)
+        self.assertEqual(resolved.library_type, "group")
+        self.assertEqual(resolved.library_id, "12345")
+        self.assertEqual(resolved.api_key, "abc")
+
     def test_markdown_table_output_can_be_merged_and_validated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

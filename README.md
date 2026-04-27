@@ -11,8 +11,8 @@
 ```text
 Step 06 / section_classification
 AI：GPT Pro / Deep Research 完成文献章节分类
-Python：生成单次上传任务包、导入/合并/校验 AI 表格、生成 Zotero 写回计划
-Zotero 7 Local JavaScript API：默认本地写回 tags + notes；插件改为备用
+Python：生成单次上传任务包、导入/合并/校验 AI 表格、同步 Zotero
+Zotero Web API：默认写回 tags + notes；本地 JS / 插件保留为备用
 
 Step 07 / section_material_pack
 Python：按章节筛选直接/间接文献并生成单章节 GPT Pro 素材分析包
@@ -94,11 +94,23 @@ reviewflow-step06 validate-ai \
   --manifest runs/section_classification/step06_manifest.json
 ```
 
-生成 Zotero 本地写回包（JSON + preview + report + JS apply script）：
+通过 Zotero Web API 写回标签和子笔记（默认推荐）：
 
 ```bash
 cp configs/config.example.yaml config.yaml
+export ZOTERO_LIBRARY_ID="YOUR_ZOTERO_USER_ID"
+export ZOTERO_API_KEY="YOUR_ZOTERO_API_KEY"
 
+reviewflow-step06 sync-zotero \
+  --mode web-api \
+  --config config.yaml \
+  --ai-table runs/section_classification/step06_ai_classification_merged.csv \
+  --out runs/section_classification/zotero_plan/zotero_web_api_sync_report.csv
+```
+
+若需要纯本地备用包，仍可生成 JSON + preview + report + JS apply script：
+
+```bash
 reviewflow-step06 sync-zotero \
   --mode local-api \
   --config config.yaml \
@@ -106,13 +118,7 @@ reviewflow-step06 sync-zotero \
   --out runs/section_classification/zotero_plan/zotero_update_plan.json
 ```
 
-在 Zotero 7 中执行：
-
-```text
-Tools / 工具 → Developer → Run JavaScript
-```
-
-运行 `runs/section_classification/zotero_plan/zotero_update_plan_local_apply.js`。
+本地备用包可在 Zotero 7 中通过 `Tools / 工具 → Developer → Run JavaScript` 执行同目录的 `zotero_update_plan_local_apply.js`。
 
 ReviewFlow Connector 插件仍保留为备用入口。
 
@@ -161,14 +167,14 @@ reviewflow-step07 validate-section-ai \
   --manifest runs/section_materials/2.1/SECTION_2.1_manifest.json
 ```
 
-## 4. Zotero 7 本地优先架构
+## 4. Zotero 同步架构
 
 ```text
 Zotero 7 Local API      → 读取 / 测试 / 导出 / MCP 查询
-ReviewFlow Zotero 插件  → 本地写回 tags + notes
+Zotero Web API          → 默认轻量写回 tags + notes
+ReviewFlow Zotero 插件  → 本地备用写回 tags + notes
 54yyyu/zotero-mcp       → 可复用的 Zotero MCP 查询层
 ReviewFlow Research MCP → Zotero + Scopus + ScienceDirect 统一只读研究网关
-Zotero Web API          → 可选云端写回兜底
 ```
 
 安装 Zotero 7 写回插件：
@@ -266,15 +272,19 @@ MCP：为 07 以后提供 Zotero/PDF/Scopus/ScienceDirect 查询增强
 ```
 
 
-## Zotero 本地同步
+## Zotero 同步
 
-默认同步模式已改为 **local-first**：
+默认同步模式已改为 **Web API 优先**：
 
 - 读取与状态检查：Zotero 7 Local HTTP API
-- 默认写回：Zotero 7 Local JavaScript API（通过生成 *_local_apply.js，在 Zotero 内运行）
-- 插件：保留为备用入口
+- 默认轻量写回：Zotero Web API（标签、子笔记）
+- 本地 JS / 插件：保留为备用入口
 
 Step 06 运行后，会生成：
+
+- `zotero_web_api_sync_report.csv`
+
+本地备用模式还会生成：
 
 - `zotero_update_plan.json`
 - `zotero_update_plan_preview.html`

@@ -1,8 +1,9 @@
 import Foundation
 import SwiftUI
 import AppKit
+import Security
 
-struct SectionClassificationSettings {
+struct SectionClassificationSettings: Codable {
     var projectRoot: String = FileManager.default.currentDirectoryPath
     var outlinePath: String = "runs/demo_step10/outline.md"
     var libraryPath: String = ""
@@ -16,7 +17,7 @@ struct SectionClassificationSettings {
     var zoteroLocalJS: String = "runs/section_classification/zotero_plan/zotero_update_plan_local_apply.js"
 }
 
-struct SectionMaterialSettings {
+struct SectionMaterialSettings: Codable {
     var outlinePath: String = "runs/demo_step10/outline.md"
     var libraryPath: String = ""
     var classificationTable: String = "runs/section_classification/step06_ai_classification_merged.csv"
@@ -30,7 +31,7 @@ struct SectionMaterialSettings {
     var mergedAnalysis: String = "runs/section_materials/2.1/SECTION_2.1_analysis_merged.csv"
 }
 
-struct MCPSettings {
+struct MCPSettings: Codable {
     var localEnabled: Bool = true
     var remoteEnabled: Bool = false
     var localTransport: String = "sse"
@@ -66,7 +67,16 @@ struct MCPSettings {
     }
 }
 
-struct LibraryOpsWatcherSettings {
+struct ZoteroWebAPISettings: Codable {
+    var enabled: Bool = true
+    var libraryType: String = ProcessInfo.processInfo.environment["ZOTERO_LIBRARY_TYPE"] ?? "user"
+    var libraryID: String = ProcessInfo.processInfo.environment["ZOTERO_LIBRARY_ID"] ?? ProcessInfo.processInfo.environment["ZOTERO_USER_ID"] ?? ""
+    var apiKey: String = ""
+    var apiKeyEnv: String = "ZOTERO_API_KEY"
+    var syncReport: String = "runs/section_classification/zotero_plan/zotero_web_api_sync_report.csv"
+}
+
+struct LibraryOpsWatcherSettings: Codable {
     var queueRoot: String = "runs/library_ops_queue"
     var targetCollection: String = "APRreview"
     var interval: String = "5"
@@ -77,7 +87,7 @@ struct LibraryOpsWatcherSettings {
     var allowMissingTargetCollection: Bool = false
 }
 
-struct FulltextBrowserSettings {
+struct FulltextBrowserSettings: Codable {
     var doi: String = ""
     var title: String = ""
     var publisherHint: String = "auto"
@@ -92,6 +102,54 @@ struct FulltextBrowserSettings {
     var resultSummary: String = "等待解析或执行。"
 }
 
+struct PersistedReviewFlowSettings: Codable {
+    var selectedStepID: String?
+    var showInspector: Bool
+    var section: SectionClassificationSettings
+    var material: SectionMaterialSettings
+    var mcp: MCPSettings
+    var zoteroWeb: ZoteroWebAPISettings
+    var watcher: LibraryOpsWatcherSettings
+    var fulltext: FulltextBrowserSettings
+}
+
+enum ReviewFlowKeychain {
+    private static let service = "local.reviewflow.mac"
+
+    static func read(account: String) -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    static func write(_ value: String, account: String) {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        if value.isEmpty {
+            SecItemDelete(base as CFDictionary)
+            return
+        }
+        let data = Data(value.utf8)
+        let updateStatus = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updateStatus == errSecItemNotFound {
+            var add = base
+            add[kSecValueData as String] = data
+            SecItemAdd(add as CFDictionary, nil)
+        }
+    }
+}
+
 @MainActor
 final class ReviewFlowModel: ObservableObject {
     @Published var steps: [WorkflowStep] = reviewWorkflowSteps
@@ -99,6 +157,7 @@ final class ReviewFlowModel: ObservableObject {
     @Published var section = SectionClassificationSettings()
     @Published var material = SectionMaterialSettings()
     @Published var mcp = MCPSettings()
+    @Published var zoteroWeb = ZoteroWebAPISettings()
     @Published var watcher = LibraryOpsWatcherSettings()
     @Published var fulltext = FulltextBrowserSettings()
     @Published var commandLog: String = ""
@@ -106,13 +165,21 @@ final class ReviewFlowModel: ObservableObject {
     @Published var showInspector: Bool = true
     @Published var isWatcherRunning: Bool = false
     @Published var watcherStatus: String = "未启动"
+    @Published var zoteroSyncStatus: String = "尚未运行 Zotero Web API 预演或同步。"
 
     private var watcherProcess: Process?
     private var watcherStdout: Pipe?
     private var watcherStderr: Pipe?
+    private var loadedPersistedSettings = false
+    private let settingsDefaultsKey = "reviewflow.persistedSettings.v1"
+    private let zoteroAPIKeyAccount = "zotero-web-api-key"
 
     init() {
-        section.projectRoot = Self.detectProjectRoot()
+        loadedPersistedSettings = loadPersistedSettings()
+        if !loadedPersistedSettings {
+            section.projectRoot = Self.detectProjectRoot()
+        }
+        zoteroWeb.apiKey = ReviewFlowKeychain.read(account: zoteroAPIKeyAccount)
     }
 
     var selectedStep: WorkflowStep {
@@ -120,19 +187,72 @@ final class ReviewFlowModel: ObservableObject {
     }
 
     func bootstrapDefaults() {
+        if !loadedPersistedSettings {
+            let root = inferProjectRoot()
+            section.projectRoot = root
+            let demoOutline = URL(fileURLWithPath: root).appendingPathComponent("runs/demo_step10/outline.md").path
+            if FileManager.default.fileExists(atPath: demoOutline) {
+                section.outlinePath = "runs/demo_step10/outline.md"
+                material.outlinePath = "runs/demo_step10/outline.md"
+            }
+            if fulltext.targetCollection.isEmpty {
+                fulltext.targetCollection = ProcessInfo.processInfo.environment["REVIEWFLOW_TARGET_COLLECTION"] ?? ProcessInfo.processInfo.environment["REVIEWFLOW_ZOTERO_COLLECTION"] ?? ""
+            }
+        }
         let root = inferProjectRoot()
-        section.projectRoot = root
-        let demoOutline = URL(fileURLWithPath: root).appendingPathComponent("runs/demo_step10/outline.md").path
-        if FileManager.default.fileExists(atPath: demoOutline) {
+        if section.projectRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            section.projectRoot = root
+        }
+        if !loadedPersistedSettings && FileManager.default.fileExists(atPath: URL(fileURLWithPath: root).appendingPathComponent("runs/demo_step10/outline.md").path) {
             section.outlinePath = "runs/demo_step10/outline.md"
             material.outlinePath = "runs/demo_step10/outline.md"
         }
         mcp.remotePublicURL = MCPSettings.normalizedPublicURL(mcp.remotePublicURL, transport: mcp.remoteTransport)
-        if fulltext.targetCollection.isEmpty {
-            fulltext.targetCollection = ProcessInfo.processInfo.environment["REVIEWFLOW_TARGET_COLLECTION"] ?? ProcessInfo.processInfo.environment["REVIEWFLOW_ZOTERO_COLLECTION"] ?? ""
-        }
         appendLog("ReviewFlow Mac 已启动。项目目录：\(root)")
         appendLog("Research MCP 默认：local=\(mcp.localHost):\(mcp.localPort)，remote=\(mcp.remoteHost):\(mcp.remotePort)")
+    }
+
+    func savePersistedSettings() {
+        var zoteroToPersist = zoteroWeb
+        zoteroToPersist.apiKey = ""
+        let payload = PersistedReviewFlowSettings(
+            selectedStepID: selectedStepID,
+            showInspector: showInspector,
+            section: section,
+            material: material,
+            mcp: mcp,
+            zoteroWeb: zoteroToPersist,
+            watcher: watcher,
+            fulltext: fulltext
+        )
+        do {
+            let data = try JSONEncoder().encode(payload)
+            UserDefaults.standard.set(data, forKey: settingsDefaultsKey)
+            ReviewFlowKeychain.write(zoteroWeb.apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: zoteroAPIKeyAccount)
+            appendLog("设置已保存。")
+        } catch {
+            appendLog("ERROR: 保存设置失败：\(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    private func loadPersistedSettings() -> Bool {
+        guard let data = UserDefaults.standard.data(forKey: settingsDefaultsKey) else { return false }
+        do {
+            let payload = try JSONDecoder().decode(PersistedReviewFlowSettings.self, from: data)
+            selectedStepID = payload.selectedStepID
+            showInspector = payload.showInspector
+            section = payload.section
+            material = payload.material
+            mcp = payload.mcp
+            zoteroWeb = payload.zoteroWeb
+            watcher = payload.watcher
+            fulltext = payload.fulltext
+            return true
+        } catch {
+            UserDefaults.standard.removeObject(forKey: settingsDefaultsKey)
+            return false
+        }
     }
 
     func chooseProjectRoot() {
@@ -140,6 +260,17 @@ final class ReviewFlowModel: ObservableObject {
             section.projectRoot = url.path
             appendLog("项目目录已切换：\(url.path)")
         }
+    }
+
+    func syncSectionOutputPaths() {
+        let outDir = section.outDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !outDir.isEmpty else { return }
+        let zoteroDir = pathJoin(outDir, "zotero_plan")
+        section.outputsDir = pathJoin(outDir, "outputs")
+        section.mergedTable = pathJoin(outDir, "step06_ai_classification_merged.csv")
+        section.zoteroPlan = pathJoin(zoteroDir, "zotero_update_plan.json")
+        section.zoteroLocalJS = pathJoin(zoteroDir, "zotero_update_plan_local_apply.js")
+        zoteroWeb.syncReport = pathJoin(zoteroDir, "zotero_web_api_sync_report.csv")
     }
 
     func makePromptPack() {
@@ -162,13 +293,10 @@ final class ReviewFlowModel: ObservableObject {
         if !sheet.isEmpty {
             args.append(contentsOf: ["--sheet", sheet])
         }
-        runReviewFlowCLI(args, label: "生成 GPT Pro 单次上传包") { [weak self] in
+        runReviewFlowCLI(args, label: "生成 GPT Pro 单次上传包", afterSuccess: { [weak self] in
             guard let self else { return }
-            self.section.outputsDir = self.pathJoin(self.section.outDir, "outputs")
-            self.section.mergedTable = self.pathJoin(self.section.outDir, "step06_ai_classification_merged.csv")
-            self.section.zoteroPlan = self.pathJoin(self.pathJoin(self.section.outDir, "zotero_plan"), "zotero_update_plan.json")
-            self.section.zoteroLocalJS = self.pathJoin(self.pathJoin(self.section.outDir, "zotero_plan"), "zotero_update_plan_local_apply.js")
-        }
+            self.syncSectionOutputPaths()
+        })
     }
 
     func scanAIOutputs() {
@@ -208,8 +336,16 @@ final class ReviewFlowModel: ObservableObject {
 
     func writeConfig() {
         let text = """
-# ReviewFlow Step 06 local-plugin configuration
-# 本文件只控制标签、笔记和列名映射；不需要 Zotero API Key 或 library_id。
+# ReviewFlow Step 06 sync configuration
+# API key 不建议写入本文件；GUI 会通过进程环境变量 ZOTERO_API_KEY 传给 Web API 写回命令。
+
+zotero:
+  preferred_mode: web_api
+  web_api:
+    enabled: true
+    library_type: user
+    library_id: ""
+    api_key_env: ZOTERO_API_KEY
 
 sync:
   direct_tag_prefix: "#"
@@ -223,11 +359,11 @@ sync:
   low_confidence_threshold: 0.65
   replace_existing_classification_tags: true
   remove_tag_patterns:
-    - "^RE\\d+"
-    - "^#{1,2}\\d+(?:\\.\\d+)*$"
-    - "^AI分类待复核$"
-    - "^无关$"
-    - "^未分类$"
+    - '^RE\\d+'
+    - '^#{1,2}\\d+(?:\\.\\d+)*$'
+    - '^AI分类待复核$'
+    - '^无关$'
+    - '^未分类$'
 
 columns:
   ref_id: ["编号", "RE编号", "ref_id", "Reference ID"]
@@ -243,12 +379,113 @@ columns:
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: nil)
             try text.write(to: url, atomically: true, encoding: .utf8)
-            appendLog("已写入本地同步配置：\(path)")
+            appendLog("已写入同步配置：\(path)")
         } catch {
             appendLog("ERROR: 写入 config.yaml 失败：\(error.localizedDescription)")
         }
     }
     func syncZotero(autoApply: Bool = false) {
+        if autoApply {
+            if zoteroWeb.enabled {
+                syncZoteroWebAPI(dryRun: false)
+            } else {
+                syncZoteroLocalAuto()
+            }
+        } else {
+            generateZoteroLocalBundle()
+        }
+    }
+
+    func syncZoteroWebAPI(dryRun: Bool = false) {
+        guard FileManager.default.fileExists(atPath: absolutePath(section.mergedTable)) else {
+            appendLog("ERROR: 找不到 AI 分类表：\(section.mergedTable)")
+            zoteroSyncStatus = "无法开始：找不到 AI 分类表。"
+            return
+        }
+        let libraryID = zoteroWeb.libraryID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !libraryID.isEmpty else {
+            appendLog("ERROR: 请先在项目设置里填写 Zotero Web API User ID / Library ID。")
+            zoteroSyncStatus = "无法开始：缺少 Zotero User/Group ID。"
+            return
+        }
+        var env: [String: String] = [
+            "ZOTERO_LIBRARY_ID": libraryID,
+            "ZOTERO_LIBRARY_TYPE": zoteroWeb.libraryType
+        ]
+        let apiKey = zoteroWeb.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !apiKey.isEmpty {
+            env["ZOTERO_API_KEY"] = apiKey
+        } else {
+            let envKey = zoteroWeb.apiKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "ZOTERO_API_KEY" : zoteroWeb.apiKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let inheritedKey = ProcessInfo.processInfo.environment[envKey], !inheritedKey.isEmpty {
+                env["ZOTERO_API_KEY"] = inheritedKey
+            } else {
+                appendLog("ERROR: 请先在项目设置里填写 Zotero API Key，或在环境变量 \(envKey) 中提供。")
+                zoteroSyncStatus = "无法开始：缺少 Zotero API Key。"
+                return
+            }
+        }
+        let reportPath = zoteroWeb.syncReport.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? URL(fileURLWithPath: absolutePath(section.zoteroPlan)).deletingPathExtension().path + "_web_api_report.csv"
+            : zoteroWeb.syncReport
+        var args = [
+            "sync-zotero",
+            "--mode", "web-api",
+            "--ai-table", section.mergedTable,
+            "--out", reportPath
+        ]
+        if dryRun { args.append("--dry-run") }
+        if FileManager.default.fileExists(atPath: absolutePath(section.configPath)) {
+            args.append(contentsOf: ["--config", section.configPath])
+        }
+        let action = dryRun ? "Web API 预演" : "Web API 同步"
+        zoteroSyncStatus = "\(action)运行中：正在访问 zotero.org 并生成报告。"
+        appendLog("提示：Web API 预演不会写入 Zotero，但会逐条读取条目来计算将要增加/删除的标签与笔记。")
+        runReviewFlowCLI(
+            args,
+            label: dryRun ? "Web API 写回预演" : "Web API 同步回 Zotero",
+            extraEnvironment: env,
+            timeoutSeconds: 600,
+            afterFinish: { [weak self] result in
+            guard let self else { return }
+            let report = self.absolutePath(reportPath)
+            if result.timedOut {
+                self.zoteroSyncStatus = "\(action)超时：已停止命令。"
+                self.showAlert(
+                    title: "\(action)超时",
+                    message: "10 分钟内没有完成，ReviewFlow 已停止该命令。请检查网络、Zotero API Key 权限，或先用较小的分类表测试。",
+                    style: .warning
+                )
+            } else if result.exitCode == 0 {
+                let reportSummary = self.syncReportSummary(report)
+                let summaryText = reportSummary?.summary ?? "请打开报告查看每行状态。"
+                let completedTitle: String
+                let alertStyle: NSAlert.Style
+                if reportSummary?.hasErrors == true {
+                    completedTitle = "\(action)完成，但有条目报错"
+                    alertStyle = .warning
+                } else {
+                    completedTitle = dryRun ? "Web API 预演完成" : "Zotero 同步完成"
+                    alertStyle = .informational
+                }
+                self.zoteroSyncStatus = "\(completedTitle)：\(summaryText)。报告已写入 \(report)。"
+                let detail = dryRun
+                    ? "预演没有写入 Zotero。请打开同步报告，若 status 主要是 dry_run 且没有 error，就可以点“一键同步回 Zotero”。"
+                    : "写回已执行。请打开同步报告，status=synced 表示该行写回成功；status=error 的行需要看 message。"
+                self.showAlert(title: completedTitle, message: "\(detail)\n\n\(summaryText)\n报告：\(report)", style: alertStyle)
+            } else {
+                self.zoteroSyncStatus = "\(action)失败：退出码 \(result.exitCode)。"
+                self.showAlert(
+                    title: "\(action)失败",
+                    message: "命令退出码：\(result.exitCode)。请查看右侧运行日志中的错误信息；常见原因是 API Key 权限不足、User ID 填错、网络访问失败或 AI 分类表里 ZoteroKey 不存在。",
+                    style: .critical
+                )
+            }
+            }
+        )
+    }
+
+    func generateZoteroLocalBundle() {
         guard FileManager.default.fileExists(atPath: absolutePath(section.mergedTable)) else {
             appendLog("ERROR: 找不到 AI 分类表：\(section.mergedTable)")
             return
@@ -265,13 +502,33 @@ columns:
         if FileManager.default.fileExists(atPath: absolutePath(section.configPath)) {
             args.append(contentsOf: ["--config", section.configPath])
         }
-        runReviewFlowCLI(args, label: autoApply ? "生成写回包并准备自动同步" : "生成 Zotero 本地写回包") { [weak self] in
+        runReviewFlowCLI(args, label: "生成 Zotero 本地备用写回包", afterSuccess: { [weak self] in
+            self?.section.zoteroLocalJS = jsPath
+        })
+    }
+
+    func syncZoteroLocalAuto() {
+        guard FileManager.default.fileExists(atPath: absolutePath(section.mergedTable)) else {
+            appendLog("ERROR: 找不到 AI 分类表：\(section.mergedTable)")
+            return
+        }
+        let planURL = URL(fileURLWithPath: absolutePath(section.zoteroPlan))
+        let jsPath = planURL.deletingPathExtension().path + "_local_apply.js"
+        section.zoteroLocalJS = jsPath
+        var args = [
+            "sync-zotero",
+            "--mode", "local-api",
+            "--ai-table", section.mergedTable,
+            "--out", section.zoteroPlan
+        ]
+        if FileManager.default.fileExists(atPath: absolutePath(section.configPath)) {
+            args.append(contentsOf: ["--config", section.configPath])
+        }
+        runReviewFlowCLI(args, label: "生成本地备用包并自动执行", afterSuccess: { [weak self] in
             guard let self else { return }
             self.section.zoteroLocalJS = jsPath
-            if autoApply {
-                self.applyGeneratedZoteroJS()
-            }
-        }
+            self.applyGeneratedZoteroJS()
+        })
     }
 
     func applyGeneratedZoteroJS() {
@@ -283,10 +540,8 @@ columns:
     }
 
     func copyGPTInstructions() {
-        let uploadPath = pathJoin(pathJoin(section.outDir, "upload_to_gpt"), "STEP06_FULL_UPLOAD_TO_GPT_PRO.md")
-        let resultPath = pathJoin(pathJoin(section.outDir, "outputs"), "STEP06_FULL_RESULT.csv")
         let text = """
-请读取我刚上传的 `STEP06_FULL_UPLOAD_TO_GPT_PRO.md`，并严格执行其中的 ReviewFlow Step 06 文献智能分类任务。
+请读取我刚上传的 `STEP06_FULL_UPLOAD_TO_GPT_PRO.zip`，并严格执行其中的 ReviewFlow Step 06 文献智能分类任务。
 
 本次我希望只上传一次、下载一次。请完成文件中的全部论文分类后，生成一个可下载的 CSV 文件，文件名必须为：
 
@@ -303,12 +558,6 @@ STEP06_FULL_RESULT.csv
 7. 输出前请自检：行数、RE编号、ZoteroKey、章节号、置信度格式是否正确。
 8. 如果当前界面能生成下载文件，请只提供 `STEP06_FULL_RESULT.csv` 的下载链接和一句“已生成”。不要额外解释。
 9. 如果当前界面不能生成下载文件，请只输出一个完整 CSV 代码块，不要输出 Markdown 表格，不要输出解释。
-
-我本地会把结果保存到：
-\(resultPath)
-
-本地上传文件路径仅供我定位文件，不需要你读取：
-\(uploadPath)
 """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -332,12 +581,12 @@ STEP06_FULL_RESULT.csv
         let sheet = material.sheetName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sheet.isEmpty { args.append(contentsOf: ["--sheet", sheet]) }
         if !material.includeIndirect { args.append("--direct-only") }
-        runReviewFlowCLI(args, label: "生成 Step 07 章节材料包", module: "reviewflow.step07.cli") { [weak self] in
+        runReviewFlowCLI(args, label: "生成 Step 07 章节材料包", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
             guard let self else { return }
             let prefix = self.step07Prefix(self.material.targetSection)
             self.material.outputsDir = self.pathJoin(self.pathJoin(self.material.outDir, self.material.targetSection), "outputs")
             self.material.mergedAnalysis = self.pathJoin(self.pathJoin(self.material.outDir, self.material.targetSection), "\(prefix)_analysis_merged.csv")
-        }
+        })
     }
 
     func scanSectionOutputs() {
@@ -436,10 +685,10 @@ STEP06_FULL_RESULT.csv
         if !fulltext.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             args.append(contentsOf: ["--title", fulltext.title])
         }
-        runReviewFlowCLI(args, label: "解析 DOI 全文路径", module: "reviewflow.library_ops.cli") { [weak self] in
+        runReviewFlowCLI(args, label: "解析 DOI 全文路径", module: "reviewflow.library_ops.cli", afterSuccess: { [weak self] in
             guard let self else { return }
             self.fulltext.resultSummary = self.readResolveSummary(path: out)
-        }
+        })
     }
 
     func proposeFulltextPlan() {
@@ -457,11 +706,11 @@ STEP06_FULL_RESULT.csv
         if !fulltext.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--title", fulltext.title]) }
         if !fulltext.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--target-collection", fulltext.targetCollection]) }
         if !fulltext.targetTags.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--target-tags", fulltext.targetTags]) }
-        runReviewFlowCLI(args, label: "生成补全文计划", module: "reviewflow.library_ops.cli") { [weak self] in
+        runReviewFlowCLI(args, label: "生成补全文计划", module: "reviewflow.library_ops.cli", afterSuccess: { [weak self] in
             guard let self else { return }
             self.fulltext.latestPlan = self.latestPlanPath(queueRoot: self.fulltext.queueRoot) ?? self.fulltext.latestPlan
             self.fulltext.resultSummary = "已生成 plan：\(self.fulltext.latestPlan)"
-        }
+        })
     }
 
     func proposeIngestPlan() {
@@ -478,11 +727,11 @@ STEP06_FULL_RESULT.csv
         ]
         if !fulltext.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--target-collection", fulltext.targetCollection]) }
         if !fulltext.targetTags.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--target-tags", fulltext.targetTags]) }
-        runReviewFlowCLI(args, label: "生成补文献入库计划", module: "reviewflow.library_ops.cli") { [weak self] in
+        runReviewFlowCLI(args, label: "生成补文献入库计划", module: "reviewflow.library_ops.cli", afterSuccess: { [weak self] in
             guard let self else { return }
             self.fulltext.latestPlan = self.latestPlanPath(queueRoot: self.fulltext.queueRoot) ?? self.fulltext.latestPlan
             self.fulltext.resultSummary = "已生成 ingest plan：\(self.fulltext.latestPlan)"
-        }
+        })
     }
 
     func executeFulltextPlan(autoApply: Bool) {
@@ -502,12 +751,12 @@ STEP06_FULL_RESULT.csv
             args.append(contentsOf: ["--browser-cdp-url", fulltext.browserCdpUrl])
         }
         if autoApply { args.append("--auto-apply-zotero") }
-        runReviewFlowCLI(args, label: autoApply ? "执行并自动挂回 Zotero" : "执行全文下载计划", module: "reviewflow.library_ops.cli") { [weak self] in
+        runReviewFlowCLI(args, label: autoApply ? "执行并自动挂回 Zotero" : "执行全文下载计划", module: "reviewflow.library_ops.cli", afterSuccess: { [weak self] in
             guard let self else { return }
             let planID = URL(fileURLWithPath: self.fulltext.latestPlan).deletingPathExtension().lastPathComponent
             let report = self.pathJoin(self.pathJoin(self.pathJoin(self.fulltext.queueRoot, "executions"), planID), "execution_report.json")
             self.fulltext.resultSummary = self.readExecutionSummary(path: report)
-        }
+        })
     }
 
     func openFulltextBrowserLogin() {
@@ -531,9 +780,9 @@ STEP06_FULL_RESULT.csv
 
     func browserSessionStatus() {
         let args = ["browser-session", "status", "--cdp-url", fulltext.browserCdpUrl, "--browser-profile-dir", fulltext.browserProfileDir]
-        runReviewFlowCLI(args, label: "检查浏览器会话", module: "reviewflow.library_ops.cli") { [weak self] in
+        runReviewFlowCLI(args, label: "检查浏览器会话", module: "reviewflow.library_ops.cli", afterSuccess: { [weak self] in
             self?.fulltext.resultSummary = "已检查浏览器会话：\(self?.fulltext.browserCdpUrl ?? "")"
-        }
+        })
     }
 
     func startBrowserSession(openLogins: Bool) {
@@ -544,9 +793,9 @@ STEP06_FULL_RESULT.csv
         if openLogins {
             args.append("--open-logins")
         }
-        runReviewFlowCLI(args, label: openLogins ? "启动浏览器会话并打开登录页组" : "启动浏览器会话", module: "reviewflow.library_ops.cli") { [weak self] in
+        runReviewFlowCLI(args, label: openLogins ? "启动浏览器会话并打开登录页组" : "启动浏览器会话", module: "reviewflow.library_ops.cli", afterSuccess: { [weak self] in
             self?.fulltext.resultSummary = "浏览器会话已启动。请在该窗口中完成机构/出版社登录。"
-        }
+        })
     }
 
     func openCurrentDOIInBrowserSession() {
@@ -558,9 +807,9 @@ STEP06_FULL_RESULT.csv
         if let port = URL(string: fulltext.browserCdpUrl)?.port {
             args.append(contentsOf: ["--cdp-port", String(port)])
         }
-        runReviewFlowCLI(args, label: "在浏览器会话打开 DOI", module: "reviewflow.library_ops.cli") { [weak self] in
+        runReviewFlowCLI(args, label: "在浏览器会话打开 DOI", module: "reviewflow.library_ops.cli", afterSuccess: { [weak self] in
             self?.fulltext.resultSummary = "已在 ReviewFlow 浏览器会话打开当前 DOI。"
-        }
+        })
     }
 
     func startLibraryOpsWatcher() {
@@ -681,6 +930,68 @@ STEP06_FULL_RESULT.csv
         NSWorkspace.shared.open(target)
     }
 
+    private func showAlert(title: String, message: String, style: NSAlert.Style = .informational) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = style
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+
+    private func syncReportSummary(_ path: String) -> (summary: String, hasErrors: Bool)? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        guard let header = lines.first else { return nil }
+        let columns = parseCSVLine(header).map { $0.replacingOccurrences(of: "\u{feff}", with: "").lowercased() }
+        guard let statusIndex = columns.firstIndex(of: "status") else { return nil }
+        var counts: [String: Int] = [:]
+        for line in lines.dropFirst() {
+            let values = parseCSVLine(line)
+            guard values.count > statusIndex else { continue }
+            let status = values[statusIndex].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !status.isEmpty {
+                counts[status, default: 0] += 1
+            }
+        }
+        guard !counts.isEmpty else { return nil }
+        let summary = counts.keys.sorted().map { "\($0)=\(counts[$0] ?? 0)" }.joined(separator: ", ")
+        return ("报告统计：\(summary)", (counts["error"] ?? 0) > 0)
+    }
+
+    private func parseCSVLine(_ line: String) -> [String] {
+        var values: [String] = []
+        var current = ""
+        var inQuotes = false
+        var iterator = line.makeIterator()
+        while let char = iterator.next() {
+            if char == "\"" {
+                if inQuotes, let next = iterator.next() {
+                    if next == "\"" {
+                        current.append("\"")
+                    } else {
+                        inQuotes = false
+                        if next == "," {
+                            values.append(current)
+                            current = ""
+                        } else {
+                            current.append(next)
+                        }
+                    }
+                } else {
+                    inQuotes.toggle()
+                }
+            } else if char == "," && !inQuotes {
+                values.append(current)
+                current = ""
+            } else {
+                current.append(char)
+            }
+        }
+        values.append(current)
+        return values
+    }
+
     func clearLog() {
         commandLog = ""
     }
@@ -727,8 +1038,11 @@ STEP06_FULL_RESULT.csv
         return FileManager.default.currentDirectoryPath
     }
 
-    private func runReviewFlowCLI(_ args: [String], label: String, module: String = "reviewflow.step10.cli", extraEnvironment: [String: String] = [:], afterSuccess: (() -> Void)? = nil) {
-        guard !isRunning else { return }
+    private func runReviewFlowCLI(_ args: [String], label: String, module: String = "reviewflow.step10.cli", extraEnvironment: [String: String] = [:], timeoutSeconds: TimeInterval? = nil, afterFinish: ((ProcessResult) -> Void)? = nil, afterSuccess: (() -> Void)? = nil) {
+        guard !isRunning else {
+            appendLog("已有任务运行中，请等待当前命令完成。")
+            return
+        }
         let root = inferProjectRoot()
         section.projectRoot = root
         let python = pythonExecutable(root: root)
@@ -742,14 +1056,17 @@ STEP06_FULL_RESULT.csv
                 executable: python,
                 arguments: ["-m", module] + args,
                 currentDirectory: root,
-                environment: env.merging(["PYTHONPATH": "src"]) { current, _ in current }
+                environment: env.merging(["PYTHONPATH": "src"]) { current, _ in current },
+                timeoutSeconds: timeoutSeconds
             )
             await MainActor.run {
                 if !result.stdout.isEmpty { self.appendLog(result.stdout.trimmingCharacters(in: .newlines)) }
                 if !result.stderr.isEmpty { self.appendLog(result.stderr.trimmingCharacters(in: .newlines)) }
+                if result.timedOut { self.appendLog("ERROR: 命令超时，已停止。") }
                 self.appendLog("■ 退出码：\(result.exitCode)")
-                if result.exitCode == 0 { afterSuccess?() }
+                if result.exitCode == 0 && !result.timedOut { afterSuccess?() }
                 self.isRunning = false
+                afterFinish?(result)
             }
         }
     }
@@ -925,10 +1242,11 @@ struct ProcessResult {
     let stdout: String
     let stderr: String
     let exitCode: Int32
+    let timedOut: Bool
 }
 
 enum ProcessRunner {
-    static func run(executable: String, arguments: [String], currentDirectory: String, environment: [String: String]) -> ProcessResult {
+    static func run(executable: String, arguments: [String], currentDirectory: String, environment: [String: String], timeoutSeconds: TimeInterval? = nil) -> ProcessResult {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: executable)
         task.arguments = arguments
@@ -944,16 +1262,32 @@ enum ProcessRunner {
 
         do {
             try task.run()
+            var timedOut = false
+            if let timeoutSeconds {
+                let deadline = Date().addingTimeInterval(timeoutSeconds)
+                while task.isRunning && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+                if task.isRunning {
+                    timedOut = true
+                    task.terminate()
+                    Thread.sleep(forTimeInterval: 1.0)
+                    if task.isRunning {
+                        kill(task.processIdentifier, SIGKILL)
+                    }
+                }
+            }
             task.waitUntilExit()
             let outData = stdout.fileHandleForReading.readDataToEndOfFile()
             let errData = stderr.fileHandleForReading.readDataToEndOfFile()
             return ProcessResult(
                 stdout: String(data: outData, encoding: .utf8) ?? "",
                 stderr: String(data: errData, encoding: .utf8) ?? "",
-                exitCode: task.terminationStatus
+                exitCode: task.terminationStatus,
+                timedOut: timedOut
             )
         } catch {
-            return ProcessResult(stdout: "", stderr: "Process 启动失败：\(error.localizedDescription)", exitCode: -1)
+            return ProcessResult(stdout: "", stderr: "Process 启动失败：\(error.localizedDescription)", exitCode: -1, timedOut: false)
         }
     }
 }

@@ -125,10 +125,19 @@ def main() -> None:
             print(f"Preview HTML: {out_preview}")
             print(f"CSV report: {out_report}")
         else:
-            if not args.config:
-                raise SystemExit("--config is required for --mode web-api")
             out = sync_zotero(args.ai_table, args.config, args.out or "sync_report.csv", dry_run=args.dry_run)
             print(f"Web API sync report written to: {out}")
+            try:
+                import pandas as pd
+
+                df = pd.read_csv(out)
+                if "status" in df.columns:
+                    counts = df["status"].fillna("").astype(str).value_counts().to_dict()
+                    summary = ", ".join(f"{key}={counts[key]}" for key in sorted(counts) if key)
+                    if summary:
+                        print(f"Summary: {summary}")
+            except Exception as exc:
+                print(f"Summary unavailable: {exc}")
 
 
 if __name__ == "__main__":

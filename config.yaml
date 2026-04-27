@@ -1,0 +1,37 @@
+# ReviewFlow Step 06 sync configuration
+# API key 不建议写入本文件；GUI 会通过 ZOTERO_API_KEY 环境变量传给 Web API 写回命令。
+
+zotero:
+  preferred_mode: web_api
+  web_api:
+    enabled: true
+    library_type: user
+    library_id: ""
+    api_key_env: ZOTERO_API_KEY
+
+sync:
+  direct_tag_prefix: "#"
+  indirect_tag_prefix: "##"
+  add_ref_id_tag: true
+  write_note: true
+  note_title: "AI章节分类记录"
+  review_tag: "AI分类待复核"
+  unrelated_tag: "无关"
+  unclassified_tag: "未分类"
+  low_confidence_threshold: 0.65
+  replace_existing_classification_tags: true
+  remove_tag_patterns:
+    - '^RE\d+'
+    - '^#{1,2}\d+(?:\.\d+)*$'
+    - '^AI分类待复核$'
+    - '^无关$'
+    - '^未分类$'
+
+columns:
+  ref_id: ["编号", "RE编号", "ref_id", "Reference ID"]
+  zotero_key: ["ZoteroKey", "Zotero Key", "Key", "item_key", "zotero_item_key"]
+  direct: ["最直接相关章节", "直接相关章节", "direct_section", "primary_section"]
+  indirect: ["间接相关章节", "次要相关章节", "indirect_section", "secondary_section"]
+  contribution: ["核心贡献与应用点", "核心贡献", "contribution"]
+  confidence: ["置信度", "confidence", "score"]
+  reason: ["分类理由", "判断依据", "reason", "evidence"]

@@ -26,7 +26,6 @@ from reviewflow.fulltext import resolve_fulltext
 from reviewflow.fulltext.browser_downloader import browser_session_open_doi, browser_session_open_logins, browser_session_status, ensure_browser_session
 from reviewflow.library_ops.queue import create_plan as create_library_ops_plan, list_plans as list_library_ops_plans
 from reviewflow.library_ops.executor import execute_plan as execute_library_ops_plan
-from reviewflow.zotero.macos_auto_apply import auto_apply_js_in_zotero
 
 APP_BG = "#F6F8FB"
 CARD_BG = "#FFFFFF"
@@ -98,7 +97,7 @@ class ReviewFlowApp(tk.Tk):
         self.vars["zotero_library_type"] = sv("user")
         self.vars["zotero_library_id"] = sv("")
         self.vars["zotero_api_key"] = sv("")
-        self.vars["sync_report"] = sv("runs/section_classification/sync_report_dryrun.csv")
+        self.vars["sync_report"] = sv("runs/section_classification/zotero_plan/zotero_web_api_sync_report.csv")
         self.vars["zotero_plan"] = sv("runs/section_classification/zotero_plan/zotero_update_plan.json")
         self.vars["zotero_local_js"] = sv("runs/section_classification/zotero_plan/zotero_update_plan_local_apply.js")
         self.vars["mcp_local_enabled"] = bv(True)
@@ -139,6 +138,7 @@ class ReviewFlowApp(tk.Tk):
 
         self.vars["mcp_remote_transport"].trace_add("write", self._refresh_remote_public_url)
         self.vars["mcp_remote_public_url"].trace_add("write", lambda *_: None)
+        self.vars["outdir"].trace_add("write", self._sync_step06_paths_from_outdir)
         self._refresh_remote_public_url()
 
     def _build_layout(self) -> None:
@@ -240,10 +240,10 @@ class ReviewFlowApp(tk.Tk):
         top = self._card(wrapper, pad=16)
         top.pack(fill="x", pady=(0, 12))
         ttk.Label(top, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
-        self._paragraph(top, "本步只让 GPT Pro 做章节分类判断；本地 GUI 负责生成单次上传任务包、导入并校验 GPT 结果，并在 UI 内一键同步回 Zotero。底层仍保留本地写回包与 *_local_apply.js 作为回退。")
+        self._paragraph(top, "本步只让 GPT Pro 做章节分类判断；本地 GUI 负责生成单次上传任务包、导入并校验 GPT 结果，并默认通过 Zotero Web API 一键同步标签和笔记。底层仍保留本地写回包与 *_local_apply.js 作为回退。")
         flow = tk.Label(
             top,
-            text="输入：outline + library_tagged → 本地生成 STEP06_FULL_UPLOAD_TO_GPT_PRO.md → GPT Pro 生成 STEP06_FULL_RESULT.csv → 本地合并校验 → 生成 Zotero 本地写回包（JSON + JS）",
+            text="输入：outline + library_tagged → 本地生成 STEP06_FULL_UPLOAD_TO_GPT_PRO.md → GPT Pro 生成 STEP06_FULL_RESULT.csv → 本地合并校验 → Zotero Web API 写回 tags + notes",
             bg=CARD_BG,
             fg=PRIMARY,
             font=("Microsoft YaHei UI", 10, "bold"),
@@ -328,21 +328,31 @@ class ReviewFlowApp(tk.Tk):
     def _render_zotero_tab(self, parent: ttk.Frame) -> None:
         card = self._card(parent)
         card.pack(fill="both", expand=True, padx=2, pady=2)
-        ttk.Label(card, text="Zotero 本地同步（默认）", style="SectionTitle.TLabel").pack(anchor="w")
+        ttk.Label(card, text="Zotero Web API 写回（默认）", style="SectionTitle.TLabel").pack(anchor="w")
         self._path_row(card, "config.yaml，可选：只控制标签/笔记规则", "config_path", filetypes=(("YAML", "*.yaml *.yml"), ("All files", "*.*")))
+        api = ttk.Frame(card, style="Card.TFrame")
+        api.pack(fill="x", pady=(8, 0))
+        ttk.Label(api, text="Library 类型").pack(side="left")
+        ttk.Combobox(api, textvariable=self.vars["zotero_library_type"], values=("user", "group"), width=8, state="readonly").pack(side="left", padx=(8, 16))
+        ttk.Label(api, text="User/Group ID").pack(side="left")
+        ttk.Entry(api, textvariable=self.vars["zotero_library_id"], width=16).pack(side="left", padx=(8, 16))
+        ttk.Label(api, text="API Key").pack(side="left")
+        ttk.Entry(api, textvariable=self.vars["zotero_api_key"], width=28, show="•").pack(side="left", padx=(8, 0))
         self._path_row(card, "AI 分类表", "merged_table", filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
-        self._path_row(card, "Zotero 写回计划 JSON", "zotero_plan", save=True, filetypes=(("JSON", "*.json"), ("All files", "*.*")))
+        self._path_row(card, "Web API 同步报告 CSV", "sync_report", save=True, filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
+        self._path_row(card, "本地备用计划 JSON", "zotero_plan", save=True, filetypes=(("JSON", "*.json"), ("All files", "*.*")))
 
         actions = ttk.Frame(card, style="Card.TFrame")
         actions.pack(fill="x", pady=(12, 10))
         ttk.Button(actions, text="生成默认 config.yaml", command=self._write_config).pack(side="left")
         ttk.Button(actions, text="一键同步回 Zotero", style="Primary.TButton", command=self._sync_zotero_auto).pack(side="left", padx=(10, 0))
-        ttk.Button(actions, text="仅生成写回包", command=self._sync_zotero).pack(side="left", padx=(10, 0))
-        ttk.Button(actions, text="打开写回计划目录", command=lambda: self._open_path(Path(self.vars["zotero_plan"].get()).parent)).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="Web API 预演", command=lambda: self._sync_zotero_web_api(dry_run=True)).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="生成本地备用包", command=self._sync_zotero).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开输出目录", command=lambda: self._open_path(Path(self.vars["sync_report"].get()).parent)).pack(side="left", padx=(10, 0))
 
         tags = tk.Label(
             card,
-            text="现在默认支持 UI 内一键同步：本地代码先生成 zotero_update_plan.json、preview.html、report.csv 与 *_local_apply.js；在 macOS 上，ReviewFlow 会自动把该脚本注入 Zotero 7 执行。若自动执行失败，仍保留 *_local_apply.js 作为备用。插件继续保留为备用入口。",
+            text="标签、子笔记和轻量 metadata 默认通过 Zotero Web API 写回。API Key 只在当前 GUI 进程内传给写回命令，不写入 config.yaml；本地 JS/插件写回包仍保留为备用。",
             bg=CARD_BG,
             fg=MUTED,
             font=("Microsoft YaHei UI", 10),
@@ -656,6 +666,18 @@ class ReviewFlowApp(tk.Tk):
             self._append_log(logbox, f"ERROR: {exc}\n{detail}")
             messagebox.showerror("运行失败", f"{exc}\n\n详情已写入日志。")
 
+    def _sync_step06_paths_from_outdir(self, *_args: object) -> None:
+        outdir = self.vars["outdir"].get().strip()
+        if not outdir:
+            return
+        base = Path(outdir)
+        zotero_dir = base / "zotero_plan"
+        self.vars["ai_outputs_dir"].set(str(base / "outputs"))
+        self.vars["merged_table"].set(str(base / "step06_ai_classification_merged.csv"))
+        self.vars["sync_report"].set(str(zotero_dir / "zotero_web_api_sync_report.csv"))
+        self.vars["zotero_plan"].set(str(zotero_dir / "zotero_update_plan.json"))
+        self.vars["zotero_local_js"].set(str(zotero_dir / "zotero_update_plan_local_apply.js"))
+
     def _generate_promptpack(self) -> None:
         def run() -> None:
             outline = self.vars["outline"].get().strip()
@@ -669,10 +691,7 @@ class ReviewFlowApp(tk.Tk):
             sheet = self.vars["sheet"].get().strip() or None
             out = make_promptpack(outline, library, outdir, sheet=sheet, batch_size=batch_size)
             self.vars["outdir"].set(str(out))
-            self.vars["ai_outputs_dir"].set(str(out / "outputs"))
-            self.vars["merged_table"].set(str(out / "step06_ai_classification_merged.csv"))
-            self.vars["sync_report"].set(str(out / "sync_report_dryrun.csv"))
-            self.vars["zotero_plan"].set(str(out / "zotero_plan" / "zotero_update_plan.json"))
+            self._sync_step06_paths_from_outdir()
             self._write_manifest(Path(out), "promptpack_generated", {"outline": outline, "library": library, "batch_size": batch_size, "sheet": sheet})
             self._refresh_promptpack_summary()
             self._append_log(self.log_prompt, f"任务包已生成：{out}")
@@ -685,10 +704,7 @@ class ReviewFlowApp(tk.Tk):
             return
         self.vars["outdir"].set(str(demo))
         self.vars["outline"].set(str(demo / "outline.md"))
-        self.vars["ai_outputs_dir"].set(str(demo / "outputs"))
-        self.vars["merged_table"].set(str(demo / "step06_ai_classification_merged.csv"))
-        self.vars["sync_report"].set(str(demo / "sync_report_dryrun.csv"))
-        self.vars["zotero_plan"].set(str(demo / "zotero_plan" / "zotero_update_plan.json"))
+        self._sync_step06_paths_from_outdir()
         self._refresh_promptpack_summary()
         self._append_log(self.log_prompt, "已切换到 runs/demo_step10。")
 
@@ -719,10 +735,7 @@ class ReviewFlowApp(tk.Tk):
         self.promptpack_status.configure(text=msg)
 
     def _copy_gpt_instructions(self) -> None:
-        outdir = self.vars["outdir"].get().strip() or "runs/section_classification"
-        upload_file = f"{outdir}/upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md"
-        result_file = f"{outdir}/outputs/STEP06_FULL_RESULT.csv"
-        text = f"""请读取我刚上传的 `STEP06_FULL_UPLOAD_TO_GPT_PRO.md`，并严格执行其中的 ReviewFlow Step 06 文献智能分类任务。
+        text = """请读取我刚上传的 `STEP06_FULL_UPLOAD_TO_GPT_PRO.zip`，并严格执行其中的 ReviewFlow Step 06 文献智能分类任务。
 
 本次我希望只上传一次、下载一次。请完成文件中的全部论文分类后，生成一个可下载的 CSV 文件，文件名必须为：
 
@@ -739,12 +752,6 @@ STEP06_FULL_RESULT.csv
 7. 输出前请自检：行数、RE编号、ZoteroKey、章节号、置信度格式是否正确。
 8. 如果当前界面能生成下载文件，请只提供 `STEP06_FULL_RESULT.csv` 的下载链接和一句“已生成”。不要额外解释。
 9. 如果当前界面不能生成下载文件，请只输出一个完整 CSV 代码块，不要输出 Markdown 表格，不要输出解释。
-
-我本地会把结果保存到：
-{result_file}
-
-本地上传文件路径仅供我定位文件，不需要你读取：
-{upload_file}
 """
         self.clipboard_clear()
         self.clipboard_append(text)
@@ -816,11 +823,11 @@ STEP06_FULL_RESULT.csv
 
     def _write_config(self) -> None:
         path = Path(self.vars["config_path"].get().strip() or "config.yaml")
-        text = '# ReviewFlow Step 06 local-first sync configuration\n# 本文件只控制标签、笔记和列名映射；不需要 Zotero API Key 或 library_id。\n\nsync:\n  direct_tag_prefix: "#"\n  indirect_tag_prefix: "##"\n  add_ref_id_tag: true\n  write_note: true\n  note_title: "AI章节分类记录"\n  review_tag: "AI分类待复核"\n  unrelated_tag: "无关"\n  unclassified_tag: "未分类"\n  low_confidence_threshold: 0.65\n  replace_existing_classification_tags: true\n  remove_tag_patterns:\n    - "^RE\\d+"\n    - "^#{1,2}\\d+(?:\\.\\d+)*$"\n    - "^AI分类待复核$"\n    - "^无关$"\n    - "^未分类$"\n\ncolumns:\n  ref_id: ["编号", "RE编号", "ref_id", "Reference ID"]\n  zotero_key: ["ZoteroKey", "Zotero Key", "Key", "item_key", "zotero_item_key"]\n  direct: ["最直接相关章节", "直接相关章节", "direct_section", "primary_section"]\n  indirect: ["间接相关章节", "次要相关章节", "indirect_section", "secondary_section"]\n  contribution: ["核心贡献与应用点", "核心贡献", "contribution"]\n  confidence: ["置信度", "confidence", "score"]\n  reason: ["分类理由", "判断依据", "reason", "evidence"]\n'
+        text = '# ReviewFlow Step 06 sync configuration\n# API key 不建议写入本文件；GUI 会通过 ZOTERO_API_KEY 环境变量传给 Web API 写回命令。\n\nzotero:\n  preferred_mode: web_api\n  web_api:\n    enabled: true\n    library_type: user\n    library_id: ""\n    api_key_env: ZOTERO_API_KEY\n\nsync:\n  direct_tag_prefix: "#"\n  indirect_tag_prefix: "##"\n  add_ref_id_tag: true\n  write_note: true\n  note_title: "AI章节分类记录"\n  review_tag: "AI分类待复核"\n  unrelated_tag: "无关"\n  unclassified_tag: "未分类"\n  low_confidence_threshold: 0.65\n  replace_existing_classification_tags: true\n  remove_tag_patterns:\n    - \'^RE\\d+\'\n    - \'^#{1,2}\\d+(?:\\.\\d+)*$\'\n    - \'^AI分类待复核$\'\n    - \'^无关$\'\n    - \'^未分类$\'\n\ncolumns:\n  ref_id: ["编号", "RE编号", "ref_id", "Reference ID"]\n  zotero_key: ["ZoteroKey", "Zotero Key", "Key", "item_key", "zotero_item_key"]\n  direct: ["最直接相关章节", "直接相关章节", "direct_section", "primary_section"]\n  indirect: ["间接相关章节", "次要相关章节", "indirect_section", "secondary_section"]\n  contribution: ["核心贡献与应用点", "核心贡献", "contribution"]\n  confidence: ["置信度", "confidence", "score"]\n  reason: ["分类理由", "判断依据", "reason", "evidence"]\n'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         self._append_log(self.log_zotero, f"已写入本地同步配置：{path}")
-        messagebox.showinfo("已写入", f"本地同步配置文件已写入：{path}\n\n该文件不包含 Zotero API Key 或 library_id。")
+        messagebox.showinfo("已写入", f"同步配置文件已写入：{path}\n\n该文件不包含 Zotero API Key；GUI 会通过环境变量传给写回命令。")
 
     def _build_step06_zotero_bundle(self) -> dict[str, Path]:
         table = self.vars["merged_table"].get().strip()
@@ -836,7 +843,7 @@ STEP06_FULL_RESULT.csv
         bundle = make_local_write_bundle(table, config_path=config_path, out_json=out_json, out_preview=out_preview, out_report=out_report, out_js=out_js)
         self.vars["zotero_plan"].set(str(bundle["update_plan_json"]))
         self.vars["zotero_local_js"].set(str(bundle["local_apply_js"]))
-        self._append_log(self.log_zotero, "已生成 Zotero 本地写回包。")
+        self._append_log(self.log_zotero, "已生成 Zotero 本地备用写回包。")
         self._append_log(self.log_zotero, f"Update plan: {bundle['update_plan_json']}")
         self._append_log(self.log_zotero, f"Preview HTML: {bundle['preview_html']}")
         self._append_log(self.log_zotero, f"CSV report: {bundle['report_csv']}")
@@ -847,20 +854,39 @@ STEP06_FULL_RESULT.csv
     def _sync_zotero(self) -> None:
         self._safe(self.log_zotero, self._build_step06_zotero_bundle)
 
-    def _sync_zotero_auto(self) -> None:
+    def _sync_zotero_web_api(self, dry_run: bool = False) -> None:
         def run() -> None:
-            bundle = self._build_step06_zotero_bundle()
-            result = auto_apply_js_in_zotero(bundle["local_apply_js"])
-            self._append_log(self.log_zotero, f"Auto apply: {result.ok} - {result.message}")
-            if result.stdout:
-                self._append_log(self.log_zotero, result.stdout)
-            if result.stderr:
-                self._append_log(self.log_zotero, result.stderr)
-            if result.ok:
-                messagebox.showinfo("已触发同步", "ReviewFlow 已在 UI 内触发 Zotero 自动同步。\n\n若未看到结果，请确认 Zotero 正在运行，并已为 Terminal / ReviewFlow 授予辅助功能权限。")
-            else:
-                messagebox.showwarning("自动同步未完成", result.message + "\n\n已保留 *_local_apply.js 作为备用。")
+            table = self.vars["merged_table"].get().strip()
+            config = self.vars["config_path"].get().strip()
+            report = Path(self.vars["sync_report"].get().strip() or "runs/section_classification/zotero_plan/zotero_web_api_sync_report.csv")
+            if not Path(table).exists():
+                raise FileNotFoundError("找不到 AI 分类表。")
+            library_id = self.vars["zotero_library_id"].get().strip()
+            api_key = self.vars["zotero_api_key"].get().strip()
+            if not library_id:
+                raise ValueError("请先填写 Zotero Web API User/Group ID。")
+            if not api_key and not os.environ.get("ZOTERO_API_KEY"):
+                raise ValueError("请先填写 Zotero API Key，或设置环境变量 ZOTERO_API_KEY。")
+            old_env = {key: os.environ.get(key) for key in ("ZOTERO_LIBRARY_ID", "ZOTERO_LIBRARY_TYPE", "ZOTERO_API_KEY")}
+            try:
+                os.environ["ZOTERO_LIBRARY_ID"] = library_id
+                os.environ["ZOTERO_LIBRARY_TYPE"] = self.vars["zotero_library_type"].get().strip() or "user"
+                if api_key:
+                    os.environ["ZOTERO_API_KEY"] = api_key
+                out = sync_zotero(table, Path(config) if config and Path(config).exists() else None, report, dry_run=dry_run)
+            finally:
+                for key, value in old_env.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+            self._append_log(self.log_zotero, f"Web API {'预演' if dry_run else '同步'}报告：{out}")
+            self._write_manifest(report.parent, "zotero_web_api_sync", {"ai_table": table, "report": str(out), "dry_run": dry_run})
+            messagebox.showinfo("完成", f"Web API {'预演' if dry_run else '同步'}已完成。\n\n报告：{out}")
         self._safe(self.log_zotero, run)
+
+    def _sync_zotero_auto(self) -> None:
+        self._sync_zotero_web_api(dry_run=False)
 
     def _step07_section_dir(self) -> Path:
         section = self.vars["step07_section"].get().strip() or "2.1"

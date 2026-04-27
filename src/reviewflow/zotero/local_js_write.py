@@ -20,10 +20,12 @@ def build_apply_script(
     out_path = Path(out_js).expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plan_path_posix = str(plan_path).replace("\\", "/")
+    apply_report_path_posix = str(out_path.with_name(out_path.stem + "_report.json")).replace("\\", "/")
     script = f'''// ReviewFlow Zotero local apply script
 // Generated automatically. Run inside Zotero 7: Tools -> Developer -> Run JavaScript
 
 const REVIEWFLOW_PLAN_PATH = "{plan_path_posix}";
+const REVIEWFLOW_APPLY_REPORT_PATH = "{apply_report_path_posix}";
 const REVIEWFLOW_DRY_RUN = {str(bool(dry_run)).lower()};
 const REVIEWFLOW_DEFAULT_NOTE_TITLE = {note_title_default!r};
 
@@ -89,59 +91,57 @@ async function run() {{
   const libraryID = Zotero.Libraries.userLibraryID;
   const report = [];
 
-  await Zotero.DB.executeTransaction(async function () {{
-    for (const op of (plan.items || [])) {{
-      const row = {{
-        ref_id: _rfString(op.ref_id),
-        zotero_key: _rfString(op.zotero_key),
-        status: "",
-        added_tags: [],
-        removed_tags: [],
-        note_status: "",
-        message: "",
-      }};
-      try {{
-        if (!row.zotero_key) throw new Error("missing_zotero_key");
-        const item = _rfFindItemByKey(libraryID, row.zotero_key);
-        if (!item) throw new Error("item_not_found");
+  for (const op of (plan.items || [])) {{
+    const row = {{
+      ref_id: _rfString(op.ref_id),
+      zotero_key: _rfString(op.zotero_key),
+      status: "",
+      added_tags: [],
+      removed_tags: [],
+      note_status: "",
+      message: "",
+    }};
+    try {{
+      if (!row.zotero_key) throw new Error("missing_zotero_key");
+      const item = _rfFindItemByKey(libraryID, row.zotero_key);
+      if (!item) throw new Error("item_not_found");
 
-        const oldTags = _rfTagNames(item);
-        if (settings.replace_existing_classification_tags) {{
-          for (const tag of oldTags) {{
-            if (regexes.some(re => re.test(tag))) {{
-              row.removed_tags.push(tag);
-              if (!REVIEWFLOW_DRY_RUN && item.removeTag) item.removeTag(tag);
-            }}
+      const oldTags = _rfTagNames(item);
+      if (settings.replace_existing_classification_tags) {{
+        for (const tag of oldTags) {{
+          if (regexes.some(re => re.test(tag))) {{
+            row.removed_tags.push(tag);
+            if (!REVIEWFLOW_DRY_RUN && item.removeTag) item.removeTag(tag);
           }}
         }}
-
-        for (const tag of (op.add_tags || [])) {{
-          if (!_rfHasTag(item, tag)) {{
-            row.added_tags.push(tag);
-            if (!REVIEWFLOW_DRY_RUN && item.addTag) item.addTag(tag, 0);
-          }}
-        }}
-
-        if (!REVIEWFLOW_DRY_RUN) {{
-          await item.saveTx();
-        }}
-
-        if (op.note && op.note.enabled) {{
-          const noteCfg = Object.assign({{}}, op.note);
-          if (!noteCfg.title) noteCfg.title = REVIEWFLOW_DEFAULT_NOTE_TITLE;
-          const res = await _rfUpsertNote(item, noteCfg);
-          row.note_status = res.status;
-        }} else {{
-          row.note_status = "disabled";
-        }}
-        row.status = REVIEWFLOW_DRY_RUN ? "dry_run" : "synced";
-      }} catch (e) {{
-        row.status = "error";
-        row.message = e && e.message ? e.message : String(e);
       }}
-      report.push(row);
+
+      for (const tag of (op.add_tags || [])) {{
+        if (!_rfHasTag(item, tag)) {{
+          row.added_tags.push(tag);
+          if (!REVIEWFLOW_DRY_RUN && item.addTag) item.addTag(tag, 0);
+        }}
+      }}
+
+      if (!REVIEWFLOW_DRY_RUN) {{
+        await item.saveTx();
+      }}
+
+      if (op.note && op.note.enabled) {{
+        const noteCfg = Object.assign({{}}, op.note);
+        if (!noteCfg.title) noteCfg.title = REVIEWFLOW_DEFAULT_NOTE_TITLE;
+        const res = await _rfUpsertNote(item, noteCfg);
+        row.note_status = res.status;
+      }} else {{
+        row.note_status = "disabled";
+      }}
+      row.status = REVIEWFLOW_DRY_RUN ? "dry_run" : "synced";
+    }} catch (e) {{
+      row.status = "error";
+      row.message = e && e.message ? e.message : String(e);
     }}
-  }});
+    report.push(row);
+  }}
 
   const summary = {{
     total: report.length,
@@ -153,7 +153,28 @@ async function run() {{
   return {{ summary, report }};
 }}
 
-return await run();
+try {{
+  const result = await run();
+  await Zotero.File.putContentsAsync(REVIEWFLOW_APPLY_REPORT_PATH, JSON.stringify(result, null, 2));
+  return result;
+}} catch (e) {{
+  const result = {{
+    summary: {{
+      status: "error",
+      dry_run: REVIEWFLOW_DRY_RUN,
+      plan_path: REVIEWFLOW_PLAN_PATH,
+      apply_report_path: REVIEWFLOW_APPLY_REPORT_PATH,
+    }},
+    error: {{
+      message: e && e.message ? e.message : String(e),
+      stack: e && e.stack ? e.stack : "",
+    }},
+  }};
+  try {{
+    await Zotero.File.putContentsAsync(REVIEWFLOW_APPLY_REPORT_PATH, JSON.stringify(result, null, 2));
+  }} catch (_writeErr) {{}}
+  throw e;
+}}
 '''
     out_path.write_text(script, encoding='utf-8')
     return out_path

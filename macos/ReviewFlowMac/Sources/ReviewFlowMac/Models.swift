@@ -99,12 +99,12 @@ let reviewWorkflowSteps: [WorkflowStep] = [
         code: "06",
         title: "章节文献分类 section_classification",
         status: .implemented,
-        purpose: "让 AI 把每篇文献匹配到大纲 x.x 子章节，并同步为 Zotero 本地标签/笔记。",
+        purpose: "让 AI 把每篇文献匹配到大纲 x.x 子章节，并同步为 Zotero 标签/笔记。",
         aiRole: "GPT Pro 判断最直接相关章节、间接相关章节、核心贡献与应用点。",
-        localRole: "生成单次上传包、导入/合并/校验 AI 表格、在 UI 内一键同步回 Zotero（本地写回包 + 自动执行），插件仅作备用。",
+        localRole: "生成单次上传包、导入/合并/校验 AI 表格、在 UI 内通过 Web API 一键同步回 Zotero；本地写回包和插件仅作备用。",
         humanRole: "复核低置信度、D 级、跨章节争议文献。",
         inputs: ["outline.txt / outline.md", "library_tagged.xlsx / csv", "GPT Pro 单次上传结果 STEP06_FULL_RESULT.csv", "config.yaml 可选"],
-        outputs: ["upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md", "outputs/STEP06_FULL_RESULT.csv", "step06_ai_classification_merged.csv", "zotero_plan/zotero_update_plan.json", "zotero_plan/*_local_apply.js", "Zotero #x.x / ##x.x 标签与笔记"],
+        outputs: ["upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md", "outputs/STEP06_FULL_RESULT.csv", "step06_ai_classification_merged.csv", "zotero_plan/zotero_web_api_sync_report.csv", "zotero_plan/zotero_update_plan.json（备用）", "Zotero #x.x / ##x.x 标签与笔记"],
         icon: "tag"
     ),
     WorkflowStep(

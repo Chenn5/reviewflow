@@ -1,6 +1,7 @@
 # ReviewFlow configuration example
+# Do not store real API keys in this file. Prefer the GUI field or ZOTERO_API_KEY.
 zotero:
-  preferred_mode: local_first
+  preferred_mode: web_api
   local_api:
     enabled: true
     base_url: "http://localhost:23119/api"
@@ -17,7 +18,7 @@ zotero:
       pdf: false
       scite: false
   web_api:
-    enabled: false
+    enabled: true
     library_type: user
     library_id: "YOUR_ZOTERO_USER_OR_GROUP_ID"
     api_key_env: ZOTERO_API_KEY
@@ -32,7 +33,7 @@ sync:
   note_title: "AI章节分类记录"
   replace_existing_classification_tags: true
   remove_tag_patterns:
-    - "^RE\\d+"
-    - "^#{1,2}\\d+(?:\\.\\d+)+$"
-    - "^AI分类待复核$"
-    - "^无关$"
+    - '^RE\d+'
+    - '^#{1,2}\d+(?:\.\d+)+$'
+    - '^AI分类待复核$'
+    - '^无关$'

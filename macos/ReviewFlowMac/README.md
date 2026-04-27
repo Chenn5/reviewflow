@@ -37,10 +37,10 @@ open Package.swift
 3. 把该文件上传给 GPT Pro / Deep Research 分类
 4. 下载并保存 AI 输出到 `outputs/STEP06_FULL_RESULT.csv`
 5. 合并与校验 AI 输出
-6. 生成 Zotero 本地插件写回计划 `zotero_update_plan.json`
-7. 在 Zotero 7 插件中预览并写入标签和笔记
+6. 在项目设置中填写 Zotero Web API User ID / API Key
+7. 通过 Web API 写入标签和笔记，并生成同步报告
 
-当前 06 不需要 Zotero API Key、library_id 或 Web API。`config.yaml` 仅用于控制标签前缀、低置信度阈值、笔记标题和列名映射。
+当前 06 的默认轻量写回使用 Zotero Web API。API Key 不写入 `config.yaml`；本地 JS / 插件写回包仍保留为备用。
 
 ## GUI 设计原则
 

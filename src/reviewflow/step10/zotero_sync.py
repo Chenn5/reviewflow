@@ -36,21 +36,57 @@ class SyncReportRow:
     message: str = ""
 
 
+@dataclass(frozen=True)
+class ZoteroWebAPIConfig:
+    library_id: str
+    library_type: str
+    api_key: str
+
+
+DEFAULT_REMOVE_TAG_PATTERNS = [r"^RE\d+", r"^#{1,2}\d+(?:\.\d+)*$", r"^AI分类待复核$", r"^无关$", r"^未分类$"]
+
+
+def resolve_zotero_web_api_config(config: dict[str, Any]) -> ZoteroWebAPIConfig:
+    zotero_cfg = config.get("zotero", {}) if isinstance(config.get("zotero", {}), dict) else {}
+    web_cfg = zotero_cfg.get("web_api", {}) if isinstance(zotero_cfg.get("web_api", {}), dict) else {}
+
+    library_id = (
+        os.getenv("ZOTERO_LIBRARY_ID")
+        or os.getenv("ZOTERO_USER_ID")
+        or str(web_cfg.get("library_id", "")).strip()
+        or str(zotero_cfg.get("library_id", "")).strip()
+    ).strip()
+    library_type = (
+        os.getenv("ZOTERO_LIBRARY_TYPE")
+        or str(web_cfg.get("library_type", "")).strip()
+        or str(zotero_cfg.get("library_type", "")).strip()
+        or "user"
+    ).strip()
+    api_key_env = str(web_cfg.get("api_key_env") or zotero_cfg.get("api_key_env") or "ZOTERO_API_KEY")
+    api_key = (
+        os.getenv("ZOTERO_API_KEY")
+        or os.getenv(api_key_env)
+        or str(web_cfg.get("api_key", "")).strip()
+        or str(zotero_cfg.get("api_key", "")).strip()
+    ).strip()
+
+    if not library_id or library_id == "YOUR_ZOTERO_USER_OR_GROUP_ID":
+        raise ValueError("缺少 Zotero Web API library_id / user_id。请在 GUI 设置中填写，或设置 ZOTERO_LIBRARY_ID。")
+    if library_type not in {"user", "group"}:
+        raise ValueError("Zotero Web API library_type 只能是 user 或 group。")
+    if not api_key:
+        raise ValueError(f"缺少 Zotero API key。请在 GUI 设置中填写，或设置 {api_key_env}。")
+    return ZoteroWebAPIConfig(library_id=library_id, library_type=library_type, api_key=api_key)
+
+
 class ZoteroBackend:
     def __init__(self, config: dict[str, Any]):
         try:
             from pyzotero import zotero
         except ImportError as exc:
             raise RuntimeError("pyzotero 未安装：pip install -r requirements.txt") from exc
-        zotero_cfg = config.get("zotero", {})
-        library_id = str(zotero_cfg.get("library_id", "")).strip()
-        library_type = str(zotero_cfg.get("library_type", "user")).strip()
-        api_key = zotero_cfg.get("api_key") or os.getenv(str(zotero_cfg.get("api_key_env", "ZOTERO_API_KEY")))
-        if not library_id or library_id == "YOUR_ZOTERO_USER_OR_GROUP_ID":
-            raise ValueError("config.yaml 中缺少 zotero.library_id")
-        if not api_key:
-            raise ValueError("缺少 Zotero API key，请设置 ZOTERO_API_KEY 或 config.yaml zotero.api_key")
-        self.zot = zotero.Zotero(library_id, library_type, api_key)
+        web_api = resolve_zotero_web_api_config(config)
+        self.zot = zotero.Zotero(web_api.library_id, web_api.library_type, web_api.api_key)
         self.config = config
 
     def get_item(self, key: str) -> dict[str, Any]:
@@ -94,7 +130,7 @@ class ZoteroBackend:
         old_tags = [str(t.get("tag", t)).strip() if isinstance(t, dict) else str(t).strip() for t in data.get("tags", [])]
         old_tags = [t for t in old_tags if t]
         sync_cfg = self.config.get("sync", {})
-        patterns = [re.compile(p) for p in sync_cfg.get("remove_tag_patterns", [])]
+        patterns = [re.compile(p) for p in (sync_cfg.get("remove_tag_patterns") or DEFAULT_REMOVE_TAG_PATTERNS)]
         replace = bool(sync_cfg.get("replace_existing_classification_tags", True))
         kept, removed = [], []
         for tag in old_tags:
@@ -137,8 +173,8 @@ class ZoteroBackend:
         return None
 
 
-def sync_zotero(ai_table: str | Path, config_path: str | Path, out_report: str | Path, dry_run: bool = True) -> Path:
-    config = read_config(config_path)
+def sync_zotero(ai_table: str | Path, config_path: str | Path | None, out_report: str | Path, dry_run: bool = True) -> Path:
+    config = read_config(config_path) if config_path else {}
     sync_cfg = config.get("sync", {})
     df = read_table(ai_table)
     ref_col = pick_col(df, ALIASES["ref_id"], label="ref_id")

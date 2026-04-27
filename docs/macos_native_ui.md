@@ -69,9 +69,17 @@ reviewflow-step06 merge-ai ...
 reviewflow-step06 validate-ai ...
 ```
 
-### 3. Zotero 写回计划
+### 3. Zotero 写回
 
-当前 06 使用本地插件写回模式。GUI 不填写 Zotero API Key、library_id，也不直接写入 Zotero；它只生成：
+当前 06 的轻量写回默认使用 Zotero Web API。GUI 的项目设置中填写 User ID / Group ID 和 API Key 后，`一键同步回 Zotero` 会直接写入标签和子笔记，并生成：
+
+```text
+zotero_plan/zotero_web_api_sync_report.csv
+```
+
+API Key 不写入 `config.yaml`；GUI 只通过当前进程环境变量传给写回命令。
+
+若需要纯本地备用包，GUI 仍可生成：
 
 ```text
 zotero_plan/zotero_update_plan.json
@@ -79,7 +87,7 @@ zotero_plan/zotero_update_plan_preview.html
 zotero_plan/zotero_update_plan_report.csv
 ```
 
-然后用户在 Zotero 7 中用 ReviewFlow Zotero Connector 插件导入 JSON，先预览，再确认写入标签和子笔记。
+然后用户可在 Zotero 7 中用 ReviewFlow Zotero Connector 插件导入 JSON，或运行同目录的 `*_local_apply.js`。
 
 ## 后续扩展
 

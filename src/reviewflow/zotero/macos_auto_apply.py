@@ -21,41 +21,13 @@ class AutoApplyResult:
 
 def _osascript_source() -> str:
     return r'''
-on _proc()
+on _procName()
     tell application "System Events"
-        if exists process "Zotero" then return process "Zotero"
-        if exists process "zotero" then return process "zotero"
+        if exists process "Zotero" then return "Zotero"
+        if exists process "zotero" then return "zotero"
     end tell
     error "zotero_process_not_found"
-end _proc
-
-on _existingMenuBarItem(procRef, candidates)
-    repeat with itemName in candidates
-        try
-            tell application "System Events"
-                tell procRef
-                    if exists menu bar item (contents of itemName) of menu bar 1 then
-                        return contents of itemName
-                    end if
-                end tell
-            end tell
-        end try
-    end repeat
-    error "menu_bar_item_not_found"
-end _existingMenuBarItem
-
-on _existingMenuItem(menuRef, candidates)
-    repeat with itemName in candidates
-        try
-            tell application "System Events"
-                if exists menu item (contents of itemName) of menuRef then
-                    return contents of itemName
-                end if
-            end tell
-        end try
-    end repeat
-    error "menu_item_not_found"
-end _existingMenuItem
+end _procName
 
 on _menuTitles(menuRef)
     set xs to {}
@@ -71,11 +43,11 @@ on _menuTitles(menuRef)
     return xs
 end _menuTitles
 
-on _closeExistingRunJavaScriptWindow(procRef)
+on _closeExistingRunJavaScriptWindow(procName)
     repeat with winName in {"Run JavaScript", "运行 JavaScript", "执行 JavaScript"}
         try
             tell application "System Events"
-                tell procRef
+                tell process procName
                     if exists window (contents of winName) then
                         click button 1 of window (contents of winName)
                         delay 0.4
@@ -88,10 +60,52 @@ on _closeExistingRunJavaScriptWindow(procRef)
     return false
 end _closeExistingRunJavaScriptWindow
 
+on _raiseLibraryWindow(procName)
+    try
+        tell application "System Events"
+            tell process procName
+                repeat with winRef in every window
+                    try
+                        set n to name of winRef
+                        if n contains "Zotero" or n contains "文献库" then
+                            perform action "AXRaise" of winRef
+                            delay 0.4
+                            return true
+                        end if
+                    end try
+                end repeat
+            end tell
+        end tell
+    end try
+
+    repeat with windowMenuName in {"Window", "窗口"}
+        try
+            tell application "System Events"
+                tell process procName
+                    if exists menu bar item (contents of windowMenuName) of menu bar 1 then
+                        set windowMenu to menu 1 of menu bar item (contents of windowMenuName) of menu bar 1
+                        repeat with itemRef in every menu item of windowMenu
+                            try
+                                set n to name of itemRef
+                                if n is not missing value and (n contains "Zotero" or n contains "文献库" or n is "Library") then
+                                    click itemRef
+                                    delay 0.7
+                                    return true
+                                end if
+                            end try
+                        end repeat
+                    end if
+                end tell
+            end tell
+        end try
+    end repeat
+    return false
+end _raiseLibraryWindow
+
 on _openRunJavaScript()
-    set procRef to my _proc()
+    set procName to my _procName()
     tell application "System Events"
-        tell procRef
+        tell process procName
             set frontmost to true
         end tell
     end tell
@@ -99,66 +113,93 @@ on _openRunJavaScript()
     -- Zotero keeps the JavaScript runner open after execution. When that
     -- window is frontmost, the app menu bar can collapse to Apple/Zotero only,
     -- so close any stale runner before trying to open a fresh one from menus.
-    my _closeExistingRunJavaScriptWindow(procRef)
+    my _closeExistingRunJavaScriptWindow(procName)
+    my _raiseLibraryWindow(procName)
 
     -- Strategy 1: Tools/工具 -> Developer/开发者 -> Run JavaScript/运行 JavaScript
-    try
-        set toolsName to my _existingMenuBarItem(procRef, {"Tools", "工具"})
-        tell application "System Events"
-            tell procRef
-                set toolsMenu to menu 1 of menu bar item toolsName of menu bar 1
+    repeat with toolsName in {"Tools", "工具"}
+        try
+            tell application "System Events"
+                tell process procName
+                    set toolsMenu to menu 1 of menu bar item (contents of toolsName) of menu bar 1
+                end tell
             end tell
-        end tell
-        set devName to my _existingMenuItem(toolsMenu, {"Developer", "开发者"})
-        tell application "System Events"
-            set devMenu to menu 1 of menu item devName of toolsMenu
-        end tell
-        set runName to my _existingMenuItem(devMenu, {"Run JavaScript", "运行 JavaScript"})
-        tell application "System Events"
-            click menu item runName of devMenu
-        end tell
-        return "tools>developer>run"
-    end try
+            repeat with devName in {"Developer", "开发者"}
+                try
+                    tell application "System Events"
+                        set devMenu to menu 1 of menu item (contents of devName) of toolsMenu
+                    end tell
+                    repeat with runName in {"Run JavaScript", "运行 JavaScript", "执行 JavaScript"}
+                        try
+                            tell application "System Events"
+                                if exists menu item (contents of runName) of devMenu then
+                                    click menu item (contents of runName) of devMenu
+                                    return "tools>developer>run"
+                                end if
+                            end tell
+                        end try
+                    end repeat
+                end try
+            end repeat
+        end try
+    end repeat
 
     -- Strategy 2: Tools/工具 -> Run JavaScript/运行 JavaScript (legacy/fallback)
-    try
-        set toolsName to my _existingMenuBarItem(procRef, {"Tools", "工具"})
-        tell application "System Events"
-            tell procRef
-                set toolsMenu to menu 1 of menu bar item toolsName of menu bar 1
+    repeat with toolsName in {"Tools", "工具"}
+        try
+            tell application "System Events"
+                tell process procName
+                    set toolsMenu to menu 1 of menu bar item (contents of toolsName) of menu bar 1
+                end tell
             end tell
-        end tell
-        set runName to my _existingMenuItem(toolsMenu, {"Run JavaScript", "运行 JavaScript"})
-        tell application "System Events"
-            click menu item runName of toolsMenu
-        end tell
-        return "tools>run"
-    end try
+            repeat with runName in {"Run JavaScript", "运行 JavaScript", "执行 JavaScript"}
+                try
+                    tell application "System Events"
+                        if exists menu item (contents of runName) of toolsMenu then
+                            click menu item (contents of runName) of toolsMenu
+                            return "tools>run"
+                        end if
+                    end tell
+                end try
+            end repeat
+        end try
+    end repeat
 
     -- Strategy 3: top-level Developer/开发者 menu
-    try
-        set devBarName to my _existingMenuBarItem(procRef, {"Developer", "开发者"})
-        tell application "System Events"
-            tell procRef
-                set devMenu to menu 1 of menu bar item devBarName of menu bar 1
+    repeat with devBarName in {"Developer", "开发者"}
+        try
+            tell application "System Events"
+                tell process procName
+                    set devMenu to menu 1 of menu bar item (contents of devBarName) of menu bar 1
+                end tell
             end tell
-        end tell
-        set runName to my _existingMenuItem(devMenu, {"Run JavaScript", "运行 JavaScript"})
-        tell application "System Events"
-            click menu item runName of devMenu
-        end tell
-        return "developer>run"
-    end try
+            repeat with runName in {"Run JavaScript", "运行 JavaScript", "执行 JavaScript"}
+                try
+                    tell application "System Events"
+                        if exists menu item (contents of runName) of devMenu then
+                            click menu item (contents of runName) of devMenu
+                            return "developer>run"
+                        end if
+                    end tell
+                end try
+            end repeat
+        end try
+    end repeat
 
     -- Build a helpful localized error with discovered menu titles.
     try
-        set toolsName to my _existingMenuBarItem(procRef, {"Tools", "工具"})
-        tell application "System Events"
-            tell procRef
-                set toolsMenu to menu 1 of menu bar item toolsName of menu bar 1
-            end tell
-        end tell
-        set titlesText to (my _menuTitles(toolsMenu)) as text
+        set titlesText to ""
+        repeat with toolsName in {"Tools", "工具"}
+            try
+                tell application "System Events"
+                    tell process procName
+                        set toolsMenu to menu 1 of menu bar item (contents of toolsName) of menu bar 1
+                    end tell
+                end tell
+                set titlesText to (my _menuTitles(toolsMenu)) as text
+                exit repeat
+            end try
+        end repeat
         error "run_js_menu_not_found: " & titlesText
     end try
 
@@ -177,12 +218,12 @@ on run argv
         set strategyUsed to my _openRunJavaScript()
         delay 0.9
         tell application "System Events"
-            set procRef to my _proc()
-            tell procRef
+            set procName to my _procName()
+            tell process procName
                 keystroke "a" using command down
-                delay 0.1
+                delay 0.2
                 keystroke "v" using command down
-                delay 0.1
+                delay 0.8
                 keystroke "r" using command down
             end tell
         end tell

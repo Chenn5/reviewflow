@@ -6,6 +6,10 @@ import UniformTypeIdentifiers
 struct ReviewFlowMacApp: App {
     @StateObject private var model = ReviewFlowModel()
 
+    init() {
+        ReviewFlowAppIcon.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -24,6 +28,17 @@ struct ReviewFlowMacApp: App {
                     .keyboardShortcut("K", modifiers: [.command])
             }
         }
+    }
+}
+
+private enum ReviewFlowAppIcon {
+    static func install() {
+        guard let url = Bundle.module.url(forResource: "ReviewFlowAppIcon", withExtension: "icns"),
+              let image = NSImage(contentsOf: url) else {
+            return
+        }
+
+        NSApplication.shared.applicationIconImage = image
     }
 }
 
@@ -60,7 +75,11 @@ struct RootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            model.savePersistedSettings()
             model.stopLibraryOpsWatcher()
+        }
+        .onDisappear {
+            model.savePersistedSettings()
         }
     }
 }
@@ -385,84 +404,152 @@ struct ToolbarGearButton: View {
     }
 }
 
+enum ProjectSettingsPage: String, CaseIterable, Identifiable {
+    case zotero = "Zotero"
+    case mcp = "MCP"
+    case browser = "浏览器"
+    case watcher = "Watcher"
+    case status = "状态"
+    var id: String { rawValue }
+}
+
 struct ProjectSettingsSheet: View {
     @EnvironmentObject private var model: ReviewFlowModel
     @Environment(\.dismiss) private var dismiss
+    @State private var page: ProjectSettingsPage = .zotero
 
     var body: some View {
-        Form {
-            Section("本地 MCP") {
-                Toggle("启用本地 MCP", isOn: $model.mcp.localEnabled)
-                Picker("Transport", selection: $model.mcp.localTransport) {
-                    Text("sse").tag("sse")
-                    Text("streamable-http").tag("streamable-http")
+        VStack(spacing: 0) {
+            Picker("设置分类", selection: $page) {
+                ForEach(ProjectSettingsPage.allCases) { page in
+                    Text(page.rawValue).tag(page)
                 }
-                TextField("Host", text: $model.mcp.localHost)
-                TextField("Port", text: $model.mcp.localPort)
-                Button("复制本地 MCP 启动命令") { model.copyLocalMCPCommand() }
             }
+            .pickerStyle(.segmented)
+            .padding([.top, .horizontal], 16)
 
-            Section("远程 MCP") {
-                Toggle("启用远程 MCP", isOn: $model.mcp.remoteEnabled)
-                Picker("Transport", selection: $model.mcp.remoteTransport) {
-                    Text("sse").tag("sse")
-                    Text("streamable-http").tag("streamable-http")
-                }
-                .onChange(of: model.mcp.remoteTransport) { newValue in
-                    model.mcp.remotePublicURL = MCPSettings.normalizedPublicURL(model.mcp.remotePublicURL, transport: newValue)
-                }
-                TextField("Host", text: $model.mcp.remoteHost)
-                TextField("Port", text: $model.mcp.remotePort)
-                TextField("Public URL", text: $model.mcp.remotePublicURL)
-                HStack {
-                    Button("复制远程 MCP 启动命令") { model.copyRemoteMCPCommand() }
-                    Button("复制 Connector URL") { model.copyRemoteMCPURL() }
-                }
-            }
-
-            Section("浏览器会话") {
-                Toggle("复用 ReviewFlow 浏览器会话", isOn: $model.fulltext.browserSessionEnabled)
-                TextField("CDP URL", text: $model.fulltext.browserCdpUrl)
-                TextField("Profile 目录", text: $model.fulltext.browserProfileDir)
-                HStack {
-                    Button("启动") { model.startBrowserSession(openLogins: false) }
-                    Button("登录页组") { model.startBrowserSession(openLogins: true) }
-                    Button("状态") { model.browserSessionStatus() }
-                }
-            }
-
-            Section("自动同步 Watcher") {
-                TextField("Queue 根目录", text: $model.watcher.queueRoot)
-                TextField("目标 Collection", text: $model.watcher.targetCollection)
-                TextField("扫描间隔（秒）", text: $model.watcher.interval)
-                TextField("每轮最多处理", text: $model.watcher.limit)
-                Toggle("自动写回 Zotero", isOn: $model.watcher.autoApplyZotero)
-                Toggle("忽略启动前已有 plan", isOn: $model.watcher.ignoreExisting)
-                Toggle("允许浏览器回退", isOn: $model.watcher.allowBrowserFallback)
-                Toggle("允许缺少目标 Collection", isOn: $model.watcher.allowMissingTargetCollection)
-            }
-            Section("状态") {
-                HStack {
-                    Label(model.watcherStatus, systemImage: model.isWatcherRunning ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(model.isWatcherRunning ? .green : .secondary)
-                    Spacer()
-                    Button("复制 Watcher 启动命令") { model.copyLibraryOpsWatcherCommand() }
-                }
-            }
-            Section("通用操作") {
-                HStack {
-                    if model.isWatcherRunning {
-                        Button("停止 Watcher", role: .destructive) { model.stopLibraryOpsWatcher() }
-                    } else {
-                        Button("启动 Watcher") { model.startLibraryOpsWatcher() }
+            Form {
+                switch page {
+                case .zotero:
+                    Section("Zotero Web API") {
+                        Toggle("轻量写回使用 Web API", isOn: $model.zoteroWeb.enabled)
+                        Picker("Library 类型", selection: $model.zoteroWeb.libraryType) {
+                            Text("user").tag("user")
+                            Text("group").tag("group")
+                        }
+                        TextField("User ID / Group ID", text: $model.zoteroWeb.libraryID)
+                        SecureField("API Key（保存到 Keychain）", text: $model.zoteroWeb.apiKey)
+                        TextField("API Key 环境变量", text: $model.zoteroWeb.apiKeyEnv)
                     }
-                    Spacer()
-                    Button("完成") { dismiss() }
+                    Section("写回测试") {
+                        TextField("同步报告 CSV", text: $model.zoteroWeb.syncReport)
+                        Text(model.zoteroSyncStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Button("预演") { model.syncZoteroWebAPI(dryRun: true) }
+                            Button("同步") { model.syncZoteroWebAPI(dryRun: false) }
+                            Button("打开报告") { model.openURLFromPath(model.zoteroWeb.syncReport) }
+                        }
+                    }
+
+                case .mcp:
+                    Section("本地 MCP") {
+                        Toggle("启用本地 MCP", isOn: $model.mcp.localEnabled)
+                        Picker("Transport", selection: $model.mcp.localTransport) {
+                            Text("sse").tag("sse")
+                            Text("streamable-http").tag("streamable-http")
+                        }
+                        TextField("Host", text: $model.mcp.localHost)
+                        TextField("Port", text: $model.mcp.localPort)
+                        Button("复制本地 MCP 启动命令") { model.copyLocalMCPCommand() }
+                    }
+                    Section("远程 MCP") {
+                        Toggle("启用远程 MCP", isOn: $model.mcp.remoteEnabled)
+                        Picker("Transport", selection: $model.mcp.remoteTransport) {
+                            Text("sse").tag("sse")
+                            Text("streamable-http").tag("streamable-http")
+                        }
+                        .onChange(of: model.mcp.remoteTransport) { newValue in
+                            model.mcp.remotePublicURL = MCPSettings.normalizedPublicURL(model.mcp.remotePublicURL, transport: newValue)
+                        }
+                        TextField("Host", text: $model.mcp.remoteHost)
+                        TextField("Port", text: $model.mcp.remotePort)
+                        TextField("Public URL", text: $model.mcp.remotePublicURL)
+                        HStack {
+                            Button("复制远程 MCP 启动命令") { model.copyRemoteMCPCommand() }
+                            Button("复制 Connector URL") { model.copyRemoteMCPURL() }
+                        }
+                    }
+
+                case .browser:
+                    Section("浏览器会话") {
+                        Toggle("复用 ReviewFlow 浏览器会话", isOn: $model.fulltext.browserSessionEnabled)
+                        TextField("CDP URL", text: $model.fulltext.browserCdpUrl)
+                        TextField("Profile 目录", text: $model.fulltext.browserProfileDir)
+                        HStack {
+                            Button("启动") { model.startBrowserSession(openLogins: false) }
+                            Button("登录页组") { model.startBrowserSession(openLogins: true) }
+                            Button("状态") { model.browserSessionStatus() }
+                        }
+                    }
+
+                case .watcher:
+                    Section("自动同步 Watcher") {
+                        TextField("Queue 根目录", text: $model.watcher.queueRoot)
+                        TextField("目标 Collection", text: $model.watcher.targetCollection)
+                        TextField("扫描间隔（秒）", text: $model.watcher.interval)
+                        TextField("每轮最多处理", text: $model.watcher.limit)
+                        Toggle("自动写回 Zotero", isOn: $model.watcher.autoApplyZotero)
+                        Toggle("忽略启动前已有 plan", isOn: $model.watcher.ignoreExisting)
+                        Toggle("允许浏览器回退", isOn: $model.watcher.allowBrowserFallback)
+                        Toggle("允许缺少目标 Collection", isOn: $model.watcher.allowMissingTargetCollection)
+                    }
+                    Section("Watcher 操作") {
+                        HStack {
+                            if model.isWatcherRunning {
+                                Button("停止 Watcher", role: .destructive) { model.stopLibraryOpsWatcher() }
+                            } else {
+                                Button("启动 Watcher") { model.startLibraryOpsWatcher() }
+                            }
+                            Button("复制 Watcher 启动命令") { model.copyLibraryOpsWatcherCommand() }
+                        }
+                    }
+
+                case .status:
+                    Section("状态") {
+                        HStack {
+                            Label(model.watcherStatus, systemImage: model.isWatcherRunning ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(model.isWatcherRunning ? .green : .secondary)
+                            Spacer()
+                            Button("复制 Watcher 启动命令") { model.copyLibraryOpsWatcherCommand() }
+                        }
+                        Text("项目目录：\(model.section.projectRoot)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Zotero 写回：\(model.zoteroWeb.enabled ? "Web API" : "本地备用")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
+            .formStyle(.grouped)
+
+            Divider()
+            HStack {
+                Text("设置会自动保存；API Key 存储在 macOS Keychain。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("保存") { model.savePersistedSettings() }
+                Button("完成") {
+                    model.savePersistedSettings()
+                    dismiss()
+                }
+            }
+            .padding(16)
         }
-        .formStyle(.grouped)
-        .padding(16)
+        .onDisappear { model.savePersistedSettings() }
     }
 }
 
@@ -539,8 +626,131 @@ struct FlowItem: View {
     }
 }
 
+struct OrderedActionButton: View {
+    let order: String
+    let title: String
+    var isDefault: Bool = false
+    let action: () -> Void
+
+    private var label: some View {
+        HStack(spacing: 6) {
+            Text(order)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.blue)
+                .frame(width: 20, height: 20)
+                .background((isDefault ? Color.white.opacity(0.95) : Color.blue.opacity(0.12)), in: Circle())
+            Text(title)
+                .frame(minWidth: 48, alignment: .leading)
+        }
+        .frame(width: 94, alignment: .center)
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if isDefault {
+            Button(action: action) {
+                label
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.return, modifiers: [.command])
+        } else {
+            Button(action: action) {
+                label
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+}
+
+struct ActionArrow: View {
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+    }
+}
+
+struct OperationLine<Content: View>: View {
+    let title: String
+    let content: () -> Content
+
+    init(title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 52, alignment: .trailing)
+            HStack(spacing: 8) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minHeight: 30)
+    }
+}
+
+struct AuxiliaryActions<Content: View>: View {
+    let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        OperationLine(title: "辅助") {
+            content()
+        }
+    }
+}
+
+struct AlternativeActions<Content: View>: View {
+    let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        OperationLine(title: "备选") {
+            content()
+        }
+    }
+}
+
+struct InlineRunIndicator: View {
+    let isRunning: Bool
+
+    var body: some View {
+        if isRunning {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("运行中")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 72, alignment: .leading)
+        }
+    }
+}
+
 struct PromptPackPane: View {
     @EnvironmentObject private var model: ReviewFlowModel
+
+    private var syncedOutDir: Binding<String> {
+        Binding(
+            get: { model.section.outDir },
+            set: { newValue in
+                model.section.outDir = newValue
+                model.syncSectionOutputPaths()
+            }
+        )
+    }
 
     var body: some View {
         Form {
@@ -549,16 +759,19 @@ struct PromptPackPane: View {
                 PathField(title: "文献库表格", path: $model.section.libraryPath, mode: .openFile(["xlsx", "xls", "csv"]))
                 TextField("Excel Sheet，可留空", text: $model.section.sheetName)
                 TextField("每批文献数", text: $model.section.batchSize)
-                PathField(title: "任务包输出目录", path: $model.section.outDir, mode: .directory)
+                PathField(title: "任务包输出目录", path: syncedOutDir, mode: .directory)
             }
             Section("操作") {
-                HStack {
-                    Button("生成 GPT Pro 单次上传包") { model.makePromptPack() }
-                        .keyboardShortcut(.return, modifiers: [.command])
-                    Button("复制 GPT Pro 操作说明") { model.copyGPTInstructions() }
-                    Button("打开任务包目录") { model.openURLFromPath(model.section.outDir) }
-                    Spacer()
-                    if model.isRunning { ProgressView().controlSize(.small) }
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "主流程") {
+                        OrderedActionButton(order: "1", title: "生成", isDefault: true) { model.makePromptPack() }
+                        Spacer()
+                        InlineRunIndicator(isRunning: model.isRunning)
+                    }
+                    AuxiliaryActions {
+                        Button("复制说明") { model.copyGPTInstructions() }
+                        Button("打开目录") { model.openURLFromPath(model.section.outDir) }
+                    }
                 }
             }
             Section("生成后文件") {
@@ -571,6 +784,12 @@ struct PromptPackPane: View {
             }
         }
         .formStyle(.grouped)
+        .onChange(of: model.section.outDir) { _ in
+            model.syncSectionOutputPaths()
+        }
+        .onAppear {
+            model.syncSectionOutputPaths()
+        }
     }
 }
 
@@ -584,13 +803,19 @@ struct AIOutputPane: View {
                 PathField(title: "合并表输出", path: $model.section.mergedTable, mode: .saveFile("csv"))
             }
             Section("操作") {
-                HStack {
-                    Button("扫描 outputs") { model.scanAIOutputs() }
-                    Button("合并 AI 输出") { model.mergeAIOutputs() }
-                    Button("校验合并表") { model.validateAITable() }
-                    Button("打开 outputs") { model.openURLFromPath(model.section.outputsDir) }
-                    Spacer()
-                    if model.isRunning { ProgressView().controlSize(.small) }
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "主流程") {
+                        OrderedActionButton(order: "1", title: "扫描") { model.scanAIOutputs() }
+                        ActionArrow()
+                        OrderedActionButton(order: "2", title: "合并") { model.mergeAIOutputs() }
+                        ActionArrow()
+                        OrderedActionButton(order: "3", title: "校验") { model.validateAITable() }
+                        Spacer()
+                        InlineRunIndicator(isRunning: model.isRunning)
+                    }
+                    AuxiliaryActions {
+                        Button("打开目录") { model.openURLFromPath(model.section.outputsDir) }
+                    }
                 }
             }
             Section("命名要求") {
@@ -607,29 +832,45 @@ struct ZoteroSyncPane: View {
 
     var body: some View {
         Form {
-            Section("Zotero 本地同步（默认）") {
-                Text("现在默认支持 UI 内一键同步：本地代码先生成 zotero_update_plan.json、preview.html、report.csv 与 *_local_apply.js；在 macOS 上，ReviewFlow 会自动把该脚本注入 Zotero 7 执行。若自动执行失败，仍保留 *_local_apply.js 作为备用。插件继续保留为备用入口。")
+            Section("Zotero Web API 写回（默认）") {
+                Text("标签、子笔记和轻量 metadata 默认通过 Zotero Web API 写回。API Key 和 User ID 在项目设置中填写；本地 JS 写回包仍保留为备用。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 PathField(title: "config.yaml，可选", path: $model.section.configPath, mode: .saveFile("yaml"))
             }
             Section("输入与输出") {
                 PathField(title: "AI 分类表", path: $model.section.mergedTable, mode: .openFile(["csv"]))
-                PathField(title: "Zotero 写回计划 JSON", path: $model.section.zoteroPlan, mode: .saveFile("json"))
+                PathField(title: "Web API 同步报告 CSV", path: $model.zoteroWeb.syncReport, mode: .saveFile("csv"))
+                PathField(title: "本地备用计划 JSON", path: $model.section.zoteroPlan, mode: .saveFile("json"))
             }
-            Section("操作") {
+            Section("同步状态") {
+                Text(model.zoteroSyncStatus)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                 HStack {
-                    Button("生成默认 config.yaml") { model.writeConfig() }
-                    Button("一键同步回 Zotero") { model.syncZotero(autoApply: true) }
-                        .keyboardShortcut(.return, modifiers: [.command])
-                    Button("仅生成写回包") { model.syncZotero(autoApply: false) }
-                    Button("打开计划目录") { model.openURLFromPath(URL(fileURLWithPath: model.section.zoteroPlan).deletingLastPathComponent().path) }
-                    Spacer()
-                    if model.isRunning { ProgressView().controlSize(.small) }
+                    Button("打开报告") { model.openURLFromPath(model.zoteroWeb.syncReport) }
+                    Button("打开输出目录") { model.openURLFromPath(URL(fileURLWithPath: model.zoteroWeb.syncReport).deletingLastPathComponent().path) }
                 }
             }
-            Section("自动执行说明") {
-                Text("首次使用时，请确保 Zotero 正在运行，并且已为 Terminal / ReviewFlow.app 授予辅助功能权限。若自动执行失败，仍可使用生成的 *_local_apply.js 作为备用。")
+            Section("操作") {
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "主流程") {
+                        OrderedActionButton(order: "1", title: "预演") { model.syncZoteroWebAPI(dryRun: true) }
+                        ActionArrow()
+                        OrderedActionButton(order: "2", title: "同步", isDefault: true) { model.syncZotero(autoApply: true) }
+                        Spacer()
+                        InlineRunIndicator(isRunning: model.isRunning)
+                    }
+                    AlternativeActions {
+                        Button("备用包") { model.syncZotero(autoApply: false) }
+                    }
+                    AuxiliaryActions {
+                        Button("配置") { model.writeConfig() }
+                    }
+                }
+            }
+            Section("本地备用说明") {
+                Text("生成本地备用包会创建 zotero_update_plan.json、preview、report 和 *_local_apply.js。只有使用备用自动执行时才需要 Zotero 正在运行和 macOS 辅助功能权限。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -725,13 +966,16 @@ struct SectionMaterialPackPane: View {
                 PathField(title: "材料包输出目录", path: $model.material.outDir, mode: .directory)
             }
             Section("操作") {
-                HStack {
-                    Button("生成章节材料包") { model.makeSectionMaterialPack() }
-                        .keyboardShortcut(.return, modifiers: [.command])
-                    Button("复制 GPT Pro 操作说明") { model.copyStep07GPTInstructions() }
-                    Button("打开材料包目录") { model.openURLFromPath(model.material.outDir + "/" + model.material.targetSection) }
-                    Spacer()
-                    if model.isRunning { ProgressView().controlSize(.small) }
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "主流程") {
+                        OrderedActionButton(order: "1", title: "生成", isDefault: true) { model.makeSectionMaterialPack() }
+                        Spacer()
+                        InlineRunIndicator(isRunning: model.isRunning)
+                    }
+                    AuxiliaryActions {
+                        Button("复制说明") { model.copyStep07GPTInstructions() }
+                        Button("打开目录") { model.openURLFromPath(model.material.outDir + "/" + model.material.targetSection) }
+                    }
                 }
             }
             Section("生成后文件") {
@@ -758,13 +1002,19 @@ struct SectionMaterialOutputPane: View {
                 PathField(title: "合并分析表", path: $model.material.mergedAnalysis, mode: .saveFile("csv"))
             }
             Section("操作") {
-                HStack {
-                    Button("扫描 outputs") { model.scanSectionOutputs() }
-                    Button("合并章节分析") { model.mergeSectionAnalysis() }
-                    Button("校验章节分析") { model.validateSectionAnalysis() }
-                    Button("打开 outputs") { model.openURLFromPath(model.material.outputsDir) }
-                    Spacer()
-                    if model.isRunning { ProgressView().controlSize(.small) }
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "主流程") {
+                        OrderedActionButton(order: "1", title: "扫描") { model.scanSectionOutputs() }
+                        ActionArrow()
+                        OrderedActionButton(order: "2", title: "合并") { model.mergeSectionAnalysis() }
+                        ActionArrow()
+                        OrderedActionButton(order: "3", title: "校验") { model.validateSectionAnalysis() }
+                        Spacer()
+                        InlineRunIndicator(isRunning: model.isRunning)
+                    }
+                    AuxiliaryActions {
+                        Button("打开目录") { model.openURLFromPath(model.material.outputsDir) }
+                    }
                 }
             }
             Section("命名要求") {
@@ -796,15 +1046,20 @@ struct FulltextBrowserPane: View {
                 PathField(title: "最近生成的 plan", path: $model.fulltext.latestPlan, mode: .openFile(["json"]))
             }
             Section("操作") {
-                HStack {
-                    Button("解析 DOI") { model.resolveFulltextDOI() }
-                    Button("生成补全文计划") { model.proposeFulltextPlan() }
-                        .keyboardShortcut(.return, modifiers: [.command])
-                    Button("生成补文献入库计划") { model.proposeIngestPlan() }
-                    Button("执行计划") { model.executeFulltextPlan(autoApply: false) }
-                    Button("执行并自动挂回 Zotero") { model.executeFulltextPlan(autoApply: true) }
-                    Spacer()
-                    if model.isRunning { ProgressView().controlSize(.small) }
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "主流程") {
+                        OrderedActionButton(order: "1", title: "解析") { model.resolveFulltextDOI() }
+                        ActionArrow()
+                        OrderedActionButton(order: "2", title: "全文计划", isDefault: true) { model.proposeFulltextPlan() }
+                        ActionArrow()
+                        OrderedActionButton(order: "3", title: "执行") { model.executeFulltextPlan(autoApply: false) }
+                        Spacer()
+                        InlineRunIndicator(isRunning: model.isRunning)
+                    }
+                    AlternativeActions {
+                        Button("入库计划") { model.proposeIngestPlan() }
+                        Button("挂回") { model.executeFulltextPlan(autoApply: true) }
+                    }
                 }
             }
             Section("执行结果") {

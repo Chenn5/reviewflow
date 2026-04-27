@@ -10,6 +10,11 @@ let package = Package(
         .executable(name: "ReviewFlowMac", targets: ["ReviewFlowMac"])
     ],
     targets: [
-        .executableTarget(name: "ReviewFlowMac")
+        .executableTarget(
+            name: "ReviewFlowMac",
+            resources: [
+                .process("Resources")
+            ]
+        )
     ]
 )
