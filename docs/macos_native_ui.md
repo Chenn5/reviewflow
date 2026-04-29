@@ -89,6 +89,14 @@ zotero_plan/zotero_update_plan_report.csv
 
 然后用户可在 Zotero 7 中用 ReviewFlow Zotero Connector 插件导入 JSON，或运行同目录的 `*_local_apply.js`。
 
-## 后续扩展
+## 章节初稿写作 UI
 
-下一步应接入 Step 07 `section_material_builder`。它会读取 `step06_ai_classification_merged.csv` 或 Zotero 标签，为每个章节导出写作材料包。GUI 层面只需增加一个新步骤页签，不需要改变整体信息架构。
+06 之前属于整体文献库准备；06 同步完成后，左侧工作流进入 `07-09 章节初稿写作 section_drafting`。macOS GUI 不再把 07/08/09 拆成三个侧边栏步骤，而是在一个 section 工作区内显示：
+
+```text
+选择章节/生成工作区 → 本节写作流程 → 本节进度/审查 → 日志
+```
+
+补文献/全文执行器和兼容材料包不再作为普通章节写作页签显示；需要时通过 CLI / 高级工具处理。
+
+用户先选择具体章节号，例如 `2.1`，生成 `runs/stage4_sections/2.1/`，然后复制总控提示词给可访问 MCP/Zotero 的 AI。AI 在该 section 内部完成 A 文献分析、B 段落大纲和 C 逐段初稿；如果 MCP 暴露 `stage4_*` 文件工具，本地/远程 AI 可直接写回 `03_outputs/`、`03_outputs/09_paragraphs/`、`05_audit/` 与 `06_zotero_writeback/`，否则由用户手动保存输出。本地保留这些文件供人工审查，并由“本节进度/审查”页签集中打开。

@@ -4,6 +4,7 @@ import argparse
 
 from .merge_validate import merge_section_outputs, validate_section_analysis
 from .section_pack import build_section_index, make_all_section_packs, make_section_pack
+from .stage4_workspace import build_stage4_index, make_all_stage4_workspaces, make_stage4_workspace, refresh_stage4_progress
 from reviewflow.elsevier.client import ElsevierClient, write_json
 
 
@@ -40,6 +41,33 @@ def main() -> None:
     v.add_argument("--analysis-table", required=True)
     v.add_argument("--manifest", default=None)
 
+    sw = sub.add_parser("make-stage4-workspace", help="Generate a Stage 4 MCP+Zotero workspace for section-level 07/08/09 drafting.")
+    sw.add_argument("--outline", required=True)
+    sw.add_argument("--library", required=True)
+    sw.add_argument("--classification", required=True)
+    sw.add_argument("--section", required=True, help="Target section code, e.g. 2.1. Use 'all' for all x.x sections.")
+    sw.add_argument("--outdir", required=True, help="Root output directory, e.g. runs/stage4_sections")
+    sw.add_argument("--sheet", default=None)
+    sw.add_argument("--direct-only", action="store_true")
+    sw.add_argument("--max-papers", type=int, default=120, help="Max seed papers per section. 0 means no limit.")
+    sw.add_argument("--min-confidence", type=float, default=None)
+    sw.add_argument("--topic", default=None)
+    sw.add_argument("--writing-language", default="English")
+    sw.add_argument("--min-paragraph-refs", type=int, default=4)
+    sw.add_argument("--mcp-profile", default="local_or_public")
+    sw.add_argument("--target-collection", default=None)
+
+    sp = sub.add_parser("stage4-progress", help="Refresh progress status for one Stage 4 section workspace.")
+    sp.add_argument("--workspace", required=True)
+
+    si = sub.add_parser("stage4-index", help="Refresh the Stage 4 all-section progress index.")
+    si.add_argument("--outline", required=True)
+    si.add_argument("--library", required=True)
+    si.add_argument("--classification", required=True)
+    si.add_argument("--outdir", required=True)
+    si.add_argument("--sheet", default=None)
+    si.add_argument("--direct-only", action="store_true")
+
     sup = sub.add_parser("supplement-candidates", help="Use Elsevier Scopus/ScienceDirect to find supplemental candidates for a section.")
     sup.add_argument("--query", required=True, help="Scopus/ScienceDirect query for the target section.")
     sup.add_argument("--existing-dois", default=None, help="Optional text/CSV file containing existing DOIs to exclude.")
@@ -73,6 +101,50 @@ def main() -> None:
                 print(f"- {w}")
             raise SystemExit(1)
         print("OK")
+
+    elif args.cmd == "make-stage4-workspace":
+        common = dict(
+            outline_path=args.outline,
+            library_path=args.library,
+            classification_path=args.classification,
+            outdir=args.outdir,
+            sheet=args.sheet,
+            include_indirect=not args.direct_only,
+            max_papers=args.max_papers,
+            min_confidence=args.min_confidence,
+            topic=args.topic,
+            writing_language=args.writing_language,
+            min_paragraph_refs=args.min_paragraph_refs,
+            mcp_profile=args.mcp_profile,
+            target_collection=args.target_collection,
+        )
+        if args.section.strip().lower() == "all":
+            results = make_all_stage4_workspaces(**common)
+            print(f"Generated {len(results)} Stage 4 section workspaces in: {args.outdir}")
+            for r in results:
+                print(f"- {r.section}: {r.selected_count}/{r.candidate_count} seed papers -> {r.master_prompt_file}")
+        else:
+            r = make_stage4_workspace(section=args.section, **common)
+            print(f"Stage 4 workspace written to: {r.section_dir}")
+            print(f"AI master prompt: {r.master_prompt_file}")
+            print(f"Manifest: {r.manifest_file}")
+            print(f"Selected/candidate/omitted: {r.selected_count}/{r.candidate_count}/{r.omitted_count}")
+
+    elif args.cmd == "stage4-progress":
+        progress = refresh_stage4_progress(args.workspace)
+        print(f"Stage 4 progress: {progress.get('overall_status')}")
+        for name, status in (progress.get("outputs") or {}).items():
+            print(f"- {name}: {status}")
+        queues = progress.get("queues") or {}
+        if queues:
+            print(f"Queue: {queues.get('attention_text')}")
+            pending = queues.get("pending_work") or {}
+            for name, count in pending.items():
+                print(f"- {name}: {count}")
+
+    elif args.cmd == "stage4-index":
+        out = build_stage4_index(args.outline, args.library, args.classification, args.outdir, sheet=args.sheet, include_indirect=not args.direct_only)
+        print(f"Stage 4 section index written to: {out}")
 
     elif args.cmd == "supplement-candidates":
         existing = _load_existing_dois(args.existing_dois) if args.existing_dois else []

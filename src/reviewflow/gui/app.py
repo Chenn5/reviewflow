@@ -4,6 +4,7 @@ import glob
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from reviewflow.step10.promptpack import make_promptpack
 from reviewflow.step10.zotero_sync import sync_zotero
 from reviewflow.zotero.update_plan import make_update_plan
 from reviewflow.step07.section_pack import make_section_pack, section_prefix, section_slug
+from reviewflow.step07.stage4_workspace import build_stage4_index, make_all_stage4_workspaces, make_stage4_workspace, refresh_stage4_progress
 from reviewflow.step07.merge_validate import merge_section_outputs, validate_section_analysis
 from reviewflow.gui.workflow import WORKFLOW_STEPS, WorkflowStep
 from reviewflow.fulltext import resolve_fulltext
@@ -48,7 +50,7 @@ class ReviewFlowApp(tk.Tk):
         self.minsize(1120, 720)
         self.configure(bg=APP_BG)
         self.project_root = Path.cwd()
-        self.selected_step_index = 5
+        self.selected_step_index = 6
         self.vars: dict[str, tk.Variable] = {}
         self._configure_style()
         self._init_vars()
@@ -119,11 +121,17 @@ class ReviewFlowApp(tk.Tk):
         self.vars["step07_section"] = sv("2.1")
         self.vars["step07_sheet"] = sv("")
         self.vars["step07_outdir"] = sv("runs/section_materials")
-        self.vars["step07_max_papers"] = sv("80")
+        self.vars["step07_max_papers"] = sv("120")
         self.vars["step07_batch_size"] = sv("50")
         self.vars["step07_include_indirect"] = bv(True)
         self.vars["step07_outputs_dir"] = sv("runs/section_materials/2.1/outputs")
         self.vars["step07_merged_analysis"] = sv("runs/section_materials/2.1/SECTION_2.1_analysis_merged.csv")
+        self.vars["step07_stage4_outdir"] = sv("runs/stage4_sections")
+        self.vars["step07_stage4_workspace"] = sv("runs/stage4_sections/2.1")
+        self.vars["step07_stage4_topic"] = sv("")
+        self.vars["step07_stage4_language"] = sv("English")
+        self.vars["step07_stage4_min_refs"] = sv("4")
+        self.vars["step07_stage4_mcp_profile"] = sv("local_or_public")
         self.vars["step07_queue_root"] = sv("runs/library_ops_queue")
         self.vars["step07_browser_profile_dir"] = sv(str(Path.home() / ".reviewflow-playwright"))
         self.vars["step07_browser_session_enabled"] = bv(True)
@@ -140,7 +148,10 @@ class ReviewFlowApp(tk.Tk):
         self.vars["mcp_remote_transport"].trace_add("write", self._refresh_remote_public_url)
         self.vars["mcp_remote_public_url"].trace_add("write", lambda *_: None)
         self.vars["outdir"].trace_add("write", self._sync_step06_paths_from_outdir)
+        self.vars["step07_section"].trace_add("write", self._sync_stage4_workspace_dir)
+        self.vars["step07_stage4_outdir"].trace_add("write", self._sync_stage4_workspace_dir)
         self._refresh_remote_public_url()
+        self._sync_stage4_workspace_dir()
 
     def _build_layout(self) -> None:
         root = ttk.Frame(self)
@@ -175,7 +186,7 @@ class ReviewFlowApp(tk.Tk):
 
         footer = tk.Frame(sidebar, bg="#FFFFFF")
         footer.pack(fill="x", padx=18, pady=(0, 18))
-        tk.Label(footer, text="当前实现重点：06/07 + Research MCP + 本地 Zotero 同步", bg="#FFFFFF", fg=MUTED, font=("Microsoft YaHei UI", 9), wraplength=260, justify="left").pack(anchor="w")
+        tk.Label(footer, text="当前实现重点：06 整体文献库准备 + 章节初稿写作 + MCP/Zotero", bg="#FFFFFF", fg=MUTED, font=("Microsoft YaHei UI", 9), wraplength=260, justify="left").pack(anchor="w")
 
         main = ttk.Frame(root)
         main.pack(side="left", fill="both", expand=True)
@@ -205,7 +216,7 @@ class ReviewFlowApp(tk.Tk):
         step = WORKFLOW_STEPS[idx]
         if step.code == "06":
             self._render_section_classification(step)
-        elif step.code == "07":
+        elif step.code in {"07", "07-09"}:
             self._render_section_materials(step)
         else:
             self._render_step_overview(step)
@@ -372,22 +383,150 @@ class ReviewFlowApp(tk.Tk):
         top = self._card(wrapper, pad=16)
         top.pack(fill="x", pady=(0, 12))
         ttk.Label(top, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
-        self._paragraph(top, "本步把 06 的章节分类表转成单章节写作素材包。GPT Pro 继续做章节素材分析；当章节文献不足时，可在本页直接走 DOI 全文解析器和本地 library ops queue，让远程 AI 提议补文献、本地执行器下载全文并准备挂回 Zotero。")
-        flow = tk.Label(top, text="输入：outline + library_tagged + step06_ai_classification_merged.csv → 选择章节 → 生成 SECTION_x.x_UPLOAD_TO_GPT_PRO.md → GPT Pro 生成 SECTION_x.x_ANALYSIS_RESULT.csv → 本地合并校验；若文献不足，可额外走 DOI resolver → library ops queue → 本地执行器 → Zotero 附件。", bg=CARD_BG, fg=PRIMARY, font=("Microsoft YaHei UI", 10, "bold"), wraplength=920, justify="left")
+        self._paragraph(top, "06 之前是整体文献库准备；从这里开始进入具体章节写作。先选择一个 section（例如 2.1），再在该 section 工作区内完成文献分析、段落大纲、逐段写作与初稿合并。AI 通过 MCP + Zotero 读取已有文献，摘要不足就补 PDF/全文，段落证据不足就用 Scopus MCP 补文献；若 MCP 中有 stage4_* 文件工具，本地/远程 AI 都可以直接把 A/B/C 输出和审计记录写回当前 section 工作区。")
+        flow = tk.Label(
+            top,
+            text="输入：outline + library_tagged + 06分类表 → 选择 section（如 2.1）→ 生成该 section 工作区 → 复制总控提示词 → AI 经 MCP/Zotero 完成本节写作；有 stage4_* 工具时 AI 直接写回 03_outputs/05_audit → 刷新进度并进入下一 section。",
+            bg=CARD_BG,
+            fg=PRIMARY,
+            font=("Microsoft YaHei UI", 10, "bold"),
+            wraplength=920,
+            justify="left",
+        )
         flow.pack(anchor="w", pady=(10, 0))
         body = ttk.Frame(wrapper)
         body.pack(fill="both", expand=True)
         notebook = ttk.Notebook(body)
         notebook.pack(fill="both", expand=True)
-        tab1 = ttk.Frame(notebook); tab2 = ttk.Frame(notebook); tab3 = ttk.Frame(notebook); tab4 = ttk.Frame(notebook)
-        notebook.add(tab1, text="1 生成章节材料包")
-        notebook.add(tab2, text="2 接收并校验 GPT 输出")
-        notebook.add(tab3, text="3 补文献与全文解析")
-        notebook.add(tab4, text="文件流总览")
-        self._render_step07_pack_tab(tab1)
-        self._render_step07_outputs_tab(tab2)
-        self._render_step07_queue_tab(tab3)
-        self._render_fileflow_tab(tab4, step)
+        tab1 = ttk.Frame(notebook); tab2 = ttk.Frame(notebook); tab3 = ttk.Frame(notebook)
+        notebook.add(tab1, text="1 选择章节/生成工作区")
+        notebook.add(tab2, text="2 本节写作流程")
+        notebook.add(tab3, text="3 本节进度/审查")
+        self._render_stage4_workspace_tab(tab1)
+        self._render_stage4_prompts_tab(tab2)
+        self._render_stage4_review_tab(tab3)
+
+    def _render_stage4_workspace_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="选择要写的 section，并生成本节初稿工作区", style="SectionTitle.TLabel").pack(anchor="w")
+        self._path_row(card, "大纲文件 outline", "step07_outline", filetypes=(("Text / Markdown", "*.txt *.md"), ("All files", "*.*")))
+        self._path_row(card, "文献库 Excel/CSV", "step07_library", filetypes=(("Excel / CSV", "*.xlsx *.xls *.csv"), ("All files", "*.*")))
+        self._path_row(card, "06 合并分类表", "step07_classification", filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
+        self._entry_row(card, "当前写作章节号", "step07_section")
+        self._entry_row(card, "综述题目，可留空", "step07_stage4_topic")
+        self._entry_row(card, "Excel Sheet，可留空", "step07_sheet")
+        self._entry_row(card, "本节 seed 文献上限", "step07_max_papers")
+        self._entry_row(card, "写作语言", "step07_stage4_language")
+        self._entry_row(card, "每段建议最少文献", "step07_stage4_min_refs")
+        self._entry_row(card, "MCP profile", "step07_stage4_mcp_profile")
+        row = ttk.Frame(card, style="Card.TFrame"); row.pack(fill="x", pady=4)
+        tk.Checkbutton(row, text="纳入间接相关文献", variable=self.vars["step07_include_indirect"], bg=CARD_BG, fg=TEXT, activebackground=CARD_BG, selectcolor=CARD_BG).pack(anchor="w")
+        self._dir_row(card, "章节初稿根目录", "step07_stage4_outdir")
+        self._entry_row(card, "Zotero Collection", "step07_target_collection")
+        actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(14, 10))
+        ttk.Button(actions, text="生成当前章节工作区", style="Primary.TButton", command=self._generate_stage4_workspace).pack(side="left")
+        ttk.Button(actions, text="生成全部章节工作区", command=self._generate_all_stage4_workspaces).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="刷新整篇文章进度表", command=self._refresh_stage4_index).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开工作区", command=lambda: self._open_path(self._stage4_section_dir())).pack(side="left", padx=(10, 0))
+        self.stage4_status = tk.Label(card, text="等待生成当前章节工作区。", bg=CARD_BG, fg=MUTED, font=("Microsoft YaHei UI", 10), justify="left", wraplength=900)
+        self.stage4_status.pack(anchor="w", pady=(6, 8))
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_stage4 = self._log_box(card, height=9)
+        self._refresh_stage4_summary()
+
+    def _render_stage4_prompts_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="本节写作流程：文献分析 → 段落大纲 → 逐段初稿", style="SectionTitle.TLabel").pack(anchor="w")
+        self._readonly_path_row(card, "当前章节工作区", "step07_stage4_workspace", command=lambda: self._open_path(self._stage4_section_dir()))
+        info = tk.Label(
+            card,
+            text="推荐复制总控提示词给线上/线下 AI。AI 在当前 section 内依次完成：A 文献分析、B 段落大纲与证据缺口、C 逐段写作与 section 初稿。若 Research MCP 已启动且包含 stage4_* 文件工具，AI 可直接写回 03_outputs、09_paragraphs、05_audit 和 06_zotero_writeback；否则它会输出 Markdown 供你手动保存。",
+            bg=CARD_BG,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 10),
+            wraplength=900,
+            justify="left",
+        )
+        info.pack(anchor="w", pady=(6, 10))
+        actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(8, 10))
+        ttk.Button(actions, text="复制总控提示词", style="Primary.TButton", command=lambda: self._copy_stage4_prompt("AI_MASTER_PROMPT")).pack(side="left")
+        ttk.Button(actions, text="复制 A 文献分析", command=lambda: self._copy_stage4_prompt("07_SECTION_ANALYSIS_PROMPT")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="复制 B 段落大纲", command=lambda: self._copy_stage4_prompt("08_PARAGRAPH_OUTLINE_PROMPT")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="复制 C 逐段写作", command=lambda: self._copy_stage4_prompt("09_PARAGRAPH_WRITING_PROMPT_TEMPLATE")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="刷新本节进度", command=self._refresh_stage4_progress).pack(side="left", padx=(10, 0))
+        actions2 = ttk.Frame(card, style="Card.TFrame"); actions2.pack(fill="x", pady=(0, 10))
+        ttk.Button(actions2, text="打开 prompts", command=lambda: self._open_path(self._stage4_section_dir() / "02_ai_prompts")).pack(side="left")
+        ttk.Button(actions2, text="打开 outputs", command=lambda: self._open_path(self._stage4_section_dir() / "03_outputs")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions2, text="打开 audit", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions2, text="打开 Zotero 写回", command=lambda: self._open_path(self._stage4_section_dir() / "06_zotero_writeback")).pack(side="left", padx=(10, 0))
+        ttk.Label(card, text="进度 / 日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_stage4_prompts = self._log_box(card, height=14)
+
+    def _render_stage4_review_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="本节进度与人工审查", style="SectionTitle.TLabel").pack(anchor="w")
+        self._paragraph(card, "这里集中打开当前 section 的核心留痕文件。普通写作流程只看这些文件即可；兼容材料包与全文执行工具保留在 CLI / 高级工具中，不再占用主 UI。")
+        actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(12, 8))
+        ttk.Button(actions, text="刷新本节进度", style="Primary.TButton", command=self._refresh_stage4_progress).pack(side="left")
+        ttk.Button(actions, text="打开 Dashboard", command=lambda: self._open_path(self._stage4_section_dir() / "00_overview" / "STAGE4_DASHBOARD.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开 Progress", command=lambda: self._open_path(self._stage4_section_dir() / "00_overview" / "STAGE4_PROGRESS.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开整篇进度表", command=lambda: self._open_path(Path(self.vars["step07_stage4_outdir"].get()) / "stage4_sections_index.csv")).pack(side="left", padx=(10, 0))
+
+        self.stage4_queue_status = tk.Label(
+            card,
+            text="待办摘要：请点击“刷新本节进度”。",
+            bg="#FFF7ED",
+            fg=WARNING,
+            font=("Microsoft YaHei UI", 10, "bold"),
+            wraplength=900,
+            justify="left",
+            anchor="w",
+            padx=12,
+            pady=10,
+        )
+        self.stage4_queue_status.pack(fill="x", pady=(4, 10))
+
+        files = ttk.Frame(card, style="Card.TFrame"); files.pack(fill="x", pady=(6, 12))
+        ttk.Button(files, text="本节文献清单", command=lambda: self._open_path(self._stage4_section_dir() / "01_inputs" / f"SECTION_{self.vars['step07_section'].get().strip()}_selection.csv")).pack(side="left")
+        ttk.Button(files, text="A 文献分析", command=lambda: self._open_path(self._stage4_section_dir() / "03_outputs" / "07_section_literature_analysis.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="B 段落大纲", command=lambda: self._open_path(self._stage4_section_dir() / "03_outputs" / "08_paragraph_outline.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="C 章节初稿", command=lambda: self._open_path(self._stage4_section_dir() / "03_outputs" / "09_section_draft.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="完成报告", command=lambda: self._open_path(self._stage4_section_dir() / "03_outputs" / "09_section_completion_report.md")).pack(side="left", padx=(10, 0))
+
+        audit = ttk.Frame(card, style="Card.TFrame"); audit.pack(fill="x", pady=(0, 12))
+        ttk.Button(audit, text="证据缺口", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "evidence_gap_register.csv")).pack(side="left")
+        ttk.Button(audit, text="补文献记录", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "supplement_candidate_register.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(audit, text="全文请求记录", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "fulltext_request_register.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(audit, text="Zotero 写回计划", command=lambda: self._open_path(self._stage4_section_dir() / "06_zotero_writeback" / "zotero_stage4_writeback_plan.jsonl")).pack(side="left", padx=(10, 0))
+
+        checklist = tk.Label(
+            card,
+            text="人工审查重点：1）每段是否按论点聚类；2）具体事实是否有 RE/SUPP 引用；3）证据缺口是否已处理；4）AI 补充文献是否应该入库；5）全文请求是否还有关键未完成项；6）Zotero 写回计划是否需要执行。",
+            bg="#F9FAFB",
+            fg=TEXT,
+            font=("Microsoft YaHei UI", 10),
+            wraplength=900,
+            justify="left",
+            anchor="w",
+            padx=12,
+            pady=10,
+        )
+        checklist.pack(fill="x", pady=(6, 10))
+
+        ttk.Label(card, text="本节审查日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_stage4_review = self._log_box(card, height=9)
+
+    def _render_step07_legacy_tab(self, parent: ttk.Frame) -> None:
+        notebook = ttk.Notebook(parent)
+        notebook.pack(fill="both", expand=True)
+        pack_tab = ttk.Frame(notebook); output_tab = ttk.Frame(notebook)
+        notebook.add(pack_tab, text="旧07上传包")
+        notebook.add(output_tab, text="旧07输出合并")
+        self._render_step07_pack_tab(pack_tab)
+        self._render_step07_outputs_tab(output_tab)
 
     def _render_step07_pack_tab(self, parent: ttk.Frame) -> None:
         card = self._card(parent)
@@ -396,7 +535,7 @@ class ReviewFlowApp(tk.Tk):
         self._path_row(card, "大纲文件 outline", "step07_outline", filetypes=(("Text / Markdown", "*.txt *.md"), ("All files", "*.*")))
         self._path_row(card, "文献库 Excel/CSV", "step07_library", filetypes=(("Excel / CSV", "*.xlsx *.xls *.csv"), ("All files", "*.*")))
         self._path_row(card, "06 合并分类表", "step07_classification", filetypes=(("CSV", "*.csv"), ("All files", "*.*")))
-        self._entry_row(card, "目标章节号", "step07_section")
+        self._entry_row(card, "当前写作章节号", "step07_section")
         self._entry_row(card, "Excel Sheet，可留空", "step07_sheet")
         self._entry_row(card, "max_papers", "step07_max_papers")
         self._entry_row(card, "备用批次大小", "step07_batch_size")
@@ -621,6 +760,14 @@ class ReviewFlowApp(tk.Tk):
         ttk.Entry(row, textvariable=self.vars[key]).pack(side="left", fill="x", expand=True, padx=(8, 8))
         ttk.Button(row, text="选择", command=lambda: self._choose_dir(key)).pack(side="left")
 
+    def _readonly_path_row(self, parent: tk.Widget, label: str, key: str, command=None) -> None:
+        row = ttk.Frame(parent, style="Card.TFrame")
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text=label, bg=CARD_BG, fg=TEXT, font=("Microsoft YaHei UI", 10), width=20, anchor="w").pack(side="left")
+        ttk.Entry(row, textvariable=self.vars[key], state="readonly").pack(side="left", fill="x", expand=True, padx=(8, 8))
+        if command is not None:
+            ttk.Button(row, text="打开", command=command).pack(side="left")
+
     def _entry_row(self, parent: tk.Widget, label: str, key: str, show: str | None = None) -> None:
         row = ttk.Frame(parent, style="Card.TFrame")
         row.pack(fill="x", pady=4)
@@ -679,6 +826,11 @@ class ReviewFlowApp(tk.Tk):
         self.vars["sync_report"].set(str(zotero_dir / "zotero_web_api_sync_report.csv"))
         self.vars["zotero_plan"].set(str(zotero_dir / "zotero_update_plan.json"))
         self.vars["zotero_local_js"].set(str(zotero_dir / "zotero_update_plan_local_apply.js"))
+
+    def _sync_stage4_workspace_dir(self, *_args: object) -> None:
+        section = self.vars["step07_section"].get().strip() or "2.1"
+        outdir = self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections"
+        self.vars["step07_stage4_workspace"].set(str(Path(outdir) / section_slug(section)))
 
     def _generate_promptpack(self) -> None:
         def run() -> None:
@@ -763,15 +915,27 @@ STEP06_FULL_RESULT.csv
         transport = self.vars["mcp_local_transport"].get().strip() or "sse"
         host = self.vars["mcp_local_host"].get().strip() or "127.0.0.1"
         port = self.vars["mcp_local_port"].get().strip() or "8020"
-        text = f"cd {self.project_root}\nsource .venv/bin/activate\nsource .env.local\nreviewflow-research-mcp --profile local --transport {transport} --host {host} --port {port}"
+        text = self._mcp_shell_command("local", transport, host, port)
         self.clipboard_clear(); self.clipboard_append(text); messagebox.showinfo("已复制", "本地 MCP 启动命令已复制到剪贴板。")
 
     def _copy_remote_mcp_command(self) -> None:
         transport = self.vars["mcp_remote_transport"].get().strip() or "sse"
         host = self.vars["mcp_remote_host"].get().strip() or "10.77.0.2"
         port = self.vars["mcp_remote_port"].get().strip() or "8021"
-        text = f"cd {self.project_root}\nsource .venv/bin/activate\nsource .env.local\nreviewflow-research-mcp --profile public --transport {transport} --host {host} --port {port}"
+        text = self._mcp_shell_command("public", transport, host, port)
         self.clipboard_clear(); self.clipboard_append(text); messagebox.showinfo("已复制", "远程 MCP 启动命令已复制到剪贴板。")
+
+    def _mcp_shell_command(self, profile: str, transport: str, host: str, port: str) -> str:
+        shared_env = Path.home() / ".reviewflow" / ".env.local"
+        stage4_root = self.vars.get("step07_stage4_outdir").get().strip() if self.vars.get("step07_stage4_outdir") else "runs/stage4_sections"
+        return "\n".join([
+            f"cd {shlex.quote(str(self.project_root))}",
+            "[ -f .venv/bin/activate ] && source .venv/bin/activate",
+            f"if [ -f {shlex.quote(str(shared_env))} ]; then set -a; source {shlex.quote(str(shared_env))}; set +a; fi",
+            "if [ -f .env.local ]; then set -a; source .env.local; set +a; fi",
+            f"export REVIEWFLOW_STAGE4_ROOT={shlex.quote(stage4_root or 'runs/stage4_sections')}",
+            f"reviewflow-research-mcp --profile {shlex.quote(profile)} --transport {shlex.quote(transport)} --host {shlex.quote(host)} --port {shlex.quote(port)}",
+        ])
 
     def _copy_remote_mcp_url(self) -> None:
         self._refresh_remote_public_url()
@@ -1232,6 +1396,169 @@ STEP06_FULL_RESULT.csv
             if artifacts.apply_instructions:
                 self._append_log(self.log_step07_queue, f"Instructions：{artifacts.apply_instructions}")
         self._safe(self.log_step07_queue, run)
+
+    def _stage4_section_dir(self) -> Path:
+        self._sync_stage4_workspace_dir()
+        return Path(self.vars["step07_stage4_workspace"].get().strip() or "runs/stage4_sections/2.1")
+
+    def _stage4_prompt_path(self, marker: str) -> Path:
+        section = self.vars["step07_section"].get().strip() or "2.1"
+        prefix = section_prefix(section)
+        return self._stage4_section_dir() / "02_ai_prompts" / f"{prefix}_{marker}.md"
+
+    def _format_stage4_queue_summary(self, progress: dict) -> str:
+        queues = progress.get("queues") or {}
+        if not queues:
+            return "待办摘要：暂无 queue 信息；请先刷新本节进度。"
+        pending = queues.get("pending_work") or {}
+        lines = ["待办摘要：" + str(queues.get("attention_text", ""))]
+        lines.append("证据使用规则：proposed/pending 只是待办；只有 fetched、accepted_for_draft、used_in_current_draft 或 synced/applied 才能作为本轮正文证据。")
+        for key, value in pending.items():
+            lines.append(f"- {key}: {value}")
+        return "\n".join(lines)
+
+    def _refresh_stage4_summary(self) -> None:
+        if not hasattr(self, "stage4_status"):
+            return
+        workspace = self._stage4_section_dir()
+        master = self._stage4_prompt_path("AI_MASTER_PROMPT")
+        index = Path(self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections") / "stage4_sections_index.csv"
+        if master.exists():
+            queue_note = ""
+            progress_file = workspace / "stage4_progress.json"
+            if progress_file.exists():
+                try:
+                    progress = json.loads(progress_file.read_text(encoding="utf-8"))
+                    queue_note = "\n" + self._format_stage4_queue_summary(progress)
+                except Exception:
+                    queue_note = ""
+            msg = (
+                f"已生成当前章节工作区：{workspace}\n"
+                f"下一步：复制总控提示词，让 AI 通过 MCP/Zotero 完成本节“文献分析→段落大纲→逐段初稿”；输出保存回 03_outputs，审计保存回 05_audit。\n"
+                f"AI Master Prompt：{master}\n"
+                f"全文章节进度 index：{index}"
+                f"{queue_note}"
+            )
+        else:
+            msg = "等待生成当前章节工作区。请先完成 06，并选择 step06_ai_classification_merged.csv。"
+        self.stage4_status.configure(text=msg)
+
+    def _generate_stage4_workspace(self) -> None:
+        def run() -> None:
+            outline = self.vars["step07_outline"].get().strip()
+            library = self.vars["step07_library"].get().strip()
+            classification = self.vars["step07_classification"].get().strip()
+            outdir = self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections"
+            section = self.vars["step07_section"].get().strip()
+            if not outline or not Path(outline).exists():
+                raise FileNotFoundError("请先选择 outline 文件。")
+            if not library or not Path(library).exists():
+                raise FileNotFoundError("请先选择文献库 Excel/CSV 文件。")
+            if not classification or not Path(classification).exists():
+                raise FileNotFoundError("请先选择 06 生成的 step06_ai_classification_merged.csv。")
+            if not section:
+                raise ValueError("请填写目标章节号，例如 2.1。")
+            result = make_stage4_workspace(
+                outline,
+                library,
+                classification,
+                outdir,
+                section=section,
+                sheet=self.vars["step07_sheet"].get().strip() or None,
+                include_indirect=bool(self.vars["step07_include_indirect"].get()),
+                max_papers=int(self.vars["step07_max_papers"].get().strip() or "120"),
+                topic=self.vars["step07_stage4_topic"].get().strip() or None,
+                writing_language=self.vars["step07_stage4_language"].get().strip() or "English",
+                min_paragraph_refs=int(self.vars["step07_stage4_min_refs"].get().strip() or "4"),
+                mcp_profile=self.vars["step07_stage4_mcp_profile"].get().strip() or "local_or_public",
+                target_collection=self.vars["step07_target_collection"].get().strip() or None,
+            )
+            self.vars["step07_stage4_workspace"].set(str(result.section_dir))
+            self._append_log(self.log_stage4, f"当前章节工作区已生成：{result.section_dir}")
+            self._append_log(self.log_stage4, f"AI Master Prompt：{result.master_prompt_file}")
+            self._append_log(self.log_stage4, f"纳入/候选/省略：{result.selected_count}/{result.candidate_count}/{result.omitted_count}")
+            self._write_manifest(result.section_dir, "stage4_workspace_generated", {"section": section, "master_prompt": str(result.master_prompt_file), "selected_count": result.selected_count})
+            self._refresh_stage4_summary()
+        self._safe(self.log_stage4 if hasattr(self, "log_stage4") else None, run)
+
+    def _generate_all_stage4_workspaces(self) -> None:
+        def run() -> None:
+            outline = self.vars["step07_outline"].get().strip()
+            library = self.vars["step07_library"].get().strip()
+            classification = self.vars["step07_classification"].get().strip()
+            outdir = self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections"
+            if not outline or not Path(outline).exists():
+                raise FileNotFoundError("请先选择 outline 文件。")
+            if not library or not Path(library).exists():
+                raise FileNotFoundError("请先选择文献库 Excel/CSV 文件。")
+            if not classification or not Path(classification).exists():
+                raise FileNotFoundError("请先选择 06 生成的 step06_ai_classification_merged.csv。")
+            results = make_all_stage4_workspaces(
+                outline,
+                library,
+                classification,
+                outdir,
+                sheet=self.vars["step07_sheet"].get().strip() or None,
+                include_indirect=bool(self.vars["step07_include_indirect"].get()),
+                max_papers=int(self.vars["step07_max_papers"].get().strip() or "120"),
+                topic=self.vars["step07_stage4_topic"].get().strip() or None,
+                writing_language=self.vars["step07_stage4_language"].get().strip() or "English",
+                min_paragraph_refs=int(self.vars["step07_stage4_min_refs"].get().strip() or "4"),
+                mcp_profile=self.vars["step07_stage4_mcp_profile"].get().strip() or "local_or_public",
+                target_collection=self.vars["step07_target_collection"].get().strip() or None,
+            )
+            self._append_log(self.log_stage4, f"已生成 {len(results)} 个章节初稿工作区：{outdir}")
+            for r in results[:20]:
+                self._append_log(self.log_stage4, f"- {r.section}: {r.selected_count}/{r.candidate_count} -> {r.section_dir}")
+            if results:
+                current = self.vars["step07_section"].get().strip() or results[0].section
+                self.vars["step07_stage4_workspace"].set(str(Path(outdir) / section_slug(current)))
+            self._refresh_stage4_summary()
+        self._safe(self.log_stage4 if hasattr(self, "log_stage4") else None, run)
+
+    def _refresh_stage4_progress(self) -> None:
+        def run() -> None:
+            workspace = self._stage4_section_dir()
+            progress = refresh_stage4_progress(workspace)
+            logbox = self.log_stage4_prompts if hasattr(self, "log_stage4_prompts") else (self.log_stage4 if hasattr(self, "log_stage4") else None)
+            self._append_log(logbox, f"整体状态：{progress.get('overall_status')}")
+            for name, status in (progress.get("outputs") or {}).items():
+                self._append_log(logbox, f"- {name}: {status}")
+            queue_summary = self._format_stage4_queue_summary(progress)
+            self._append_log(logbox, queue_summary)
+            if hasattr(self, "log_stage4_review"):
+                self._append_log(self.log_stage4_review, queue_summary)
+            if hasattr(self, "stage4_queue_status"):
+                self.stage4_queue_status.configure(text=queue_summary, fg=(WARNING if (progress.get("queues") or {}).get("needs_attention") else SUCCESS), bg=("#FFF7ED" if (progress.get("queues") or {}).get("needs_attention") else "#ECFDF5"))
+            self._refresh_stage4_summary()
+        self._safe(self.log_stage4_prompts if hasattr(self, "log_stage4_prompts") else None, run)
+
+    def _refresh_stage4_index(self) -> None:
+        def run() -> None:
+            outline = self.vars["step07_outline"].get().strip()
+            library = self.vars["step07_library"].get().strip()
+            classification = self.vars["step07_classification"].get().strip()
+            outdir = self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections"
+            if not outline or not Path(outline).exists():
+                raise FileNotFoundError("请先选择 outline 文件。")
+            if not library or not Path(library).exists():
+                raise FileNotFoundError("请先选择文献库 Excel/CSV 文件。")
+            if not classification or not Path(classification).exists():
+                raise FileNotFoundError("请先选择 06 生成的 step06_ai_classification_merged.csv。")
+            out = build_stage4_index(outline, library, classification, outdir, sheet=self.vars["step07_sheet"].get().strip() or None, include_indirect=bool(self.vars["step07_include_indirect"].get()))
+            self._append_log(self.log_stage4 if hasattr(self, "log_stage4") else None, f"整篇文章章节进度表已刷新：{out}")
+            self._refresh_stage4_summary()
+        self._safe(self.log_stage4 if hasattr(self, "log_stage4") else None, run)
+
+    def _copy_stage4_prompt(self, marker: str) -> None:
+        path = self._stage4_prompt_path(marker)
+        if not path.exists():
+            messagebox.showwarning("未找到提示词", f"请先生成当前章节工作区。\n缺少：{path}")
+            return
+        text = path.read_text(encoding="utf-8")
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        messagebox.showinfo("已复制", f"已复制 {path.name}。")
 
     def _write_manifest(self, run_dir: Path, event: str, payload: dict) -> None:
         run_dir.mkdir(parents=True, exist_ok=True)

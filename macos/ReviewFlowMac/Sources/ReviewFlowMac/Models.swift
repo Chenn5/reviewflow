@@ -18,11 +18,13 @@ enum StepStatus: String, Hashable {
     case planned = "规划中"
     case implemented = "已实现"
     case recommended = "下一步建议"
+    case merged = "已归并"
 
     var tint: Color {
         switch self {
         case .implemented: return .green
         case .recommended: return .orange
+        case .merged: return .blue
         case .planned: return .secondary
         }
     }
@@ -109,42 +111,16 @@ let reviewWorkflowSteps: [WorkflowStep] = [
     ),
     WorkflowStep(
         id: "07",
-        code: "07",
-        title: "章节材料包生成 section_material_pack",
+        code: "07-09",
+        title: "章节初稿写作 section_drafting",
         status: .implemented,
-        purpose: "按 06 分类表为目标章节筛选直接/间接文献，并生成 GPT Pro 单章节素材分析包。",
-        aiRole: "GPT Pro 逐篇分析文献如何支撑目标子章节，提炼可引用论据或数据。",
-        localRole: "读取分类表和文献库，按章节筛选、排序、限量、生成上传包、合并并校验 GPT 输出。",
-        humanRole: "决定目标章节、是否纳入间接文献、max_papers；复核摘要不足或关键数据。",
-        inputs: ["outline.txt / outline.md", "library_tagged.xlsx / csv", "step06_ai_classification_merged.csv"],
-        outputs: ["section_materials_index.csv", "SECTION_x.x_UPLOAD_TO_GPT_PRO.md", "SECTION_x.x_ANALYSIS_RESULT.csv", "SECTION_x.x_analysis_merged.csv"],
-        icon: "shippingbox"
-    ),
-    WorkflowStep(
-        id: "08",
-        code: "08",
-        title: "段落大纲与论点聚类",
-        status: .planned,
-        purpose: "将章节材料进一步聚类成段落级写作大纲。",
-        aiRole: "从章节文献中萃取论点、聚类、生成段落主题和支撑材料。",
-        localRole: "按段落大纲提取 RE 文献包，校验支撑材料编号。",
-        humanRole: "调整段落逻辑、合并重复论点、控制文献数量。",
-        inputs: ["section_materials/2.1/*.txt", "outline.txt"],
-        outputs: ["paragraph_outlines/2.1.md", "paragraph_packs/2.1/P01.txt"],
-        icon: "text.alignleft"
-    ),
-    WorkflowStep(
-        id: "09",
-        code: "09",
-        title: "正文初稿写作",
-        status: .planned,
-        purpose: "基于段落包生成正文初稿，但最终由人类作者改写和整合。",
-        aiRole: "按单个段落任务生成高密度学术段落草稿。",
-        localRole: "组织段落输入包，追踪 RE 占位符和版本。",
-        humanRole: "重写、删改、决定最终论证顺序和表达。",
-        inputs: ["paragraph_packs/*.txt", "paragraph_outlines/*.md"],
-        outputs: ["drafts/sections/*.md", "drafts/manuscript_body.md"],
-        icon: "pencil.and.outline"
+        purpose: "06 之前完成整体文献库准备；从这里开始进入具体 section 写作。用户先选择 2.1、2.2 等章节，再在该 section 工作区内部完成文献分析、段落大纲和逐段初稿。",
+        aiRole: "通过 MCP 调用 Zotero/Scopus/ScienceDirect：读取本节已有文献、判断摘要/全文是否足够、必要时补检索文献、登记入库/标签/AI章节分类记录，并通过 stage4_* 文件工具直接写回本节输出/审计文件。",
+        localRole: "生成 section workspace、AI 总控/分步提示词、seed 文献清单、outputs/audit/Zotero 写回模板和全文章节进度 index；旧材料包流程保留为兼容模式。",
+        humanRole: "选择当前要写的 section，审查每段证据是否足够、补文献是否应入库、量化事实是否可溯源，最终重写并确认逻辑。",
+        inputs: ["outline.txt / outline.md", "library_tagged.xlsx / csv", "step06_ai_classification_merged.csv", "Research MCP + Zotero 文献库"],
+        outputs: ["runs/stage4_sections/x.x/02_ai_prompts/SECTION_x.x_AI_MASTER_PROMPT.md", "03_outputs/07_section_literature_analysis.md", "03_outputs/08_paragraph_outline.md", "03_outputs/09_section_draft.md", "05_audit/*.csv", "06_zotero_writeback/*.jsonl", "stage4_sections_index.csv"],
+        icon: "square.stack.3d.up"
     ),
     WorkflowStep(
         id: "10",

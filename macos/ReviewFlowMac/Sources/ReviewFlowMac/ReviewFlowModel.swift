@@ -23,11 +23,49 @@ struct SectionMaterialSettings: Codable {
     var targetSection: String = "2.1"
     var sheetName: String = ""
     var outDir: String = "runs/section_materials"
-    var maxPapers: String = "80"
+    var maxPapers: String = "120"
     var batchSize: String = "50"
     var includeIndirect: Bool = true
     var outputsDir: String = "runs/section_materials/2.1/outputs"
     var mergedAnalysis: String = "runs/section_materials/2.1/SECTION_2.1_analysis_merged.csv"
+
+    var stage4OutDir: String = "runs/stage4_sections"
+    var stage4WorkspaceDir: String = "runs/stage4_sections/2.1"
+    var stage4Topic: String = ""
+    var stage4Language: String = "English"
+    var stage4MinParagraphRefs: String = "4"
+    var stage4MCPProfile: String = "local_or_public"
+    var stage4TargetCollection: String = ProcessInfo.processInfo.environment["REVIEWFLOW_TARGET_COLLECTION"] ?? ProcessInfo.processInfo.environment["REVIEWFLOW_ZOTERO_COLLECTION"] ?? ""
+
+    enum CodingKeys: String, CodingKey {
+        case outlinePath, libraryPath, classificationTable, targetSection, sheetName, outDir, maxPapers, batchSize, includeIndirect, outputsDir, mergedAnalysis
+        case stage4OutDir, stage4WorkspaceDir, stage4Topic, stage4Language, stage4MinParagraphRefs, stage4MCPProfile, stage4TargetCollection
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let defaults = SectionMaterialSettings()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        outlinePath = try c.decodeIfPresent(String.self, forKey: .outlinePath) ?? defaults.outlinePath
+        libraryPath = try c.decodeIfPresent(String.self, forKey: .libraryPath) ?? defaults.libraryPath
+        classificationTable = try c.decodeIfPresent(String.self, forKey: .classificationTable) ?? defaults.classificationTable
+        targetSection = try c.decodeIfPresent(String.self, forKey: .targetSection) ?? defaults.targetSection
+        sheetName = try c.decodeIfPresent(String.self, forKey: .sheetName) ?? defaults.sheetName
+        outDir = try c.decodeIfPresent(String.self, forKey: .outDir) ?? defaults.outDir
+        maxPapers = try c.decodeIfPresent(String.self, forKey: .maxPapers) ?? defaults.maxPapers
+        batchSize = try c.decodeIfPresent(String.self, forKey: .batchSize) ?? defaults.batchSize
+        includeIndirect = try c.decodeIfPresent(Bool.self, forKey: .includeIndirect) ?? defaults.includeIndirect
+        outputsDir = try c.decodeIfPresent(String.self, forKey: .outputsDir) ?? defaults.outputsDir
+        mergedAnalysis = try c.decodeIfPresent(String.self, forKey: .mergedAnalysis) ?? defaults.mergedAnalysis
+        stage4OutDir = try c.decodeIfPresent(String.self, forKey: .stage4OutDir) ?? defaults.stage4OutDir
+        stage4WorkspaceDir = try c.decodeIfPresent(String.self, forKey: .stage4WorkspaceDir) ?? defaults.stage4WorkspaceDir
+        stage4Topic = try c.decodeIfPresent(String.self, forKey: .stage4Topic) ?? defaults.stage4Topic
+        stage4Language = try c.decodeIfPresent(String.self, forKey: .stage4Language) ?? defaults.stage4Language
+        stage4MinParagraphRefs = try c.decodeIfPresent(String.self, forKey: .stage4MinParagraphRefs) ?? defaults.stage4MinParagraphRefs
+        stage4MCPProfile = try c.decodeIfPresent(String.self, forKey: .stage4MCPProfile) ?? defaults.stage4MCPProfile
+        stage4TargetCollection = try c.decodeIfPresent(String.self, forKey: .stage4TargetCollection) ?? defaults.stage4TargetCollection
+    }
 }
 
 struct MCPSettings: Codable {
@@ -140,7 +178,7 @@ struct PersistedReviewFlowSettings: Codable {
 @MainActor
 final class ReviewFlowModel: ObservableObject {
     @Published var steps: [WorkflowStep] = reviewWorkflowSteps
-    @Published var selectedStepID: String? = "06"
+    @Published var selectedStepID: String? = "07"
     @Published var section = SectionClassificationSettings()
     @Published var material = SectionMaterialSettings()
     @Published var mcp = MCPSettings()
@@ -153,7 +191,16 @@ final class ReviewFlowModel: ObservableObject {
     @Published var isWatcherRunning: Bool = false
     @Published var watcherStatus: String = "未启动"
     @Published var zoteroSyncStatus: String = "尚未运行 Zotero Web API 预演或同步。"
+    @Published var stage4QueueStatus: String = "待办摘要：请点击刷新本节进度。"
+    @Published var localMCPStatus: String = "未启动"
+    @Published var remoteMCPStatus: String = "未启动"
 
+    private var localMCPProcess: Process?
+    private var localMCPStdout: Pipe?
+    private var localMCPStderr: Pipe?
+    private var remoteMCPProcess: Process?
+    private var remoteMCPStdout: Pipe?
+    private var remoteMCPStderr: Pipe?
     private var watcherProcess: Process?
     private var watcherStdout: Pipe?
     private var watcherStderr: Pipe?
@@ -162,13 +209,15 @@ final class ReviewFlowModel: ObservableObject {
 
     init() {
         loadedPersistedSettings = loadPersistedSettings()
+        mcp.localEnabled = false
+        mcp.remoteEnabled = false
         if !loadedPersistedSettings {
             section.projectRoot = Self.detectProjectRoot()
         }
     }
 
     var selectedStep: WorkflowStep {
-        steps.first { $0.id == (selectedStepID ?? "06") } ?? steps[5]
+        steps.first { $0.id == (selectedStepID ?? "07") } ?? steps[6]
     }
 
     func bootstrapDefaults() {
@@ -183,6 +232,9 @@ final class ReviewFlowModel: ObservableObject {
             if fulltext.targetCollection.isEmpty {
                 fulltext.targetCollection = ProcessInfo.processInfo.environment["REVIEWFLOW_TARGET_COLLECTION"] ?? ProcessInfo.processInfo.environment["REVIEWFLOW_ZOTERO_COLLECTION"] ?? ""
             }
+            if material.stage4TargetCollection.isEmpty {
+                material.stage4TargetCollection = ProcessInfo.processInfo.environment["REVIEWFLOW_TARGET_COLLECTION"] ?? ProcessInfo.processInfo.environment["REVIEWFLOW_ZOTERO_COLLECTION"] ?? ""
+            }
         }
         let root = inferProjectRoot()
         if section.projectRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -194,6 +246,7 @@ final class ReviewFlowModel: ObservableObject {
         }
         mcp.remotePublicURL = MCPSettings.normalizedPublicURL(mcp.remotePublicURL, transport: mcp.remoteTransport)
         appendLog("ReviewFlow Mac 已启动。项目目录：\(root)")
+        appendLog("机器级环境文件：\(Self.sharedEnvLocalPath())；项目级 .env.local 可按项目覆盖。")
         appendLog("Research MCP 默认：local=\(mcp.localHost):\(mcp.localPort)，remote=\(mcp.remoteHost):\(mcp.remotePort)")
     }
 
@@ -554,6 +607,115 @@ STEP06_FULL_RESULT.csv
         appendLog("GPT Pro 单次上传操作说明已复制到剪贴板。")
     }
 
+
+    func stage4WorkspaceDir() -> String {
+        let root = material.stage4OutDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "runs/stage4_sections" : material.stage4OutDir
+        let section = material.targetSection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "2.1" : material.targetSection
+        return pathJoin(root, stage4SectionSlug(section))
+    }
+
+    func makeStage4Workspace(allSections: Bool = false) {
+        if material.outlinePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            material.outlinePath = section.outlinePath
+        }
+        if material.libraryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            material.libraryPath = section.libraryPath
+        }
+        if material.classificationTable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            material.classificationTable = section.mergedTable
+        }
+        guard !material.outlinePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择 outline 文件。"); return }
+        guard !material.libraryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择文献库 Excel/CSV 文件。"); return }
+        guard !material.classificationTable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择 06 合并分类表。"); return }
+        let sectionArg = allSections ? "all" : material.targetSection
+        let maxPapers = material.maxPapers.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "120" : material.maxPapers
+        let writingLanguage = material.stage4Language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "English" : material.stage4Language
+        let minParagraphRefs = material.stage4MinParagraphRefs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "4" : material.stage4MinParagraphRefs
+        let mcpProfile = material.stage4MCPProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "local_or_public" : material.stage4MCPProfile
+        var args = [
+            "make-stage4-workspace",
+            "--outline", material.outlinePath,
+            "--library", material.libraryPath,
+            "--classification", material.classificationTable,
+            "--section", sectionArg,
+            "--outdir", material.stage4OutDir,
+            "--max-papers", maxPapers,
+            "--writing-language", writingLanguage,
+            "--min-paragraph-refs", minParagraphRefs,
+            "--mcp-profile", mcpProfile
+        ]
+        let sheet = material.sheetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sheet.isEmpty { args.append(contentsOf: ["--sheet", sheet]) }
+        if !material.includeIndirect { args.append("--direct-only") }
+        let topic = material.stage4Topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !topic.isEmpty { args.append(contentsOf: ["--topic", topic]) }
+        let collection = material.stage4TargetCollection.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !collection.isEmpty { args.append(contentsOf: ["--target-collection", collection]) }
+        runReviewFlowCLI(args, label: allSections ? "生成全部章节初稿工作区" : "生成当前章节初稿工作区", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            self.material.stage4WorkspaceDir = self.stage4WorkspaceDir()
+            self.refreshStage4Progress()
+        })
+    }
+
+    func refreshStage4Progress() {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("当前章节工作区尚未生成：\(workspace)")
+            return
+        }
+        runReviewFlowCLI(["stage4-progress", "--workspace", workspace], label: "刷新当前章节进度", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            self?.loadStage4QueueStatus()
+        })
+    }
+
+    func loadStage4QueueStatus() {
+        let progressPath = absolutePath(pathJoin(stage4WorkspaceDir(), "stage4_progress.json"))
+        guard let data = FileManager.default.contents(atPath: progressPath),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let queues = obj["queues"] as? [String: Any] else {
+            stage4QueueStatus = "待办摘要：暂无 queue 信息；请先刷新本节进度。"
+            return
+        }
+        let text = (queues["attention_text"] as? String) ?? "暂无待办摘要。"
+        var lines = ["待办摘要：\(text)"]
+        if let pending = queues["pending_work"] as? [String: Any] {
+            let order = [
+                "open_evidence_gaps",
+                "proposed_supplements",
+                "accepted_or_used_supplements_pending_zotero",
+                "pending_fulltext_requests",
+                "pending_zotero_writeback_plans"
+            ]
+            for key in order {
+                if let value = pending[key] {
+                    lines.append("- \(key): \(value)")
+                }
+            }
+        }
+        lines.append("规则：proposed/pending 只是待办；只有 fetched、accepted_for_draft、used_in_current_draft 或 synced/applied 才能作为本轮正文证据。")
+        stage4QueueStatus = lines.joined(separator: "\n")
+    }
+
+    func copyStage4MasterPrompt() { copyStage4Prompt(marker: "AI_MASTER_PROMPT") }
+
+    func copyStage4Prompt(marker: String) {
+        let path = stage4PromptPath(marker: marker)
+        guard let text = try? String(contentsOfFile: absolutePath(path), encoding: .utf8) else {
+            appendLog("ERROR: 未找到当前章节提示词：\(path)")
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        appendLog("已复制当前章节提示词：\(path)")
+    }
+
+    func stage4PromptPath(marker: String) -> String {
+        let prefix = step07Prefix(material.targetSection)
+        return pathJoin(pathJoin(stage4WorkspaceDir(), "02_ai_prompts"), "\(prefix)_\(marker).md")
+    }
+
     func makeSectionMaterialPack() {
         guard !material.outlinePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择 outline 文件。"); return }
         guard !material.libraryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择文献库 Excel/CSV 文件。"); return }
@@ -645,14 +807,14 @@ STEP06_FULL_RESULT.csv
     }
 
     func copyLocalMCPCommand() {
-        let text = "cd \(section.projectRoot)\nsource .venv/bin/activate\nsource .env.local\nreviewflow-research-mcp --profile local --transport \(mcp.localTransport) --host \(mcp.localHost) --port \(mcp.localPort)"
+        let text = mcpShellCommand(profile: "local", transport: mcp.localTransport, host: mcp.localHost, port: mcp.localPort)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         appendLog("本地 MCP 启动命令已复制到剪贴板。")
     }
 
     func copyRemoteMCPCommand() {
-        let text = "cd \(section.projectRoot)\nsource .venv/bin/activate\nsource .env.local\nreviewflow-research-mcp --profile public --transport \(mcp.remoteTransport) --host \(mcp.remoteHost) --port \(mcp.remotePort)"
+        let text = mcpShellCommand(profile: "public", transport: mcp.remoteTransport, host: mcp.remoteHost, port: mcp.remotePort, includeWriteTokenHint: true)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         appendLog("远程 MCP 启动命令已复制到剪贴板。")
@@ -663,6 +825,55 @@ STEP06_FULL_RESULT.csv
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(mcp.remotePublicURL, forType: .string)
         appendLog("远程 MCP / ChatGPT Connector URL 已复制到剪贴板。")
+    }
+
+    func toggleLocalMCPService() {
+        if localMCPProcess == nil {
+            startLocalMCPService()
+        } else {
+            stopLocalMCPService()
+        }
+    }
+
+    func toggleRemoteMCPService() {
+        if remoteMCPProcess == nil {
+            startRemoteMCPService()
+        } else {
+            stopRemoteMCPService()
+        }
+    }
+
+    func startLocalMCPService() {
+        startMCPService(
+            isRemote: false,
+            profile: "local",
+            transport: mcp.localTransport,
+            host: mcp.localHost,
+            port: mcp.localPort
+        )
+    }
+
+    func startRemoteMCPService() {
+        startMCPService(
+            isRemote: true,
+            profile: "public",
+            transport: mcp.remoteTransport,
+            host: mcp.remoteHost,
+            port: mcp.remotePort
+        )
+    }
+
+    func stopLocalMCPService() {
+        stopMCPService(isRemote: false)
+    }
+
+    func stopRemoteMCPService() {
+        stopMCPService(isRemote: true)
+    }
+
+    func stopMCPServices() {
+        stopLocalMCPService()
+        stopRemoteMCPService()
     }
 
     func resolveFulltextDOI() {
@@ -750,15 +961,27 @@ STEP06_FULL_RESULT.csv
     }
 
     func openFulltextBrowserLogin() {
+        let root = inferProjectRoot()
+        section.projectRoot = root
+        let backend = backendRoot(forWorkspaceRoot: root)
+        let python = shellQuote(pythonExecutable(workspaceRoot: root, backendRoot: backend))
+        let pythonPath = shellQuote(URL(fileURLWithPath: backend).appendingPathComponent("src").standardizedFileURL.path)
         let publisher = fulltext.publisherHint == "auto" ? "generic" : fulltext.publisherHint
-        let command = [
-            "export PYTHONPATH=src${PYTHONPATH:+:$PYTHONPATH}",
-            "python3 -m reviewflow.library_ops.cli browser-login --publisher \(shellQuote(publisher)) --browser-profile-dir \(shellQuote(fulltext.browserProfileDir))"
-        ].joined(separator: " && ")
+        var commands = [
+            "export PYTHONDONTWRITEBYTECODE=1",
+            "export PYTHONNOUSERSITE=1",
+            "export PYTHONPATH=\(pythonPath)${PYTHONPATH:+:$PYTHONPATH}"
+        ]
+        commands.insert(contentsOf: sourceEnvShellLines(), at: 0)
+        if let browsersPath = bundledPlaywrightBrowsersPath() {
+            commands.append("export PLAYWRIGHT_BROWSERS_PATH=\(shellQuote(browsersPath))")
+        }
+        commands.append("\(python) -m reviewflow.library_ops.cli browser-login --publisher \(shellQuote(publisher)) --browser-profile-dir \(shellQuote(fulltext.browserProfileDir))")
+        let command = commands.joined(separator: " && ")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.arguments = ["-lc", command]
-        process.currentDirectoryURL = URL(fileURLWithPath: section.projectRoot)
+        process.currentDirectoryURL = URL(fileURLWithPath: root)
         do {
             try process.run()
             appendLog("已打开机构登录浏览器：publisher=\(publisher), profile=\(fulltext.browserProfileDir)")
@@ -802,6 +1025,122 @@ STEP06_FULL_RESULT.csv
         })
     }
 
+    private func startMCPService(isRemote: Bool, profile: String, transport: String, host: String, port: String) {
+        if isRemote, remoteMCPProcess != nil {
+            appendLog("远程 MCP 已在运行。")
+            return
+        }
+        if !isRemote, localMCPProcess != nil {
+            appendLog("本地 MCP 已在运行。")
+            return
+        }
+
+        let root = inferProjectRoot()
+        section.projectRoot = root
+        let label = isRemote ? "远程 MCP" : "本地 MCP"
+        let command = mcpShellCommand(profile: profile, transport: transport, host: host, port: port, includeWriteTokenHint: isRemote)
+        appendLog("▶︎ 启动\(label)：\(transport) \(host):\(port)")
+
+        let process = Process()
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-lc", command]
+        process.currentDirectoryURL = URL(fileURLWithPath: root)
+        process.environment = ProcessInfo.processInfo.environment
+        process.standardOutput = stdout
+        process.standardError = stderr
+
+        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor in self?.appendMCPOutput(text, isRemote: isRemote) }
+        }
+        stderr.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor in self?.appendMCPOutput(text, isRemote: isRemote) }
+        }
+
+        process.terminationHandler = { [weak self, weak process] finished in
+            Task { @MainActor in
+                guard let self else { return }
+                if isRemote {
+                    guard let process, self.remoteMCPProcess === process else { return }
+                    self.remoteMCPStdout?.fileHandleForReading.readabilityHandler = nil
+                    self.remoteMCPStderr?.fileHandleForReading.readabilityHandler = nil
+                    self.remoteMCPProcess = nil
+                    self.remoteMCPStdout = nil
+                    self.remoteMCPStderr = nil
+                    self.mcp.remoteEnabled = false
+                    self.remoteMCPStatus = finished.terminationStatus == 0 ? "已停止" : "已退出（\(finished.terminationStatus)）"
+                    self.appendLog("■ 远程 MCP 退出码：\(finished.terminationStatus)")
+                } else {
+                    guard let process, self.localMCPProcess === process else { return }
+                    self.localMCPStdout?.fileHandleForReading.readabilityHandler = nil
+                    self.localMCPStderr?.fileHandleForReading.readabilityHandler = nil
+                    self.localMCPProcess = nil
+                    self.localMCPStdout = nil
+                    self.localMCPStderr = nil
+                    self.mcp.localEnabled = false
+                    self.localMCPStatus = finished.terminationStatus == 0 ? "已停止" : "已退出（\(finished.terminationStatus)）"
+                    self.appendLog("■ 本地 MCP 退出码：\(finished.terminationStatus)")
+                }
+            }
+        }
+
+        do {
+            try process.run()
+            if isRemote {
+                remoteMCPProcess = process
+                remoteMCPStdout = stdout
+                remoteMCPStderr = stderr
+                mcp.remoteEnabled = true
+                remoteMCPStatus = "运行中"
+            } else {
+                localMCPProcess = process
+                localMCPStdout = stdout
+                localMCPStderr = stderr
+                mcp.localEnabled = true
+                localMCPStatus = "运行中"
+            }
+            appendLog("\(label) 已启动。")
+        } catch {
+            if isRemote {
+                mcp.remoteEnabled = false
+                remoteMCPStatus = "启动失败"
+            } else {
+                mcp.localEnabled = false
+                localMCPStatus = "启动失败"
+            }
+            appendLog("ERROR: \(label) 启动失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func stopMCPService(isRemote: Bool) {
+        if isRemote {
+            guard let process = remoteMCPProcess else {
+                mcp.remoteEnabled = false
+                remoteMCPStatus = "未启动"
+                return
+            }
+            appendLog("停止远程 MCP。")
+            mcp.remoteEnabled = false
+            remoteMCPStatus = "正在停止"
+            process.terminate()
+        } else {
+            guard let process = localMCPProcess else {
+                mcp.localEnabled = false
+                localMCPStatus = "未启动"
+                return
+            }
+            appendLog("停止本地 MCP。")
+            mcp.localEnabled = false
+            localMCPStatus = "正在停止"
+            process.terminate()
+        }
+    }
+
     func startLibraryOpsWatcher() {
         guard !isWatcherRunning else {
             appendLog("library-ops watcher 已在运行。")
@@ -825,7 +1164,13 @@ STEP06_FULL_RESULT.csv
         process.arguments = ["-lc", command]
         process.currentDirectoryURL = URL(fileURLWithPath: section.projectRoot)
         var env = ProcessInfo.processInfo.environment
-        env["PYTHONPATH"] = "src"
+        let watcherBackend = backendRoot(forWorkspaceRoot: section.projectRoot)
+        env["PYTHONPATH"] = URL(fileURLWithPath: watcherBackend).appendingPathComponent("src").standardizedFileURL.path
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONNOUSERSITE"] = "1"
+        if let browsersPath = bundledPlaywrightBrowsersPath() {
+            env["PLAYWRIGHT_BROWSERS_PATH"] = browsersPath
+        }
         if !watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             env["REVIEWFLOW_TARGET_COLLECTION"] = watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -893,8 +1238,9 @@ STEP06_FULL_RESULT.csv
         let args = watcherArguments()
         let text = """
         cd \(shellQuote(section.projectRoot))
-        source .venv/bin/activate
-        [ -f .env.local ] && source .env.local
+        [ -f .venv/bin/activate ] && source .venv/bin/activate
+        if [ -f \(shellQuote(Self.sharedEnvLocalPath())) ]; then set -a; source \(shellQuote(Self.sharedEnvLocalPath())); set +a; fi
+        if [ -f .env.local ]; then set -a; source .env.local; set +a; fi
         export REVIEWFLOW_TARGET_COLLECTION=\(shellQuote(watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines)))
         reviewflow-library-ops \(args.map(shellQuote).joined(separator: " "))
         """
@@ -907,7 +1253,7 @@ STEP06_FULL_RESULT.csv
         if selectedStepID == "06" {
             openURLFromPath(section.outDir)
         } else if selectedStepID == "07" {
-            openURLFromPath(pathJoin(material.outDir, material.targetSection))
+            openURLFromPath(stage4WorkspaceDir())
         } else {
             openURLFromPath(section.projectRoot)
         }
@@ -987,7 +1333,7 @@ STEP06_FULL_RESULT.csv
     }
 
     private static func detectProjectRoot() -> String {
-        if let envRoot = ProcessInfo.processInfo.environment["REVIEWFLOW_PROJECT_ROOT"], isProjectRoot(envRoot) {
+        if let envRoot = ProcessInfo.processInfo.environment["REVIEWFLOW_PROJECT_ROOT"], !envRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return URL(fileURLWithPath: envRoot).standardizedFileURL.path
         }
         let starts = [
@@ -995,15 +1341,37 @@ STEP06_FULL_RESULT.csv
             Bundle.main.bundleURL.standardizedFileURL
         ]
         for start in starts {
-            var url = start
-            for _ in 0..<12 {
-                if isProjectRoot(url.path) { return url.path }
-                let parent = url.deletingLastPathComponent()
-                if parent.path == url.path { break }
-                url = parent
-            }
+            if let root = findProjectRoot(startingAt: start) { return root }
+        }
+        if bundledBackendRoot() != nil {
+            return defaultWorkspaceRoot()
         }
         return FileManager.default.currentDirectoryPath
+    }
+
+    private static func bundledBackendRoot() -> String? {
+        guard let resourceURL = Bundle.main.resourceURL else { return nil }
+        let root = resourceURL.appendingPathComponent("reviewflow-backend").standardizedFileURL.path
+        return isProjectRoot(root) ? root : nil
+    }
+
+    private static func defaultWorkspaceRoot() -> String {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        return (documents ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+            .appendingPathComponent("ReviewFlow")
+            .standardizedFileURL
+            .path
+    }
+
+    private static func findProjectRoot(startingAt start: URL) -> String? {
+        var url = start.standardizedFileURL
+        for _ in 0..<12 {
+            if isProjectRoot(url.path) { return url.path }
+            let parent = url.deletingLastPathComponent()
+            if parent.path == url.path { break }
+            url = parent
+        }
+        return nil
     }
 
     private static func isProjectRoot(_ path: String) -> Bool {
@@ -1014,18 +1382,34 @@ STEP06_FULL_RESULT.csv
     }
 
     private func inferProjectRoot() -> String {
-        var url = URL(fileURLWithPath: section.projectRoot).standardizedFileURL
-        for _ in 0..<12 {
-            let src = url.appendingPathComponent("src/reviewflow").path
-            let pyproject = url.appendingPathComponent("pyproject.toml").path
-            if FileManager.default.fileExists(atPath: src) && FileManager.default.fileExists(atPath: pyproject) {
-                return url.path
+        let raw = section.projectRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = URL(fileURLWithPath: raw.isEmpty ? Self.detectProjectRoot() : raw).standardizedFileURL.path
+        if Self.isProjectRoot(candidate) {
+            return candidate
+        }
+        if Self.bundledBackendRoot() != nil {
+            if !FileManager.default.fileExists(atPath: candidate) {
+                try? FileManager.default.createDirectory(atPath: candidate, withIntermediateDirectories: true)
             }
-            let parent = url.deletingLastPathComponent()
-            if parent.path == url.path { break }
-            url = parent
+            return candidate
+        }
+        if let root = Self.findProjectRoot(startingAt: URL(fileURLWithPath: candidate)) {
+            return root
         }
         return FileManager.default.currentDirectoryPath
+    }
+
+    private func backendRoot(forWorkspaceRoot workspaceRoot: String) -> String {
+        if Self.isProjectRoot(workspaceRoot) {
+            return workspaceRoot
+        }
+        if let bundled = Self.bundledBackendRoot() {
+            return bundled
+        }
+        if let root = Self.findProjectRoot(startingAt: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)) {
+            return root
+        }
+        return workspaceRoot
     }
 
     private func runReviewFlowCLI(_ args: [String], label: String, module: String = "reviewflow.step10.cli", extraEnvironment: [String: String] = [:], timeoutSeconds: TimeInterval? = nil, afterFinish: ((ProcessResult) -> Void)? = nil, afterSuccess: (() -> Void)? = nil) {
@@ -1035,8 +1419,9 @@ STEP06_FULL_RESULT.csv
         }
         let root = inferProjectRoot()
         section.projectRoot = root
-        let python = pythonExecutable(root: root)
-        let env = extraEnvironment
+        let backend = backendRoot(forWorkspaceRoot: root)
+        let python = pythonExecutable(workspaceRoot: root, backendRoot: backend)
+        let env = reviewFlowEnvironment(workspaceRoot: root, backendRoot: backend, extraEnvironment: extraEnvironment)
         isRunning = true
         appendLog("▶︎ \(label)")
         appendLog("\(python) -m \(module) \(args.joined(separator: " "))")
@@ -1046,7 +1431,7 @@ STEP06_FULL_RESULT.csv
                 executable: python,
                 arguments: ["-m", module] + args,
                 currentDirectory: root,
-                environment: env.merging(["PYTHONPATH": "src"]) { current, _ in current },
+                environment: env,
                 timeoutSeconds: timeoutSeconds
             )
             await MainActor.run {
@@ -1143,6 +1528,14 @@ STEP06_FULL_RESULT.csv
         return "SECTION_\(slug.isEmpty ? "section" : slug)"
     }
 
+    private func stage4SectionSlug(_ section: String) -> String {
+        let slug = section
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "[^0-9A-Za-z_.-]+", with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return slug.isEmpty ? "section" : slug
+    }
+
     private func appendLog(_ text: String) {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
@@ -1154,6 +1547,12 @@ STEP06_FULL_RESULT.csv
         let cleaned = text.trimmingCharacters(in: .newlines)
         guard !cleaned.isEmpty else { return }
         appendLog(cleaned)
+    }
+
+    private func appendMCPOutput(_ text: String, isRemote: Bool) {
+        let cleaned = text.trimmingCharacters(in: .newlines)
+        guard !cleaned.isEmpty else { return }
+        appendLog("\(isRemote ? "远程 MCP" : "本地 MCP"): \(cleaned)")
     }
 
     private func absolutePath(_ path: String) -> String {
@@ -1200,27 +1599,126 @@ STEP06_FULL_RESULT.csv
     private func watcherShellCommand(arguments: [String]) -> String {
         let resolvedRoot = inferProjectRoot()
         section.projectRoot = resolvedRoot
+        let backend = backendRoot(forWorkspaceRoot: resolvedRoot)
         let root = shellQuote(resolvedRoot)
         let collection = shellQuote(watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines))
-        let python = shellQuote(pythonExecutable(root: resolvedRoot))
+        let python = shellQuote(pythonExecutable(workspaceRoot: resolvedRoot, backendRoot: backend))
+        let pythonPath = shellQuote(URL(fileURLWithPath: backend).appendingPathComponent("src").standardizedFileURL.path)
         let commandArgs = arguments.map(shellQuote).joined(separator: " ")
-        return [
+        var commands = [
             "cd \(root)",
-            "test -d src/reviewflow",
             "test -x \(python)",
-            "if [ -f .env.local ]; then set -a; source .env.local; set +a; fi",
             "export REVIEWFLOW_TARGET_COLLECTION=\(collection)",
-            "export PYTHONPATH=src${PYTHONPATH:+:$PYTHONPATH}",
-            "exec \(python) -m reviewflow.library_ops.cli \(commandArgs)"
-        ].joined(separator: " && ")
+            "export PYTHONDONTWRITEBYTECODE=1",
+            "export PYTHONNOUSERSITE=1",
+            "export PYTHONPATH=\(pythonPath)${PYTHONPATH:+:$PYTHONPATH}"
+        ]
+        commands.insert(contentsOf: sourceEnvShellLines(), at: 2)
+        if let browsersPath = bundledPlaywrightBrowsersPath() {
+            commands.append("export PLAYWRIGHT_BROWSERS_PATH=\(shellQuote(browsersPath))")
+        }
+        commands.append("exec \(python) -m reviewflow.library_ops.cli \(commandArgs)")
+        return commands.joined(separator: " && ")
     }
 
-    private func pythonExecutable(root: String) -> String {
-        let venvPython = URL(fileURLWithPath: root).appendingPathComponent(".venv/bin/python3").standardizedFileURL.path
-        if FileManager.default.isExecutableFile(atPath: venvPython) {
-            return venvPython
+    private func mcpShellCommand(profile: String, transport: String, host: String, port: String, includeWriteTokenHint: Bool = false) -> String {
+        let resolvedRoot = inferProjectRoot()
+        section.projectRoot = resolvedRoot
+        let backend = backendRoot(forWorkspaceRoot: resolvedRoot)
+        let root = shellQuote(resolvedRoot)
+        let python = shellQuote(pythonExecutable(workspaceRoot: resolvedRoot, backendRoot: backend))
+        let pythonPath = shellQuote(URL(fileURLWithPath: backend).appendingPathComponent("src").standardizedFileURL.path)
+        let stage4Root = material.stage4OutDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "runs/stage4_sections" : material.stage4OutDir
+        var lines = [
+            "cd \(root)",
+            "export PYTHONDONTWRITEBYTECODE=1",
+            "export PYTHONNOUSERSITE=1",
+            "export PYTHONPATH=\(pythonPath)${PYTHONPATH:+:$PYTHONPATH}",
+            "export REVIEWFLOW_STAGE4_ROOT=\(shellQuote(stage4Root))"
+        ]
+        lines.insert(contentsOf: sourceEnvShellLines(), at: 1)
+        if includeWriteTokenHint {
+            lines.append("# 可选但推荐公网 MCP 设置：export REVIEWFLOW_STAGE4_WRITE_TOKEN='替换为随机长 token'")
+        }
+        lines.append("\(python) -m reviewflow.mcp.research_gateway --profile \(shellQuote(profile)) --transport \(shellQuote(transport)) --host \(shellQuote(host)) --port \(shellQuote(port))")
+        return lines.joined(separator: "\n")
+    }
+
+    private func pythonExecutable(workspaceRoot: String, backendRoot: String) -> String {
+        let candidates = [
+            URL(fileURLWithPath: backendRoot).appendingPathComponent("reviewflow-python/bin/python3").standardizedFileURL.path,
+            URL(fileURLWithPath: backendRoot).appendingPathComponent(".venv/bin/python3").standardizedFileURL.path,
+            URL(fileURLWithPath: workspaceRoot).appendingPathComponent(".venv/bin/python3").standardizedFileURL.path
+        ]
+        for candidate in candidates where FileManager.default.isExecutableFile(atPath: candidate) {
+            return candidate
         }
         return "/usr/bin/python3"
+    }
+
+    private static func sharedEnvLocalPath() -> String {
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".reviewflow/.env.local")
+            .standardizedFileURL
+            .path
+    }
+
+    private func reviewFlowEnvironment(workspaceRoot: String, backendRoot: String, extraEnvironment: [String: String]) -> [String: String] {
+        var env = dotenvEnvironment(path: Self.sharedEnvLocalPath())
+        for (key, value) in dotenvEnvironment(root: workspaceRoot) { env[key] = value }
+        for (key, value) in extraEnvironment { env[key] = value }
+        let srcPath = URL(fileURLWithPath: backendRoot).appendingPathComponent("src").standardizedFileURL.path
+        if let existing = env["PYTHONPATH"], !existing.isEmpty {
+            env["PYTHONPATH"] = "\(srcPath):\(existing)"
+        } else {
+            env["PYTHONPATH"] = srcPath
+        }
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONNOUSERSITE"] = "1"
+        if let browsersPath = bundledPlaywrightBrowsersPath() {
+            env["PLAYWRIGHT_BROWSERS_PATH"] = browsersPath
+        }
+        return env
+    }
+
+    private func bundledPlaywrightBrowsersPath() -> String? {
+        guard let resourceURL = Bundle.main.resourceURL else { return nil }
+        let path = resourceURL.appendingPathComponent("ms-playwright").standardizedFileURL.path
+        return FileManager.default.fileExists(atPath: path) ? path : nil
+    }
+
+    private func sourceEnvShellLines() -> [String] {
+        let shared = shellQuote(Self.sharedEnvLocalPath())
+        return [
+            "if [ -f \(shared) ]; then set -a; source \(shared); set +a; fi",
+            "if [ -f .env.local ]; then set -a; source .env.local; set +a; fi"
+        ]
+    }
+
+    private func dotenvEnvironment(root: String) -> [String: String] {
+        let path = URL(fileURLWithPath: root).appendingPathComponent(".env.local").standardizedFileURL.path
+        return dotenvEnvironment(path: path)
+    }
+
+    private func dotenvEnvironment(path: String) -> [String: String] {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [:] }
+        var env: [String: String] = [:]
+        for rawLine in text.split(whereSeparator: \.isNewline).map(String.init) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            if line.hasPrefix("export ") {
+                line.removeFirst("export ".count)
+                line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard let equal = line.firstIndex(of: "=") else { continue }
+            let key = String(line[..<equal]).trimmingCharacters(in: .whitespacesAndNewlines)
+            var value = String(line[line.index(after: equal)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if (value.hasPrefix("\"") && value.hasSuffix("\"")) || (value.hasPrefix("'") && value.hasSuffix("'")) {
+                value = String(value.dropFirst().dropLast())
+            }
+            if !key.isEmpty { env[key] = value }
+        }
+        return env
     }
 
     private func shellQuote(_ value: String) -> String {

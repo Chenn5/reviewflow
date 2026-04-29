@@ -6,6 +6,8 @@
 
 项目初衷与长期边界见：`docs/project_vision.md`。后续开发以 `AI_review_workflow_guidance.md` 作为流程源文档；每实现一个新步骤，先回到该文件对应章节确认输入、输出、AI 职责、本地代码职责和人工复核点。
 
+阶段四 UI 结构说明见：`docs/section_drafting_ui_optimization.md`。
+
 当前已实现重点：
 
 ```text
@@ -14,9 +16,10 @@ AI：GPT Pro / Deep Research 完成文献章节分类
 Python：生成单次上传任务包、导入/合并/校验 AI 表格、同步 Zotero
 Zotero Web API：默认写回 tags + notes；本地 JS / 插件保留为备用
 
-Step 07 / section_material_pack
-Python：按章节筛选直接/间接文献并生成单章节 GPT Pro 素材分析包
-AI：GPT Pro 分析每篇文献如何支撑目标章节
+Stage 4 / 章节初稿写作工作台
+Python：按 section 生成本地 workspace、AI 总控/分步提示词、outputs/audit/Zotero 写回模板
+AI：通过 MCP + Zotero 读取本节已有文献、补全文、必要时 Scopus 补文献，在当前 section 内完成 A 文献分析、B 段落大纲、C 逐段初稿
+旧 Step 07 / section_material_pack 仍保留为无 MCP 场景兼容模式
 
 Research Connectors / MCP
 Zotero 7 Local API：查本地文献、笔记、PDF 文本片段
@@ -59,35 +62,19 @@ reviewflow-step06 make-promptpack \
   --batch-size 50
 ```
 
-上传给 GPT Pro：
-
-```text
-runs/section_classification/upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md
-```
-
-GPT Pro 应输出：
-
-```text
-STEP06_FULL_RESULT.csv
-```
-
-放到：
+GPT Pro 应输出 `STEP06_FULL_RESULT.csv`，放到：
 
 ```text
 runs/section_classification/outputs/STEP06_FULL_RESULT.csv
 ```
 
-合并：
+合并与校验：
 
 ```bash
 reviewflow-step06 merge-ai \
   --inputs runs/section_classification/outputs/STEP06_FULL_RESULT.csv \
   --out runs/section_classification/step06_ai_classification_merged.csv
-```
 
-校验：
-
-```bash
 reviewflow-step06 validate-ai \
   --ai-table runs/section_classification/step06_ai_classification_merged.csv \
   --outline inputs/outline.txt \
@@ -118,13 +105,148 @@ reviewflow-step06 sync-zotero \
   --out runs/section_classification/zotero_plan/zotero_update_plan.json
 ```
 
-本地备用包可在 Zotero 7 中通过 `Tools / 工具 → Developer → Run JavaScript` 执行同目录的 `zotero_update_plan_local_apply.js`。
+## 3. Stage 4：章节初稿写作工作台
 
-ReviewFlow Connector 插件仍保留为备用入口。
+第四阶段已经从“上传一个章节材料包、下载一个 CSV”重构为 **section workspace + AI 指挥提示词 + MCP/Zotero 闭环 + 本地审计留痕**。
 
-## 3. Step 07：章节材料包生成
+核心流程：
 
-为 2.1 生成材料包：
+```text
+Step 06 分类表 + 文献库 + outline
+  → 生成 stage4_sections/x.x 工作区
+  → 复制 02_ai_prompts/SECTION_x.x_AI_MASTER_PROMPT.md 给线上/线下 AI
+  → AI 通过 MCP + Zotero 在当前 section 内完成 A 文献分析、B 段落大纲、C 逐段初稿
+  → AI 在工作过程中直接决定补文献 adopt/reject/defer
+  → 被 AI 采用的补充文献通过 stage4_accept_supplement_for_draft 自动进入 Zotero 同步 queue
+  → 如果 MCP 暴露了 stage4_* 文件工具，AI 可直接写回 03_outputs/ 和 05_audit/
+  → 如果没有 stage4_* 文件工具，AI 输出 Markdown，由用户手动保存到对应文件
+  → MCP 调用、证据缺口、补文献采用记录、全文请求、Zotero 同步账本保存到 05_audit/ 与 06_zotero_writeback/
+  → 本地 watcher 自动同步 Zotero；刷新进度，继续下一个 section
+```
+
+为单个 section 生成章节初稿工作区：
+
+```bash
+reviewflow-step07 make-stage4-workspace \
+  --outline inputs/outline.txt \
+  --library inputs/library_tagged.xlsx \
+  --classification runs/section_classification/step06_ai_classification_merged.csv \
+  --section 2.1 \
+  --outdir runs/stage4_sections \
+  --max-papers 120 \
+  --writing-language English \
+  --min-paragraph-refs 4 \
+  --target-collection APRreview
+```
+
+为大纲中的所有 x.x section 生成工作区并刷新全文章节 index：
+
+```bash
+reviewflow-step07 make-stage4-workspace \
+  --outline inputs/outline.txt \
+  --library inputs/library_tagged.xlsx \
+  --classification runs/section_classification/step06_ai_classification_merged.csv \
+  --section all \
+  --outdir runs/stage4_sections
+```
+
+典型目录：
+
+```text
+runs/stage4_sections/2.1/
+  00_overview/STAGE4_DASHBOARD.md
+  01_inputs/SECTION_2.1_selection.csv
+  01_inputs/SECTION_2.1_papers.jsonl
+  01_inputs/SECTION_2.1_existing_dois.txt
+  02_ai_prompts/SECTION_2.1_AI_MASTER_PROMPT.md
+  02_ai_prompts/SECTION_2.1_07_SECTION_ANALYSIS_PROMPT.md
+  02_ai_prompts/SECTION_2.1_08_PARAGRAPH_OUTLINE_PROMPT.md
+  02_ai_prompts/SECTION_2.1_09_PARAGRAPH_WRITING_PROMPT_TEMPLATE.md
+  02_ai_prompts/SECTION_2.1_MCP_ZOTERO_PROTOCOL.md
+  03_outputs/07_section_literature_analysis.md
+  03_outputs/08_paragraph_outline.md
+  03_outputs/09_paragraphs/Pxx_TEMPLATE.md
+  03_outputs/09_section_draft.md
+  03_outputs/09_section_completion_report.md
+  05_audit/evidence_gap_register.csv
+  05_audit/supplement_candidate_register.csv
+  05_audit/fulltext_request_register.csv
+  06_zotero_writeback/zotero_stage4_writeback_plan_template.jsonl
+  06_zotero_writeback/zotero_stage4_writeback_plan.jsonl
+  04_versions/  # stage4_* 工具覆盖写入前的自动备份
+  stage4_manifest.json
+  stage4_progress.json
+```
+
+刷新单个 section 进度：
+
+```bash
+reviewflow-step07 stage4-progress --workspace runs/stage4_sections/2.1
+```
+
+刷新整篇文章进度 index：
+
+```bash
+reviewflow-step07 stage4-index \
+  --outline inputs/outline.txt \
+  --library inputs/library_tagged.xlsx \
+  --classification runs/section_classification/step06_ai_classification_merged.csv \
+  --outdir runs/stage4_sections
+```
+
+输出：
+
+```text
+runs/stage4_sections/stage4_sections_index.csv
+```
+
+### 章节初稿写作中 AI 的行为边界
+
+- 已有文献先通过 ZoteroKey 调用 `zotero_fetch`。
+- 摘要/notes 不足时再调用 `zotero_fetch(include_pdf_text=true)` 或同等全文片段工具。
+- 仍不足时调用 `propose_fulltext_fetch` 生成本地 queue plan，不能硬写具体事实。
+- 某段文献不足时，先登记 evidence gap，再用 `scopus_search` / `find_supplemental_papers` 补候选。
+- 接受补充文献时必须调用 `propose_ingest_candidate`，并准备 `#section`、`AI补充`、`stage4:section` 标签和 `AI章节分类记录` note。
+- 如果 Research MCP 中有 Stage4 文件工具，AI 应使用 `stage4_read_context` 读取当前 section，再用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_append_audit_row`、`stage4_append_zotero_writeback_plan` 直接写回本地工作区。
+- Stage4 文件工具不允许任意路径读写，只能读写 `REVIEWFLOW_STAGE4_ROOT/<section>/` 里的白名单文件；覆盖写入前会自动备份到 `04_versions/`。
+- 如果设置了 `REVIEWFLOW_STAGE4_WRITE_TOKEN`，远程 AI 调用写工具时必须传入 `auth_token`。
+
+### Stage4 MCP 文件写入工具
+
+Research MCP 现在同时提供本地/远程 AI 可用的受限写入工具：
+
+```text
+stage4_list_sections
+stage4_get_workspace
+stage4_read_context
+stage4_read_file
+stage4_read_paragraph
+stage4_write_output
+stage4_write_paragraph
+stage4_append_audit_row
+stage4_append_action_log
+stage4_append_zotero_writeback_plan
+stage4_refresh_progress
+```
+
+默认根目录是：
+
+```bash
+export REVIEWFLOW_STAGE4_ROOT=runs/stage4_sections
+```
+
+公网 MCP 推荐设置一个写入 token：
+
+```bash
+export REVIEWFLOW_STAGE4_WRITE_TOKEN="自己生成的一串随机字符"
+./scripts/run_reviewflow_research_public_sse.sh
+```
+
+如果设置了 token，把它告诉可信的远程 AI，让它在 `stage4_write_*` / `stage4_append_*` 调用里传 `auth_token`。
+
+### 旧 Step 07 兼容模式
+
+无 MCP 场景仍可生成旧材料包：
 
 ```bash
 reviewflow-step07 make-section-pack \
@@ -135,36 +257,6 @@ reviewflow-step07 make-section-pack \
   --outdir runs/section_materials \
   --max-papers 80 \
   --batch-size 50
-```
-
-上传给 GPT Pro：
-
-```text
-runs/section_materials/2.1/SECTION_2.1_UPLOAD_TO_GPT_PRO.md
-```
-
-GPT Pro 应输出：
-
-```text
-SECTION_2.1_ANALYSIS_RESULT.csv
-```
-
-放入：
-
-```text
-runs/section_materials/2.1/outputs/
-```
-
-合并与校验：
-
-```bash
-reviewflow-step07 merge-section-ai \
-  --inputs runs/section_materials/2.1/outputs/SECTION_2.1_ANALYSIS_RESULT.csv \
-  --out runs/section_materials/2.1/SECTION_2.1_analysis_merged.csv
-
-reviewflow-step07 validate-section-ai \
-  --analysis-table runs/section_materials/2.1/SECTION_2.1_analysis_merged.csv \
-  --manifest runs/section_materials/2.1/SECTION_2.1_manifest.json
 ```
 
 ## 4. Zotero 同步架构
@@ -223,88 +315,20 @@ reviewflow-elsevier check-config
 ```bash
 ./scripts/run_reviewflow_research_public_sse.sh
 # 另开终端
-./scripts/open_ngrok_tunnel.sh 8020
-```
-
-ChatGPT Connector 模板：
-
-```text
-configs/mcp/chatgpt_reviewflow_research_public_connector_template.md
+./scripts/open_ngrok_tunnel.sh 8021
 ```
 
 详细文档：
 
 ```text
 docs/research_mcp_zotero_elsevier.md
-docs/step07_with_research_mcp.md
-docs/elsevier_connector_notes.md
+docs/stage4_mcp_zotero_section_workflow.md
+docs/stage4_mcp_file_write_tools.md
+docs/fulltext_resolver_library_ops.md
+docs/fulltext_browser_login_download.md
 ```
-
-## 6. Research MCP 的使用边界
-
-```text
-适合：
-- GPT Pro 查询本地 Zotero 文献、摘要、标签、笔记
-- 摘要不足时读取本地 Zotero PDF 文本片段
-- 章节支撑文献不足时检索 Scopus / ScienceDirect
-- 获取 ScienceDirect 有权限全文片段用于事实核查
-
-不适合：
-- 直接写回 Zotero
-- 删除 / 移动 / 合并文献
-- 绕过机构权限下载全文
-- 长期裸露公网无鉴权 MCP
-```
-
-批量写回 Zotero 继续使用：
-
-```text
-zotero_update_plan.json + ReviewFlow Zotero Connector.xpi
-```
-
-## 7. 参考资料文件流
-
-```text
-06：全库文献 → 章节分类 → Zotero 标签
-07：某章节文献 → 逐篇素材分析
-08：章节素材 → 段落大纲和论点聚类
-MCP：为 07 以后提供 Zotero/PDF/Scopus/ScienceDirect 查询增强
-```
-
-
-## Zotero 同步
-
-默认同步模式已改为 **Web API 优先**：
-
-- 读取与状态检查：Zotero 7 Local HTTP API
-- 默认轻量写回：Zotero Web API（标签、子笔记）
-- 本地 JS / 插件：保留为备用入口
-
-Step 06 运行后，会生成：
-
-- `zotero_web_api_sync_report.csv`
-
-本地备用模式还会生成：
-
-- `zotero_update_plan.json`
-- `zotero_update_plan_preview.html`
-- `zotero_update_plan_report.csv`
-- `zotero_update_plan_local_apply.js`
-- `zotero_update_plan_run_in_zotero.md`
-
-## Research MCP
-
-已支持 **local / public** 两种 profile：
-
-- `local`：本机使用，默认 `127.0.0.1:8020`
-- `public`：远程使用，建议经 VPS + WireGuard + HTTPS 入口暴露
-
-两种 profile 都保留只读检索能力；当前写库相关能力默认以 **proposal plan** 形式落盘到 `runs/library_ops_queue/`。
-
 
 ## 6. DOI 全文解析器 + 本地 library ops queue
-
-这版新增了：
 
 ```text
 远程 AI / 本地 AI
@@ -313,19 +337,7 @@ runs/library_ops_queue/plans/*.json
   ↓
 本地执行器 reviewflow-library-ops execute
   ↓
-DOI resolver
-  ├── 先查本地 Zotero 是否已有 PDF
-  ├── 再查 Unpaywall OA 位置
-  ├── 再查 Crossref full-text links / TDM links
-  ├── Elsevier / ScienceDirect 优先走官方 API
-  └── 其他出版社回退到本地浏览器 + institutional login
-  ↓
-下载全文并生成 local_apply_bundle.js
-  ↓
-Zotero 7 Local JavaScript API
-  ├── 复用已有条目，或新建父条目
-  ├── 加 tag / note
-  └── 把 PDF 挂到对应 Zotero 条目
+DOI resolver / browser session / Zotero local apply
 ```
 
 创建 proposal plan：
@@ -352,54 +364,15 @@ reviewflow-library-ops execute \
 ./scripts/run_reviewflow_library_ops_worker.sh
 ```
 
-详细说明见：
-
-```text
-docs/fulltext_resolver_library_ops.md
-docs/fulltext_browser_login_download.md
-```
-
-本地浏览器全文测试示例：
+常驻 watcher，供 Stage4 AI 采用补文献后自动同步 Zotero：
 
 ```bash
-reviewflow-library-ops browser-login \
-  --publisher wiley \
-  --browser-profile-dir "$REVIEWFLOW_BROWSER_PROFILE_DIR"
-
-reviewflow-library-ops browser-download \
-  --doi "10.1002/anie.202520479" \
-  --publisher-hint wiley \
-  --out-dir runs/library_ops_queue/browser_download_tests \
-  --browser-profile-dir "$REVIEWFLOW_BROWSER_PROFILE_DIR"
+export REVIEWFLOW_TARGET_COLLECTION="APRreview"
+./scripts/run_reviewflow_library_ops_watcher.sh
 ```
 
-ACS/Wiley 等需要人机验证或机构登录时，推荐启动约定好的 ReviewFlow 浏览器会话。用户本人在这个窗口里登录各出版社/机构账号，后续下载和执行 plan 都复用它：
+该脚本默认运行 `watch --auto-apply-zotero --ignore-existing`，AI 采用的补充文献会进入 `runs/library_ops_queue/plans/` 并由 watcher 自动入库、打标签、写 `AI章节分类记录`。
 
-```bash
-reviewflow-library-ops browser-session start \
-  --browser-profile-dir "$REVIEWFLOW_BROWSER_PROFILE_DIR" \
-  --browser-channel chrome \
-  --cdp-port 9224 \
-  --open-logins
+### Stage4 证据队列状态
 
-reviewflow-library-ops browser-session open-doi \
-  --doi "10.1021/jacs.6c00787" \
-  --publisher acs
-
-reviewflow-library-ops browser-attach-download \
-  --doi "10.1021/jacs.6c00787" \
-  --publisher-hint acs \
-  --out-dir runs/library_ops_queue/browser_download_tests/acs_jacs_6c00787 \
-  --cdp-url "${REVIEWFLOW_BROWSER_CDP_URL:-http://127.0.0.1:9224}"
-```
-
-已有 plan 时可用同一个窗口执行并挂回 Zotero：
-
-```bash
-reviewflow-library-ops execute \
-  --plan runs/library_ops_queue/plans/<plan>.json \
-  --queue-root runs/library_ops_queue \
-  --prefer-browser \
-  --use-browser-session \
-  --auto-apply-zotero
-```
+阶段四中，AI 负责在 A/B/C 工作过程中决定补文献是否采用。`proposed/pending` 只是候选或请求，不能作为正文证据；`adopted_by_ai/used_in_current_draft` 才表示本轮初稿已经采用。被 AI 采用的补充文献会通过 `stage4_accept_supplement_for_draft` 自动创建 library-ops queue，watcher 开启后会同步回 Zotero。刷新本节进度后，GUI 和 `00_overview/STAGE4_PROGRESS.md` 会显示证据缺口、补文献采用/同步、全文请求和 Zotero 同步队列摘要。详细规则见 `docs/stage4_evidence_queue_policy.md`。

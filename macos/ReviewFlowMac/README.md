@@ -20,13 +20,74 @@ cd macos/ReviewFlowMac
 swift run ReviewFlowMac
 ```
 
-也可以直接双击 / 用 Xcode 打开：
+也可以构建可双击的 `.app`：
+
+```bash
+scripts/build_macos_app.sh
+open macos/ReviewFlowMac/.build/ReviewFlowMac.app
+```
+
+也可以直接用 Xcode 打开：
 
 ```bash
 open Package.swift
 ```
 
 在 Xcode 中选择 `ReviewFlowMac` scheme，点击 Run 即可。首次启动后，应用会自动向上查找包含 `pyproject.toml` 和 `src/reviewflow` 的项目根目录；如果没有识别成功，可在菜单 `ReviewFlow > 打开项目目录…` 手动选择项目根目录。
+
+## 环境变量与项目目录
+
+macOS App 会先读取机器级环境文件：
+
+```text
+~/.reviewflow/.env.local
+```
+
+然后再读取当前项目根目录下的：
+
+```text
+<project-root>/.env.local
+```
+
+后者会覆盖前者。推荐把长期不变的密钥放到 `~/.reviewflow/.env.local`，例如 `ELSEVIER_API_KEY`、`ELSEVIER_INSTTOKEN`、`ZOTERO_API_KEY`、`REVIEWFLOW_STAGE4_WRITE_TOKEN`；每个项目自己的运行文件、`runs/`、Stage4 工作区和必要的覆盖项仍放在所选项目根目录下。
+
+## 部署到其他 Mac
+
+开发版 `.app` 只包含 SwiftUI 前台，仍依赖当前项目目录里的 Python 后端。要给其他 Mac 使用，推荐生成 portable app：
+
+```bash
+scripts/build_macos_app.sh --portable --configuration release
+```
+
+输出：
+
+```text
+dist/ReviewFlow.app
+```
+
+portable app 会把这些内容打进 bundle：
+
+```text
+Contents/MacOS/ReviewFlowMac
+Contents/Resources/reviewflow-backend/
+Contents/Resources/reviewflow-backend/reviewflow-python/
+```
+
+默认的 portable build 会使用 `uv` 在 app 内安装一份独立 Python runtime，再把 ReviewFlow 后端依赖装入这个 runtime。这样目标 Mac 不需要预先安装项目源码或 Python 虚拟环境。若只是本机开发调试，可显式使用普通 venv：
+
+```bash
+scripts/build_macos_app.sh --portable --python-runtime venv --configuration release
+```
+
+敏感与本地内容不会被打包：`.env.local`、`config.yaml`、`runs/`、Zotero 数据库、cookies、下载 PDF。首次在新机器上运行时，用户仍需要配置自己的工作目录、`.env.local`、Zotero 7 和机构访问环境。
+
+如果需要把 Playwright Chromium 也放进 app，用：
+
+```bash
+scripts/build_macos_app.sh --portable --with-playwright-browsers --configuration release
+```
+
+这是推荐的发布打包命令。脚本会把当前 `src/reviewflow` 后端打进 bundle，因此 Stage4 的 `stage4_*` MCP 文件写回工具也会随 app 一起打包；portable build 结束前会 smoke test `reviewflow.step07.cli`、`reviewflow.mcp.research_gateway` 和 `reviewflow.library_ops.cli`。
 
 ## 当前接入的功能
 
@@ -51,25 +112,29 @@ open Package.swift
 - 文件选择使用 macOS 原生 `NSOpenPanel` / `NSSavePanel`。
 - 命令执行通过 `Process` 调用本地 Python CLI，不在 SwiftUI 中重写业务逻辑。
 
-## Step 07 support
+## 07-09 章节初稿写作 support
 
-The native macOS UI now includes Step 07 `section_material_pack`.
+The native macOS UI now groups Stage4 writing as `07-09 章节初稿写作 section_drafting` instead of exposing old 07/08/09 sidebar steps.
 
 Use it after Step 06 has produced `step06_ai_classification_merged.csv`:
 
-1. Select Step 07 in the sidebar.
+1. Select `07-09 章节初稿写作 section_drafting` in the sidebar.
 2. Choose `outline`, `library_tagged.xlsx/csv`, and the Step 06 merged classification table.
 3. Enter a target section such as `2.1`.
-4. Generate the section material pack.
-5. Upload `SECTION_2.1_UPLOAD_TO_GPT_PRO.md` to GPT Pro and paste the copied instruction.
-6. Put `SECTION_2.1_ANALYSIS_RESULT.csv` into the `outputs` folder.
-7. Merge and validate the result. The merged table becomes Step 08 input.
+4. Generate the section workspace under `runs/stage4_sections/2.1/`.
+5. Copy the AI master prompt to a local or remote AI that can access ReviewFlow Research MCP.
+6. If MCP exposes `stage4_*` tools, AI can directly write A/B/C outputs to `03_outputs/`, paragraph drafts to `03_outputs/09_paragraphs/`, audit records to `05_audit/`, and Zotero writeback plans to `06_zotero_writeback/`.
+7. Refresh this section's progress, review local audit files, then continue to the next section.
+
+Old `section_material_pack` remains available from CLI as a compatibility fallback for no-MCP scenarios.
 
 ## Library ops watcher
 
 The top MCP panel also includes an **自动同步 Watcher** row. This starts and stops the local `reviewflow-library-ops watch` process from the GUI.
 
-- MCP remains the read/propose channel for online AI.
+- The **本地 MCP** and **远程 MCP** toolbar icons start/stop `reviewflow.mcp.research_gateway` using the current MCP settings.
+- MCP output is written to the app run log, and the app stops MCP child processes when it quits.
+- MCP remains the read/propose channel for online AI, and Stage4 `stage4_*` tools can safely write back only to the current section workspace.
 - The watcher is the local write executor that consumes `runs/library_ops_queue/plans/*.json`.
 - By default it requires the target Zotero collection, e.g. `APRreview`, ignores plans that existed before startup, and auto-applies generated Zotero JS locally.
 - Use the settings button to change queue root, target collection, polling interval, browser fallback, and auto-apply behavior.

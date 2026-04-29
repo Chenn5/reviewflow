@@ -21,10 +21,32 @@ from reviewflow.fulltext.browser_downloader import (
 )
 from reviewflow.library_ops.executor import execute_plan
 from reviewflow.library_ops.queue import create_plan, list_plans, load_plan, queue_root, executions_dir, plans_dir
+from reviewflow.step07.stage4_mcp_io import (
+    append_stage4_action_log,
+    append_stage4_audit_row,
+    append_stage4_zotero_writeback_plan,
+    mark_stage4_fulltext_used,
+    request_stage4_fulltext_for_draft,
+    accept_stage4_supplement_for_draft,
+    get_stage4_workspace,
+    get_stage4_queue_summary,
+    list_stage4_sections,
+    read_stage4_context,
+    read_stage4_file,
+    read_stage4_paragraph,
+    refresh_stage4_section_progress,
+    stage4_status_summary,
+    write_stage4_output,
+    write_stage4_paragraph,
+)
 
 
 def _elsevier_available() -> bool:
     return bool(os.environ.get("ELSEVIER_API_KEY") or os.environ.get("X_ELS_APIKEY"))
+
+
+def _queue_root_arg() -> str | None:
+    return os.environ.get("REVIEWFLOW_PLAN_QUEUE_DIR") or None
 
 
 def _default_target_collection() -> str:
@@ -110,13 +132,13 @@ def _elsevier_result(item: dict[str, Any]) -> dict[str, Any]:
 
 def _queue_summary(limit: int = 20, plan_type: str | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for path in list_plans(plan_type=plan_type)[: max(1, limit)]:
+    for path in list_plans(root=_queue_root_arg(), plan_type=plan_type)[: max(1, limit)]:
         try:
             plan = load_plan(path)
         except Exception as exc:
             rows.append({"path": str(path), "status": "invalid", "error": str(exc)})
             continue
-        exec_dir = executions_dir() / str(plan.get("plan_id") or path.stem)
+        exec_dir = executions_dir(_queue_root_arg()) / str(plan.get("plan_id") or path.stem)
         report = exec_dir / "execution_report.json"
         rows.append(
             {
@@ -145,6 +167,7 @@ def create_server(profile: str = "local"):
         instructions=(
             "ReviewFlow research connector. It can search/fetch the user's local Zotero 7 library, "
             "optionally extract local PDF text, and query Elsevier Scopus/ScienceDirect APIs when configured. "
+            "It also exposes restricted Stage4 section-workspace tools that can read/write only whitelisted files under REVIEWFLOW_STAGE4_ROOT. "
             "Public profile tools only propose local library-ops plans. Local profile tools may execute plans, open the local browser, and trigger Zotero writeback on the user's machine."
         ),
     )
@@ -157,7 +180,8 @@ def create_server(profile: str = "local"):
             "zotero_local_api": "unknown",
             "elsevier_api_key": bool(_elsevier_available()),
             "elsevier_insttoken": bool(os.environ.get("ELSEVIER_INSTTOKEN") or os.environ.get("X_ELS_INSTTOKEN")),
-            "queue_root": str(queue_root()),
+            "queue_root": str(queue_root(_queue_root_arg())),
+            "stage4_workspace": stage4_status_summary(),
             "browser_profile_dir": os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR", ""),
             "default_target_collection": _default_target_collection(),
             "unpaywall_email": bool(os.environ.get("UNPAYWALL_EMAIL") or os.environ.get("REVIEWFLOW_CONTACT_EMAIL") or os.environ.get("CONTACT_EMAIL")),
@@ -313,6 +337,7 @@ def create_server(profile: str = "local"):
                 },
                 source="mcp",
                 profile=profile,
+                root=_queue_root_arg(),
             )
             out["plan_id"] = plan.stem
             out["plan_path"] = str(plan)
@@ -337,6 +362,7 @@ def create_server(profile: str = "local"):
             },
             source="mcp",
             profile=profile,
+            root=_queue_root_arg(),
         )
         return {"status": "proposed", "plan_id": path.stem, "path": str(path)}
 
@@ -353,6 +379,7 @@ def create_server(profile: str = "local"):
             },
             source="mcp",
             profile=profile,
+            root=_queue_root_arg(),
         )
         return {"status": "proposed", "plan_id": path.stem, "path": str(path)}
 
@@ -376,6 +403,7 @@ def create_server(profile: str = "local"):
             },
             source="mcp",
             profile=profile,
+            root=_queue_root_arg(),
         )
         return {"status": "proposed", "plan_id": path.stem, "path": str(path), "recommended_route": resolution.get("recommended_route")}
 
@@ -390,7 +418,7 @@ def create_server(profile: str = "local"):
         pid = (plan_id or "").strip()
         if not pid:
             raise ValueError("plan_id is required")
-        path = plans_dir() / f"{pid}.json"
+        path = plans_dir(_queue_root_arg()) / f"{pid}.json"
         if not path.exists():
             raise FileNotFoundError(f"No plan found: {pid}")
         return load_plan(path)
@@ -400,6 +428,157 @@ def create_server(profile: str = "local"):
         """Alias for fetch_library_ops_plan, kept for ChatGPT connector naming."""
         return await fetch_library_ops_plan(plan_id)
 
+    @mcp.tool()
+    async def stage4_list_sections() -> dict[str, Any]:
+        """List Stage4 section workspaces under REVIEWFLOW_STAGE4_ROOT (default: runs/stage4_sections)."""
+        return {"stage4": stage4_status_summary(), "sections": list_stage4_sections()}
+
+    @mcp.tool()
+    async def stage4_get_workspace(section: str) -> dict[str, Any]:
+        """Get manifest, progress, allowed file keys, and safe write policy for one Stage4 section workspace."""
+        return get_stage4_workspace(section)
+
+    @mcp.tool()
+    async def stage4_get_queue_summary(section: str) -> dict[str, Any]:
+        """Return evidence-gap, fulltext-request, supplemental-candidate and Zotero-writeback queue counts for one Stage4 section."""
+        return get_stage4_queue_summary(section)
+
+    @mcp.tool()
+    async def stage4_read_context(section: str, max_chars: int = 80000) -> dict[str, Any]:
+        """Read the key Stage4 context for a section: manifest, seed context, outline context, existing DOI list, and current A/B outputs if present."""
+        return read_stage4_context(section, max_chars=max(1000, min(int(max_chars or 80000), 200000)))
+
+    @mcp.tool()
+    async def stage4_read_file(section: str, file_key: str, max_chars: int = 80000) -> dict[str, Any]:
+        """Read a whitelisted file from one Stage4 section workspace by file_key, not arbitrary path."""
+        return read_stage4_file(section, file_key, max_chars=max(1000, min(int(max_chars or 80000), 200000)))
+
+    @mcp.tool()
+    async def stage4_read_paragraph(section: str, paragraph_id: str, max_chars: int = 80000) -> dict[str, Any]:
+        """Read one paragraph draft from 03_outputs/09_paragraphs/Pxx.md inside a Stage4 section workspace."""
+        return read_stage4_paragraph(section, paragraph_id, max_chars=max(1000, min(int(max_chars or 80000), 200000)))
+
+    @mcp.tool()
+    async def stage4_write_output(section: str, output_key: str, content: str, append: bool = False, author: str = "AI", auth_token: str = "") -> dict[str, Any]:
+        """Write A/B/C Stage4 output to a whitelisted output file. output_key examples: A_literature_analysis, B_paragraph_outline, C_section_draft, C_completion_report. Creates a backup before overwrite."""
+        return write_stage4_output(section, output_key, content, append=append, author=author, auth_token=auth_token)
+
+    @mcp.tool()
+    async def stage4_write_paragraph(section: str, paragraph_id: str, content: str, append: bool = False, author: str = "AI", auth_token: str = "") -> dict[str, Any]:
+        """Write one paragraph draft to 03_outputs/09_paragraphs/Pxx.md inside a Stage4 section workspace. Creates a backup before overwrite."""
+        return write_stage4_paragraph(section, paragraph_id, content, append=append, author=author, auth_token=auth_token)
+
+    @mcp.tool()
+    async def stage4_append_audit_row(section: str, audit_key: str, row_json: str, auth_token: str = "") -> dict[str, Any]:
+        """Append one JSON object row to a whitelisted Stage4 audit CSV: mcp_call_log, evidence_gap_register, supplement_candidate_register, or fulltext_request_register."""
+        return append_stage4_audit_row(section, audit_key, row_json, auth_token=auth_token)
+
+    @mcp.tool()
+    async def stage4_append_action_log(section: str, phase: str, action: str, target: str = "", reason: str = "", output_file_or_plan_id: str = "", human_review: str = "pending", auth_token: str = "") -> dict[str, Any]:
+        """Append one row to 05_audit/AI_ACTION_LOG.md for a Stage4 section workspace."""
+        return append_stage4_action_log(section, phase=phase, action=action, target=target, reason=reason, output_file_or_plan_id=output_file_or_plan_id, human_review=human_review, auth_token=auth_token)
+
+    @mcp.tool()
+    async def stage4_append_zotero_writeback_plan(section: str, payload_json: str, auth_token: str = "") -> dict[str, Any]:
+        """Append one JSONL Zotero writeback plan to 06_zotero_writeback/zotero_stage4_writeback_plan.jsonl in a Stage4 section workspace."""
+        return append_stage4_zotero_writeback_plan(section, payload_json, auth_token=auth_token)
+
+    @mcp.tool()
+    async def stage4_accept_supplement_for_draft(
+        section: str,
+        paragraph_id: str,
+        title: str,
+        doi: str = "",
+        metadata_json: str = "{}",
+        why_needed: str = "",
+        support_claim: str = "",
+        evidence_access: str = "abstract",
+        mcp_query: str = "",
+        source: str = "scopus",
+        target_collection: str = "",
+        tags_csv: str = "",
+        ai_section_note: str = "",
+        confidence: str = "",
+        human_review: str = "not_required_unless_flagged",
+        auth_token: str = "",
+    ) -> dict[str, Any]:
+        """AI-only decision tool: adopt a supplemental paper for this Stage4 draft and queue automatic Zotero sync via library-ops watcher."""
+        return accept_stage4_supplement_for_draft(
+            section,
+            paragraph_id=paragraph_id,
+            title=title,
+            doi=doi,
+            metadata_json=metadata_json,
+            why_needed=why_needed,
+            support_claim=support_claim,
+            evidence_access=evidence_access,
+            mcp_query=mcp_query,
+            source=source,
+            target_collection=target_collection,
+            tags_csv=tags_csv,
+            ai_section_note=ai_section_note,
+            confidence=confidence,
+            human_review=human_review,
+            auth_token=auth_token,
+        )
+
+    @mcp.tool()
+    async def stage4_request_fulltext_for_draft(
+        section: str,
+        ref_or_doi: str,
+        zotero_key: str = "",
+        title: str = "",
+        paragraph_id: str = "",
+        reason: str = "",
+        publisher_hint: str = "",
+        target_collection: str = "",
+        tags_csv: str = "",
+        auth_token: str = "",
+    ) -> dict[str, Any]:
+        """AI decision tool: queue a fulltext_fetch plan for a seed or supplemental paper through the local watcher."""
+        return request_stage4_fulltext_for_draft(
+            section,
+            ref_or_doi=ref_or_doi,
+            zotero_key=zotero_key,
+            title=title,
+            paragraph_id=paragraph_id,
+            reason=reason,
+            publisher_hint=publisher_hint,
+            target_collection=target_collection,
+            tags_csv=tags_csv,
+            auth_token=auth_token,
+        )
+
+    @mcp.tool()
+    async def stage4_mark_fulltext_used(
+        section: str,
+        request_id: str = "",
+        ref_or_doi: str = "",
+        zotero_key: str = "",
+        paragraph_id: str = "",
+        evidence_access: str = "pdf_text",
+        resolved_file_or_note: str = "",
+        reason: str = "",
+        auth_token: str = "",
+    ) -> dict[str, Any]:
+        """Mark a fulltext/PDF source as actually read and used in the current Stage4 draft."""
+        return mark_stage4_fulltext_used(
+            section,
+            request_id=request_id,
+            ref_or_doi=ref_or_doi,
+            zotero_key=zotero_key,
+            paragraph_id=paragraph_id,
+            evidence_access=evidence_access,
+            resolved_file_or_note=resolved_file_or_note,
+            reason=reason,
+            auth_token=auth_token,
+        )
+
+    @mcp.tool()
+    async def stage4_refresh_progress(section: str) -> dict[str, Any]:
+        """Refresh and return one Stage4 section progress JSON/Markdown after AI has written output files."""
+        return refresh_stage4_section_progress(section)
+
     if profile == "local":
         @mcp.tool()
         async def execute_library_ops_plan(plan_id: str, prefer_browser: bool = True, auto_apply_zotero: bool = False, browser_cdp_url: str = "") -> dict[str, Any]:
@@ -408,15 +587,15 @@ def create_server(profile: str = "local"):
             if not pid:
                 raise ValueError("plan_id is required")
             candidates = [
-                plans_dir() / f"{pid}.json",
-                queue_root() / "in_progress" / f"{pid}.json",
+                plans_dir(_queue_root_arg()) / f"{pid}.json",
+                queue_root(_queue_root_arg()) / "in_progress" / f"{pid}.json",
             ]
             path = next((p for p in candidates if p.exists()), None)
             if path is None:
                 raise FileNotFoundError(f"No queued plan found: {pid}")
             artifacts = execute_plan(
                 path,
-                root=queue_root(),
+                root=queue_root(_queue_root_arg()),
                 prefer_browser=prefer_browser,
                 interactive_login=False,
                 browser_cdp_url=browser_cdp_url or None,

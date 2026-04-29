@@ -1,0 +1,214 @@
+# Stage 4：MCP + Zotero section 初稿工作台
+
+本文件对应 `AI_review_workflow_guidance.md` 中第四阶段的“正文分章节写作”。UI 上不再把 07/08/09 拆成左侧三个步骤，而是在一个“章节初稿写作”工作台里，先选择具体 section，再完成三个本节内部子阶段：
+
+- A 文献分析（兼容输出文件名 07）。
+- B 段落大纲与论点聚类（兼容输出文件名 08）。
+- C 逐段写作并合并 section 初稿（兼容输出文件名 09）。
+
+本次重构后的核心目标不是让用户反复上传/下载材料，而是把 AI 指挥、MCP/Zotero 调用和本地审计文件放进同一个 section workspace。
+
+## 1. 工作区结构
+
+生成命令：
+
+```bash
+reviewflow-step07 make-stage4-workspace \
+  --outline inputs/outline.txt \
+  --library inputs/library_tagged.xlsx \
+  --classification runs/section_classification/step06_ai_classification_merged.csv \
+  --section 2.1 \
+  --outdir runs/stage4_sections \
+  --max-papers 120 \
+  --writing-language English \
+  --min-paragraph-refs 4 \
+  --target-collection APRreview
+```
+
+生成目录示例：
+
+```text
+runs/stage4_sections/2.1/
+  00_overview/STAGE4_DASHBOARD.md
+  00_overview/STAGE4_PROGRESS.md
+  01_inputs/SECTION_2.1_selection.csv
+  01_inputs/SECTION_2.1_papers.jsonl
+  01_inputs/SECTION_2.1_existing_dois.txt
+  01_inputs/SECTION_2.1_outline_context.md
+  01_inputs/SECTION_2.1_mcp_seed_context.md
+  02_ai_prompts/SECTION_2.1_AI_MASTER_PROMPT.md
+  02_ai_prompts/SECTION_2.1_07_SECTION_ANALYSIS_PROMPT.md
+  02_ai_prompts/SECTION_2.1_08_PARAGRAPH_OUTLINE_PROMPT.md
+  02_ai_prompts/SECTION_2.1_09_PARAGRAPH_WRITING_PROMPT_TEMPLATE.md
+  02_ai_prompts/SECTION_2.1_MCP_ZOTERO_PROTOCOL.md
+  03_outputs/07_section_literature_analysis.md
+  03_outputs/08_paragraph_outline.md
+  03_outputs/09_paragraphs/Pxx_TEMPLATE.md
+  03_outputs/09_section_draft.md
+  03_outputs/09_section_completion_report.md
+  05_audit/AI_ACTION_LOG.md
+  05_audit/mcp_call_log.csv
+  05_audit/evidence_gap_register.csv
+  05_audit/supplement_candidate_register.csv
+  05_audit/fulltext_request_register.csv
+  05_audit/human_review_checklist.md
+  06_zotero_writeback/zotero_stage4_writeback_plan_template.jsonl
+  06_zotero_writeback/zotero_stage4_writeback_plan.jsonl
+  04_versions/
+  stage4_manifest.json
+  stage4_progress.json
+```
+
+## 2. 给 AI 的执行协议
+
+实际运行时优先复制 `02_ai_prompts/SECTION_x.x_AI_MASTER_PROMPT.md`。这个总控提示词已经包含完整大纲、当前 section、Step 06 seed 文献、MCP/Zotero 工具协议和输出格式。
+
+AI 的行为边界：
+
+1. 先调用 `status`，再调用 `stage4_read_context(section="x.x")` 读取本节 workspace、seed context、已有输出和进度。
+2. 已有文献先通过 ZoteroKey 调用 `zotero_fetch`。
+3. 摘要/notes 不足时再调用 `zotero_fetch(include_pdf_text=true)`。
+4. 仍不足时调用 `propose_fulltext_fetch` 生成本地 queue plan，不能硬写具体事实。
+5. 某段文献不足时，先登记 evidence gap，再用 `scopus_search` / `find_supplemental_papers` 补候选。
+6. 接受补充文献时必须调用 `propose_ingest_candidate`，并准备 `#section`、`AI补充`、`stage4:section` 标签和 `AI章节分类记录` note。
+7. 如果 MCP 提供 `stage4_*` 文件工具，必须用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_append_audit_row`、`stage4_append_zotero_writeback_plan` 直接写回本地工作区。
+8. 如果没有 `stage4_*` 文件工具，才把完整 Markdown 输出给用户手动保存。
+
+详见：`docs/stage4_mcp_file_write_tools.md`。
+
+## 3. 当前 section 内部 A/B/C 子阶段的本地留痕
+
+### A 文献分析（兼容文件名 07）
+
+保存到：
+
+```text
+03_outputs/07_section_literature_analysis.md
+```
+
+有 Stage4 MCP 文件工具时，AI 应调用：
+
+```text
+stage4_write_output(section="2.1", output_key="A_literature_analysis", content=...)
+stage4_refresh_progress(section="2.1")
+```
+
+必须包含：
+
+- 当前 section 的核心论点理解。
+- seed 文献逐篇判断。
+- 可用证据、机制、数据、限制。
+- 摘要足够 / 需 PDF 片段 / 需全文补充 / 不适合本节。
+- 初始证据簇。
+
+### B 段落大纲（兼容文件名 08）
+
+保存到：
+
+```text
+03_outputs/08_paragraph_outline.md
+05_audit/evidence_gap_register.csv
+```
+
+有 Stage4 MCP 文件工具时，AI 应调用：
+
+```text
+stage4_write_output(section="2.1", output_key="B_paragraph_outline", content=...)
+stage4_append_audit_row(section="2.1", audit_key="evidence_gap_register", row_json=...)
+```
+
+每段至少记录：
+
+- paragraph_id。
+- 段落标题。
+- 核心主张。
+- 支撑 RE 编号 / ZoteroKey / SUPP DOI。
+- 证据充分性判断。
+- 需要补文献或补全文的 plan_id。
+
+### C 逐段写作与 section 初稿（兼容文件名 09）
+
+保存到：
+
+```text
+03_outputs/09_paragraphs/Pxx.md
+03_outputs/09_section_draft.md
+03_outputs/09_section_completion_report.md
+```
+
+有 Stage4 MCP 文件工具时，AI 应调用：
+
+```text
+stage4_write_paragraph(section="2.1", paragraph_id="P01", content=...)
+stage4_write_output(section="2.1", output_key="C_section_draft", content=...)
+stage4_write_output(section="2.1", output_key="C_completion_report", content=...)
+stage4_refresh_progress(section="2.1")
+```
+
+每段写作前先检查支撑文献是否足够。若不足，AI 应先补检索或补全文，不应直接写作。
+
+## 4. 整篇文章进度
+
+工作区根目录会生成：
+
+```text
+runs/stage4_sections/stage4_sections_index.csv
+```
+
+也可以手动刷新：
+
+```bash
+reviewflow-step07 stage4-index \
+  --outline inputs/outline.txt \
+  --library inputs/library_tagged.xlsx \
+  --classification runs/section_classification/step06_ai_classification_merged.csv \
+  --outdir runs/stage4_sections
+```
+
+这个 CSV 能在 UI 或 Excel 中看到每个 section 的候选文献数、工作区位置、A/B/C 当前状态。
+
+## 5. GUI 使用方式
+
+### Python Tk GUI
+
+打开 `07-09 章节初稿写作 section_drafting`：
+
+1. `1 选择章节/生成工作区`：选择 outline、文献库、06 分类表和目标 section；生成当前或全部 section 工作区。
+2. `2 本节写作流程`：复制总控/分步提示词，打开 prompts、outputs、audit、Zotero 写回目录。
+3. `3 本节进度/审查`：集中查看 Dashboard、Progress、A/B/C 输出、audit 记录和 Zotero 写回计划。
+
+补文献、补全文执行器和旧材料包流程不再作为普通写作 UI 页签显示；它们保留在 CLI / 高级工具中，只有调试或无 MCP 备用场景才需要使用。
+
+### macOS 原生 GUI
+
+`07-09 章节初稿写作 section_drafting` 页现在默认打开当前 section 工作区：
+
+- `选择章节/生成工作区`：生成当前 section 或全部 section。
+- `本节写作流程`：复制 AI master prompt，打开 outputs/audit。
+- `本节进度/审查`：集中查看本节输出、审计文件和整篇进度表。
+- `日志`：查看命令执行日志。
+
+macOS 主 UI 同样隐藏兼容材料包和全文工具入口，避免普通用户误以为它们是写作必经步骤。
+
+## 6. 人工审查重点
+
+每个 section 完成初稿后，至少检查：
+
+- `09_section_draft.md` 中每个具体事实是否有 `[REXXX]` 或 `[SUPP:DOI]`。
+- `09_section_completion_report.md` 是否列出所有补文献、补全文和 Zotero 写回计划。
+- `supplement_candidate_register.csv` 中的候选是否真的应该入库。
+- `fulltext_request_register.csv` 中仍未获取全文的文献是否会影响段落可信度。
+- 段落是不是围绕论点整合证据，而不是简单逐篇罗列。
+
+## 证据队列状态与 UI 提示
+
+A/B/C 过程中，AI 发现的全文请求和补文献候选不会默认等同于“已经被本轮正文引用”。但“是否采用”应由 AI 在工作过程中继续判断，而不是作为常规确认任务留给用户。刷新本节进度后，`00_overview/STAGE4_PROGRESS.md`、`stage4_progress.json` 和 GUI 的“本节进度/审查”会显示待办摘要。
+
+状态规则：
+
+- `proposed` / `pending` / `plan_created`：只是候选、请求或计划，不能作为正文证据。
+- `queued_for_watcher`：已经进入本地 queue，等待 watcher 下载/入库/同步；不代表全文细节已被读取。
+- `adopted_by_ai` / `accepted_for_draft` / `used_in_current_draft`：AI 已读取足够证据并决定本轮使用；补充文献会通过 `stage4_accept_supplement_for_draft` 自动进入 Zotero 同步 queue。
+- `synced` / `applied`：watcher 或本地工具已经同步回 Zotero。
+
+因此，A 文献分析结束后，如果 UI 显示“补文献AI未决/待查”，通常应让 AI 继续判定 adopt/reject/defer；如果显示“补文献已采用同步中”，表示 AI 已采用并已创建 Zotero 同步 queue，watcher 打开后会自动处理。全文请求只有在 AI 实际读取并标记 `used_in_current_draft` 后，才能支撑正文中的全文细节。

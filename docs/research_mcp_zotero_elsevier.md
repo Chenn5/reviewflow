@@ -1,16 +1,17 @@
 # ReviewFlow Research MCP：Zotero 7 + Scopus + ScienceDirect
 
-本模块把 ReviewFlow 的“文献来源层”做成一个只读 Research MCP。它的目标不是替 AI 写文章，而是为 07 以及后续步骤提供可查询的文献上下文。
+本模块把 ReviewFlow 的“文献来源层”和 Stage4 受限工作区写回做成 Research MCP。它一方面为章节写作提供可查询的 Zotero/Scopus/ScienceDirect 文献上下文，另一方面通过 `stage4_*` 白名单工具让本地/远程 AI 把 A/B/C 输出写回当前 section workspace。
 
 ## 1. 推荐架构
 
 ```text
 线上 GPT Pro / Deep Research / Claude / Cursor
         ↓ HTTPS MCP，可选公网隧道
-ReviewFlow Research MCP，本机运行，只读
+ReviewFlow Research MCP，本机运行，Zotero/Elsevier 查询 + Stage4 受限写回
         ├── Zotero 7 Local API：查本地文献、摘要、标签、笔记、PDF文本片段
         ├── Scopus API：检索候选文献、补充元数据、摘要/引用信息
-        └── ScienceDirect API：检索 ScienceDirect 内容；按 DOI/PII 获取有权限全文 XML
+        ├── ScienceDirect API：检索 ScienceDirect 内容；按 DOI/PII 获取有权限全文 XML
+        └── Stage4 文件工具：只写 runs/stage4_sections/<section>/ 白名单文件
         ↓
 ReviewFlow 本地流程
         ├── 06 分类结果
@@ -114,13 +115,13 @@ source .env.local
 另开一个终端：
 
 ```bash
-./scripts/open_ngrok_tunnel.sh 8020
+./scripts/open_ngrok_tunnel.sh 8021
 ```
 
 或：
 
 ```bash
-./scripts/open_cloudflare_tunnel.sh 8020
+./scripts/open_cloudflare_tunnel.sh 8021
 ```
 
 ChatGPT Connector URL 填：
@@ -177,6 +178,36 @@ find_supplemental_papers(query, existing_dois_csv, max_results)
 
 `find_supplemental_papers` 用于 07 或后续步骤：当某个章节支撑文献不足时，给它一个检索式和已有 DOI 列表，它会从 Scopus / ScienceDirect 返回补充候选。
 
+### Stage4 文件写回工具
+
+```text
+stage4_list_sections
+stage4_get_workspace
+stage4_read_context
+stage4_read_file
+stage4_read_paragraph
+stage4_write_output
+stage4_write_paragraph
+stage4_append_audit_row
+stage4_append_action_log
+stage4_append_zotero_writeback_plan
+stage4_refresh_progress
+```
+
+这些工具只允许读写 `REVIEWFLOW_STAGE4_ROOT/<section>/` 下的白名单文件。默认：
+
+```bash
+export REVIEWFLOW_STAGE4_ROOT=runs/stage4_sections
+```
+
+公网/远程 MCP 建议设置：
+
+```bash
+export REVIEWFLOW_STAGE4_WRITE_TOKEN="your-random-token"
+```
+
+设置后，所有 `stage4_write_*` 和 `stage4_append_*` 工具都要求传入 `auth_token`。更多说明见 `docs/stage4_mcp_file_write_tools.md`。
+
 ## 7. 与 07 的衔接
 
 07 仍然以本地文件为主流程：
@@ -199,7 +230,7 @@ Research MCP 是增强层：
 
 ## 8. 安全边界
 
-本 MCP 是只读设计：
+Research MCP 的 Zotero/Elsevier 查询工具是只读/提案式设计；Stage4 文件工具是受限写回设计：
 
 ```text
 不会写 Zotero

@@ -16,23 +16,22 @@ src/*.egg-info/
 !.env.example
 !.env.local.example
 !*.env.example
+config.yaml
 *.key
 *.pem
 *.p12
 *.sqlite
 
-# Generated Swift build products
+# Generated build products
+dist/
+*.xpi
 macos/ReviewFlowMac/.build/
 
-# Runtime outputs. Keep only the small checked-in demo pack.
-runs/*
-!runs/demo_step10/
-!runs/demo_step10/**
+# Runtime outputs
+runs/
 
 # Downloaded or proprietary full text / generated bundles
 *.pdf
-runs/**/downloads/
-runs/**/executions/
 
 # OS/editor noise
 .idea/

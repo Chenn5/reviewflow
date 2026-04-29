@@ -1,0 +1,983 @@
+from __future__ import annotations
+
+import csv
+import json
+import os
+import re
+import shutil
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from reviewflow.library_ops.queue import create_plan
+
+from .section_pack import section_slug
+from .stage4_workspace import (
+    AUDIT_TARGETS,
+    OUTPUT_TARGETS,
+    PROMPT_TARGETS,
+    refresh_stage4_progress,
+    summarize_stage4_queues,
+)
+
+DEFAULT_STAGE4_ROOT = "runs/stage4_sections"
+MAX_WRITE_CHARS_DEFAULT = 600_000
+MAX_READ_CHARS_DEFAULT = 80_000
+
+OUTPUT_KEY_ALIASES = {
+    "A_literature_analysis": "07_section_literature_analysis",
+    "a_literature_analysis": "07_section_literature_analysis",
+    "literature_analysis": "07_section_literature_analysis",
+    "07": "07_section_literature_analysis",
+    "07_section_literature_analysis": "07_section_literature_analysis",
+    "B_paragraph_outline": "08_paragraph_outline",
+    "b_paragraph_outline": "08_paragraph_outline",
+    "paragraph_outline": "08_paragraph_outline",
+    "08": "08_paragraph_outline",
+    "08_paragraph_outline": "08_paragraph_outline",
+    "C_section_draft": "09_section_draft",
+    "c_section_draft": "09_section_draft",
+    "section_draft": "09_section_draft",
+    "09": "09_section_draft",
+    "09_section_draft": "09_section_draft",
+    "C_completion_report": "09_completion_report",
+    "c_completion_report": "09_completion_report",
+    "completion_report": "09_completion_report",
+    "09_completion_report": "09_completion_report",
+}
+
+AUDIT_CSV_KEYS = {
+    "mcp_call_log",
+    "evidence_gap_register",
+    "supplement_candidate_register",
+    "fulltext_request_register",
+}
+
+INPUT_TARGETS = {
+    "selection_csv": "01_inputs/{prefix}_selection.csv",
+    "papers_jsonl": "01_inputs/{prefix}_papers.jsonl",
+    "existing_dois": "01_inputs/{prefix}_existing_dois.txt",
+    "outline_context": "01_inputs/{prefix}_outline_context.md",
+    "mcp_seed_context": "01_inputs/{prefix}_mcp_seed_context.md",
+}
+
+OVERVIEW_TARGETS = {
+    "dashboard": "00_overview/STAGE4_DASHBOARD.md",
+    "progress_markdown": "00_overview/STAGE4_PROGRESS.md",
+    "manifest": "stage4_manifest.json",
+    "progress_json": "stage4_progress.json",
+}
+
+ZOTERO_WRITEBACK_TARGETS = {
+    "zotero_writeback_plan": "06_zotero_writeback/zotero_stage4_writeback_plan.jsonl",
+    "zotero_writeback_template": "06_zotero_writeback/zotero_stage4_writeback_plan_template.jsonl",
+}
+
+
+def stage4_root() -> Path:
+    raw = os.environ.get("REVIEWFLOW_STAGE4_ROOT") or DEFAULT_STAGE4_ROOT
+    return Path(raw).expanduser().resolve()
+
+
+def stage4_status_summary() -> dict[str, Any]:
+    root = stage4_root()
+    token_configured = bool(os.environ.get("REVIEWFLOW_STAGE4_WRITE_TOKEN"))
+    return {
+        "stage4_root": str(root),
+        "stage4_root_exists": root.exists(),
+        "write_tools_available": True,
+        "write_token_configured": token_configured,
+        "write_token_policy": "auth_token required for write tools" if token_configured else "no token configured; protect public MCP endpoint externally",
+        "allowed_output_keys": sorted(OUTPUT_KEY_ALIASES),
+        "allowed_audit_csv_keys": sorted(AUDIT_CSV_KEYS),
+        "allowed_paragraph_pattern": "Pxx or integer, stored as 03_outputs/09_paragraphs/Pxx.md",
+        "queue_summary_tool": "stage4_get_queue_summary",
+        "ai_decision_tools": ["stage4_accept_supplement_for_draft", "stage4_request_fulltext_for_draft", "stage4_mark_fulltext_used"],
+    }
+
+
+def list_stage4_sections() -> list[dict[str, Any]]:
+    root = stage4_root()
+    rows: list[dict[str, Any]] = []
+    if not root.exists():
+        return rows
+    for child in sorted(p for p in root.iterdir() if p.is_dir()):
+        manifest = _read_json_if_exists(child / "stage4_manifest.json")
+        progress = refresh_stage4_progress(child, write=False) if manifest else {}
+        rows.append(
+            {
+                "section": manifest.get("section") or child.name,
+                "section_title": manifest.get("section_title", ""),
+                "workspace": str(child),
+                "selected_count": manifest.get("selected_count", ""),
+                "overall_status": progress.get("overall_status", "unknown" if manifest else "no_manifest"),
+                "outputs": progress.get("outputs", {}),
+                "updated_at": progress.get("updated_at", ""),
+            }
+        )
+    return rows
+
+
+def get_stage4_workspace(section: str) -> dict[str, Any]:
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    progress = refresh_stage4_progress(sec_dir, write=False)
+    prefix = _section_prefix_from_manifest_or_code(manifest, section)
+    return {
+        "section": manifest.get("section") or section,
+        "section_title": manifest.get("section_title", ""),
+        "workspace": str(sec_dir),
+        "stage4_root": str(stage4_root()),
+        "manifest": manifest,
+        "progress": progress,
+        "queue_summary": summarize_stage4_queues(sec_dir),
+        "safe_write_policy": {
+            "root_limited_to": str(stage4_root()),
+            "section_limited_to": str(sec_dir),
+            "backups_before_overwrite": True,
+            "arbitrary_paths_allowed": False,
+            "shell_execution_allowed": False,
+        },
+        "file_keys": _file_key_map(section, prefix),
+        "write_output_keys": sorted(set(OUTPUT_KEY_ALIASES.values())),
+        "write_output_aliases": OUTPUT_KEY_ALIASES,
+        "audit_csv_keys": sorted(AUDIT_CSV_KEYS),
+        "paragraph_tools": {"read": "stage4_read_paragraph", "write": "stage4_write_paragraph", "pattern": "Pxx"},
+    }
+
+
+def read_stage4_file(section: str, file_key: str, *, max_chars: int = MAX_READ_CHARS_DEFAULT) -> dict[str, Any]:
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    path = _resolve_file_key(section, file_key, manifest=manifest)
+    _assert_inside_section(path, sec_dir)
+    if not path.exists():
+        raise FileNotFoundError(f"Stage4 file does not exist for key {file_key!r}: {path.relative_to(sec_dir)}")
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    truncated = len(text) > max_chars
+    if truncated:
+        text = text[:max_chars].rstrip() + "\n\n...[truncated by stage4_read_file]"
+    return {
+        "section": manifest.get("section") or section,
+        "file_key": file_key,
+        "relative_path": str(path.relative_to(sec_dir)),
+        "path": str(path),
+        "truncated": truncated,
+        "text": text,
+    }
+
+
+def read_stage4_paragraph(section: str, paragraph_id: str, *, max_chars: int = MAX_READ_CHARS_DEFAULT) -> dict[str, Any]:
+    pid = _clean_paragraph_id(paragraph_id)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    path = sec_dir / "03_outputs" / "09_paragraphs" / f"{pid}.md"
+    _assert_inside_section(path, sec_dir)
+    if not path.exists():
+        raise FileNotFoundError(f"Stage4 paragraph does not exist: {path.relative_to(sec_dir)}")
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    truncated = len(text) > max_chars
+    if truncated:
+        text = text[:max_chars].rstrip() + "\n\n...[truncated by stage4_read_paragraph]"
+    return {
+        "section": manifest.get("section") or section,
+        "paragraph_id": pid,
+        "relative_path": f"03_outputs/09_paragraphs/{pid}.md",
+        "path": str(path),
+        "truncated": truncated,
+        "text": text,
+    }
+
+
+def read_stage4_context(section: str, *, max_chars: int = MAX_READ_CHARS_DEFAULT) -> dict[str, Any]:
+    ws = get_stage4_workspace(section)
+    manifest = ws.get("manifest") or {}
+    prefix = _section_prefix_from_manifest_or_code(manifest, section)
+    context_keys = [
+        "manifest",
+        "progress_json",
+        "mcp_seed_context",
+        "outline_context",
+        "existing_dois",
+        "A_literature_analysis",
+        "B_paragraph_outline",
+    ]
+    files = {}
+    remaining = max_chars
+    for key in context_keys:
+        if remaining <= 500:
+            break
+        try:
+            item = read_stage4_file(section, key, max_chars=min(remaining, 30_000))
+        except FileNotFoundError:
+            continue
+        files[key] = {k: item[k] for k in ["relative_path", "truncated", "text"]}
+        remaining -= len(item.get("text", ""))
+    return {
+        "workspace": ws,
+        "prefix": prefix,
+        "files": files,
+        "queue_summary": summarize_stage4_queues(_section_dir(section)),
+        "note": "Use stage4_write_output/stage4_write_paragraph for drafts. When AI adopts supplemental literature, use stage4_accept_supplement_for_draft so Zotero sync is queued automatically.",
+    }
+
+
+def get_stage4_queue_summary(section: str) -> dict[str, Any]:
+    sec_dir = _section_dir(section)
+    _load_manifest(sec_dir)
+    return summarize_stage4_queues(sec_dir)
+
+
+def accept_stage4_supplement_for_draft(
+    section: str,
+    *,
+    paragraph_id: str,
+    title: str,
+    doi: str = "",
+    metadata_json: str = "{}",
+    why_needed: str = "",
+    support_claim: str = "",
+    evidence_access: str = "abstract",
+    mcp_query: str = "",
+    source: str = "scopus",
+    target_collection: str = "",
+    tags_csv: str = "",
+    ai_section_note: str = "",
+    confidence: str = "",
+    human_review: str = "not_required_unless_flagged",
+    auth_token: str = "",
+) -> dict[str, Any]:
+    """AI adopts a supplemental paper and queues automatic Zotero sync.
+
+    The accepted paper is immediately marked as usable for the current draft,
+    recorded in the local audit register, and converted into a library-ops
+    ingest_candidate plan. If the local watcher is running with
+    --auto-apply-zotero, the plan is applied to Zotero without a separate manual
+    confirmation step.
+    """
+    _check_write_token(auth_token)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    actual_section = str(manifest.get("section") or section)
+    section_title = str(manifest.get("section_title") or "")
+    title = (title or "").strip()
+    doi = _normalize_doi_for_stage4(doi)
+    if not title and not doi:
+        raise ValueError("Either title or doi is required to adopt a supplemental paper.")
+    pid = _clean_paragraph_id(paragraph_id) if paragraph_id else ""
+    metadata = _parse_json_dict(metadata_json)
+    collection = (target_collection or manifest.get("target_collection") or os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or "").strip()
+    tags = _unique_strings([
+        actual_section,
+        f"stage4:{actual_section}",
+        "AI补充",
+        "AI章节分类记录",
+        *[x.strip() for x in (tags_csv or "").split(",") if x.strip()],
+    ])
+    note = ai_section_note.strip() or _build_ai_section_note(
+        section=actual_section,
+        section_title=section_title,
+        paragraph_id=pid,
+        title=title,
+        doi=doi,
+        support_claim=support_claim,
+        why_needed=why_needed,
+        evidence_access=evidence_access,
+        confidence=confidence,
+        human_review=human_review,
+    )
+    plan_path = create_plan(
+        "ingest_candidate",
+        {
+            "title": title,
+            "doi": doi,
+            "metadata": metadata,
+            "target_collection": collection,
+            "target_tags": tags,
+            "note": note,
+            "browser_fallback": True,
+            "stage4": {
+                "section": actual_section,
+                "section_title": section_title,
+                "paragraph_id": pid,
+                "support_claim": support_claim,
+                "why_needed": why_needed,
+                "evidence_access": evidence_access,
+                "ai_decision": "adopted_for_current_draft",
+                "used_in_current_draft": True,
+                "workspace": str(sec_dir),
+            },
+        },
+        root=_library_ops_root_arg(),
+        source="stage4_ai_adoption",
+        profile=os.environ.get("REVIEWFLOW_MCP_PROFILE", "stage4"),
+    )
+    plan_id = plan_path.stem
+    row = {
+        "candidate_id": f"SUPP:{doi or plan_id}",
+        "paragraph_id": pid,
+        "title": title,
+        "doi": doi,
+        "source": source,
+        "why_needed": why_needed,
+        "support_claim": support_claim,
+        "mcp_query": mcp_query,
+        "decision": "adopted_by_ai",
+        "status": "used_in_current_draft",
+        "evidence_access": evidence_access,
+        "used_in_current_draft": "yes",
+        "zotero_plan_id": plan_id,
+        "library_ops_plan_id": plan_id,
+        "zotero_sync_status": "queued_for_watcher",
+        "sync_policy": "auto_sync_by_library_ops_watcher",
+        "tags_to_apply": "; ".join(tags),
+        "ai_section_note": note,
+        "ai_decision": "adopted_for_current_draft",
+        "ai_decided_at": datetime.now().isoformat(timespec="seconds"),
+        "human_review": human_review,
+    }
+    audit_path = sec_dir / AUDIT_TARGETS["supplement_candidate_register"]
+    _upsert_csv_row(audit_path, row, key_fields=["doi", "candidate_id", "library_ops_plan_id"])
+    zpayload = {
+        "action": "ingest_candidate",
+        "status": "queued_for_watcher",
+        "sync_policy": "auto_sync_by_library_ops_watcher",
+        "library_ops_plan_id": plan_id,
+        "library_ops_plan_path": str(plan_path),
+        "doi": doi,
+        "title": title,
+        "target_collection": collection,
+        "tags": tags,
+        "note_title": "AI章节分类记录",
+        "note": note,
+        "paragraph_id": pid,
+        "support_claim": support_claim,
+        "used_in_current_draft": True,
+        "human_review": human_review,
+        "reason": why_needed or support_claim or "AI adopted supplemental paper for current section draft.",
+    }
+    append_stage4_zotero_writeback_plan(actual_section, zpayload, auth_token=auth_token)
+    _append_action_log(sec_dir, phase="supplement_adoption", action="ai_adopted_supplement_and_queued_zotero_sync", target=doi or title, reason=why_needed or support_claim, output_file_or_plan_id=plan_id, human_review=human_review)
+    progress = refresh_stage4_progress(sec_dir)
+    return {
+        "status": "adopted_queued_for_zotero_watcher",
+        "section": actual_section,
+        "paragraph_id": pid,
+        "title": title,
+        "doi": doi,
+        "library_ops_plan_id": plan_id,
+        "library_ops_plan_path": str(plan_path),
+        "target_collection": collection,
+        "tags": tags,
+        "note": note,
+        "supplement_register": AUDIT_TARGETS["supplement_candidate_register"],
+        "zotero_writeback_file": ZOTERO_WRITEBACK_TARGETS["zotero_writeback_plan"],
+        "watcher_instruction": "If reviewflow-library-ops watch --auto-apply-zotero is running, this plan will be applied to Zotero automatically.",
+        "progress": progress,
+    }
+
+
+def request_stage4_fulltext_for_draft(
+    section: str,
+    *,
+    ref_or_doi: str,
+    zotero_key: str = "",
+    title: str = "",
+    paragraph_id: str = "",
+    reason: str = "",
+    publisher_hint: str = "",
+    target_collection: str = "",
+    tags_csv: str = "",
+    auth_token: str = "",
+) -> dict[str, Any]:
+    """AI queues a fulltext_fetch plan when full text is required.
+
+    A queued request is not evidence yet. The AI may cite fulltext-only details
+    only after it actually reads PDF/fulltext content and calls
+    mark_stage4_fulltext_used.
+    """
+    _check_write_token(auth_token)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    actual_section = str(manifest.get("section") or section)
+    doi = _normalize_doi_for_stage4(ref_or_doi)
+    if not doi:
+        raise ValueError("stage4_request_fulltext_for_draft requires a DOI in ref_or_doi. If you only have RE id or ZoteroKey, first fetch the Zotero item to obtain its DOI.")
+    collection = (target_collection or manifest.get("target_collection") or os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or "").strip()
+    tags = _unique_strings([
+        actual_section,
+        f"stage4:{actual_section}",
+        "AI全文请求",
+        *[x.strip() for x in (tags_csv or "").split(",") if x.strip()],
+    ])
+    pid = _clean_paragraph_id(paragraph_id) if paragraph_id else ""
+    plan_path = create_plan(
+        "fulltext_fetch",
+        {
+            "item_key": zotero_key,
+            "doi": doi,
+            "title": title,
+            "publisher_hint": publisher_hint,
+            "target_collection": collection,
+            "target_tags": tags,
+            "browser_fallback": True,
+            "stage4": {
+                "section": actual_section,
+                "section_title": manifest.get("section_title", ""),
+                "paragraph_id": pid,
+                "reason": reason,
+                "ai_decision": "fulltext_needed_before_or_during_draft",
+                "workspace": str(sec_dir),
+            },
+        },
+        root=_library_ops_root_arg(),
+        source="stage4_ai_fulltext_request",
+        profile=os.environ.get("REVIEWFLOW_MCP_PROFILE", "stage4"),
+    )
+    plan_id = plan_path.stem
+    request_id = f"FT:{doi or ref_or_doi or plan_id}"
+    row = {
+        "request_id": request_id,
+        "ref_or_doi": ref_or_doi,
+        "zotero_key": zotero_key,
+        "title": title,
+        "paragraph_id": pid,
+        "reason": reason,
+        "requested_tool": "stage4_request_fulltext_for_draft",
+        "plan_id": plan_id,
+        "library_ops_plan_id": plan_id,
+        "status": "queued_for_watcher",
+        "used_in_current_draft": "no",
+        "resolved_file_or_note": "",
+        "sync_policy": "auto_fetch_by_library_ops_watcher",
+    }
+    _upsert_csv_row(sec_dir / AUDIT_TARGETS["fulltext_request_register"], row, key_fields=["request_id", "plan_id", "ref_or_doi"])
+    _append_action_log(sec_dir, phase="fulltext_request", action="ai_queued_fulltext_fetch", target=ref_or_doi or title, reason=reason, output_file_or_plan_id=plan_id, human_review="not_required_unless_failed")
+    progress = refresh_stage4_progress(sec_dir)
+    return {
+        "status": "fulltext_queued_for_watcher",
+        "section": actual_section,
+        "request_id": request_id,
+        "plan_id": plan_id,
+        "plan_path": str(plan_path),
+        "used_in_current_draft": False,
+        "warning": "Do not cite fulltext-only details until the AI has actually read the PDF/fulltext and marks it used_in_current_draft.",
+        "progress": progress,
+    }
+
+
+def mark_stage4_fulltext_used(
+    section: str,
+    *,
+    request_id: str = "",
+    ref_or_doi: str = "",
+    zotero_key: str = "",
+    paragraph_id: str = "",
+    evidence_access: str = "pdf_text",
+    resolved_file_or_note: str = "",
+    reason: str = "",
+    auth_token: str = "",
+) -> dict[str, Any]:
+    """Mark a fulltext/PDF source as actually read and used in the current draft."""
+    _check_write_token(auth_token)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    actual_section = str(manifest.get("section") or section)
+    rid = request_id or f"FT:{_normalize_doi_for_stage4(ref_or_doi) or ref_or_doi or zotero_key}"
+    row = {
+        "request_id": rid,
+        "ref_or_doi": ref_or_doi,
+        "zotero_key": zotero_key,
+        "paragraph_id": _clean_paragraph_id(paragraph_id) if paragraph_id else "",
+        "reason": reason,
+        "requested_tool": "stage4_mark_fulltext_used",
+        "plan_id": "",
+        "status": "used_in_current_draft",
+        "evidence_access": evidence_access,
+        "used_in_current_draft": "yes",
+        "resolved_file_or_note": resolved_file_or_note,
+        "used_marked_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    _upsert_csv_row(sec_dir / AUDIT_TARGETS["fulltext_request_register"], row, key_fields=["request_id", "ref_or_doi", "zotero_key"])
+    _append_action_log(sec_dir, phase="fulltext_used", action="ai_marked_fulltext_used", target=ref_or_doi or zotero_key, reason=reason, output_file_or_plan_id=resolved_file_or_note, human_review="not_required_unless_flagged")
+    progress = refresh_stage4_progress(sec_dir)
+    return {"status": "marked_used_in_current_draft", "section": actual_section, "request_id": rid, "progress": progress}
+
+
+def write_stage4_output(
+    section: str,
+    output_key: str,
+    content: str,
+    *,
+    append: bool = False,
+    author: str = "AI",
+    replace_placeholder: bool = True,
+    auth_token: str = "",
+    max_chars: int = MAX_WRITE_CHARS_DEFAULT,
+) -> dict[str, Any]:
+    _check_write_token(auth_token)
+    if len(content or "") > max_chars:
+        raise ValueError(f"content is too large for one write ({len(content)} chars > {max_chars}). Split it or raise MAX_WRITE_CHARS_DEFAULT.")
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    canonical = _canonical_output_key(output_key)
+    rel = OUTPUT_TARGETS[canonical]
+    path = sec_dir / rel
+    _assert_inside_section(path, sec_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = _backup_if_needed(path)
+    if append and path.exists():
+        old = path.read_text(encoding="utf-8", errors="ignore")
+        text = old.rstrip() + "\n\n" + (content or "").strip() + "\n"
+    else:
+        text = content or ""
+        if replace_placeholder:
+            text = text.strip() + "\n"
+    path.write_text(text, encoding="utf-8")
+    _append_action_log(sec_dir, phase=canonical, action="write_output", target=rel, reason=f"Written through Stage4 MCP by {author}", output_file_or_plan_id=str(path.relative_to(sec_dir)), human_review="pending")
+    progress = refresh_stage4_progress(sec_dir)
+    return {
+        "status": "written",
+        "section": manifest.get("section") or section,
+        "output_key": canonical,
+        "relative_path": rel,
+        "path": str(path),
+        "backup_path": str(backup) if backup else "",
+        "progress": progress,
+    }
+
+
+def write_stage4_paragraph(
+    section: str,
+    paragraph_id: str,
+    content: str,
+    *,
+    append: bool = False,
+    author: str = "AI",
+    auth_token: str = "",
+    max_chars: int = MAX_WRITE_CHARS_DEFAULT,
+) -> dict[str, Any]:
+    _check_write_token(auth_token)
+    if len(content or "") > max_chars:
+        raise ValueError(f"content is too large for one paragraph write ({len(content)} chars > {max_chars}).")
+    pid = _clean_paragraph_id(paragraph_id)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    path = sec_dir / "03_outputs" / "09_paragraphs" / f"{pid}.md"
+    _assert_inside_section(path, sec_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = _backup_if_needed(path)
+    if append and path.exists():
+        old = path.read_text(encoding="utf-8", errors="ignore")
+        text = old.rstrip() + "\n\n" + (content or "").strip() + "\n"
+    else:
+        text = (content or "").strip() + "\n"
+    path.write_text(text, encoding="utf-8")
+    _append_action_log(sec_dir, phase="09_paragraph", action="write_paragraph", target=f"03_outputs/09_paragraphs/{pid}.md", reason=f"Written through Stage4 MCP by {author}", output_file_or_plan_id=f"03_outputs/09_paragraphs/{pid}.md", human_review="pending")
+    progress = refresh_stage4_progress(sec_dir)
+    return {
+        "status": "written",
+        "section": manifest.get("section") or section,
+        "paragraph_id": pid,
+        "relative_path": f"03_outputs/09_paragraphs/{pid}.md",
+        "path": str(path),
+        "backup_path": str(backup) if backup else "",
+        "progress": progress,
+    }
+
+
+def append_stage4_audit_row(
+    section: str,
+    audit_key: str,
+    row: dict[str, Any] | str,
+    *,
+    auth_token: str = "",
+) -> dict[str, Any]:
+    _check_write_token(auth_token)
+    canonical = _canonical_audit_key(audit_key)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    path = sec_dir / AUDIT_TARGETS[canonical]
+    _assert_inside_section(path, sec_dir)
+    if isinstance(row, str):
+        try:
+            row_obj = json.loads(row)
+        except json.JSONDecodeError as exc:
+            raise ValueError("row must be a dict or valid JSON object string") from exc
+    else:
+        row_obj = row
+    if not isinstance(row_obj, dict):
+        raise ValueError("row must be a dict/JSON object")
+    row_obj = {str(k): _stringify_cell(v) for k, v in row_obj.items()}
+    if "time" in _read_csv_headers(path) and not row_obj.get("time"):
+        row_obj["time"] = datetime.now().isoformat(timespec="seconds")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = _backup_if_needed(path)
+    headers, rows = _read_csv_rows(path)
+    if not headers:
+        headers = list(row_obj.keys())
+    for key in row_obj:
+        if key not in headers:
+            headers.append(key)
+    rows.append(row_obj)
+    _write_csv_rows(path, headers, rows)
+    progress = refresh_stage4_progress(sec_dir)
+    return {
+        "status": "appended",
+        "section": manifest.get("section") or section,
+        "audit_key": canonical,
+        "relative_path": AUDIT_TARGETS[canonical],
+        "path": str(path),
+        "backup_path": str(backup) if backup else "",
+        "row_count": len(rows),
+        "progress": progress,
+    }
+
+
+def append_stage4_action_log(
+    section: str,
+    *,
+    phase: str,
+    action: str,
+    target: str = "",
+    reason: str = "",
+    output_file_or_plan_id: str = "",
+    human_review: str = "pending",
+    auth_token: str = "",
+) -> dict[str, Any]:
+    _check_write_token(auth_token)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    path = sec_dir / AUDIT_TARGETS["ai_action_log"]
+    _assert_inside_section(path, sec_dir)
+    backup = _backup_if_needed(path)
+    _append_action_log(sec_dir, phase=phase, action=action, target=target, reason=reason, output_file_or_plan_id=output_file_or_plan_id, human_review=human_review)
+    return {
+        "status": "appended",
+        "section": manifest.get("section") or section,
+        "relative_path": AUDIT_TARGETS["ai_action_log"],
+        "path": str(path),
+        "backup_path": str(backup) if backup else "",
+    }
+
+
+def append_stage4_zotero_writeback_plan(section: str, payload: dict[str, Any] | str, *, auth_token: str = "") -> dict[str, Any]:
+    _check_write_token(auth_token)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    if isinstance(payload, str):
+        try:
+            obj = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise ValueError("payload must be a dict or valid JSON object string") from exc
+    else:
+        obj = payload
+    if not isinstance(obj, dict):
+        raise ValueError("payload must be a dict/JSON object")
+    obj.setdefault("section", manifest.get("section") or section)
+    obj.setdefault("section_title", manifest.get("section_title", ""))
+    obj.setdefault("created_at", datetime.now().isoformat(timespec="seconds"))
+    obj.setdefault("source", "stage4_mcp")
+    path = sec_dir / ZOTERO_WRITEBACK_TARGETS["zotero_writeback_plan"]
+    _assert_inside_section(path, sec_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    _append_action_log(sec_dir, phase="zotero_writeback", action="append_writeback_plan", target=str(path.relative_to(sec_dir)), reason=str(obj.get("reason") or obj.get("note_title") or "Zotero writeback plan"), output_file_or_plan_id=str(path.relative_to(sec_dir)), human_review="pending")
+    return {
+        "status": "appended",
+        "section": manifest.get("section") or section,
+        "relative_path": str(path.relative_to(sec_dir)),
+        "path": str(path),
+    }
+
+
+def refresh_stage4_section_progress(section: str) -> dict[str, Any]:
+    sec_dir = _section_dir(section)
+    _load_manifest(sec_dir)
+    return refresh_stage4_progress(sec_dir)
+
+
+def _section_dir(section: str) -> Path:
+    if not (section or "").strip():
+        raise ValueError("section is required, e.g. '2.1'")
+    root = stage4_root()
+    sec_dir = (root / section_slug(section)).resolve()
+    _assert_inside_root(sec_dir, root)
+    return sec_dir
+
+
+def _assert_inside_root(path: Path, root: Path) -> None:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError as exc:
+        raise ValueError(f"Path escapes REVIEWFLOW_STAGE4_ROOT: {path}") from exc
+
+
+def _assert_inside_section(path: Path, sec_dir: Path) -> None:
+    try:
+        path.resolve().relative_to(sec_dir.resolve())
+    except ValueError as exc:
+        raise ValueError(f"Path escapes Stage4 section workspace: {path}") from exc
+
+
+def _load_manifest(sec_dir: Path) -> dict[str, Any]:
+    _assert_inside_root(sec_dir, stage4_root())
+    manifest_file = sec_dir / "stage4_manifest.json"
+    if not manifest_file.exists():
+        raise FileNotFoundError(f"Stage4 workspace manifest not found: {manifest_file}. Generate the section workspace first.")
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid stage4_manifest.json: {manifest_file}") from exc
+    return manifest
+
+
+def _read_json_if_exists(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _section_prefix_from_manifest_or_code(manifest: dict[str, Any], section: str) -> str:
+    actual = str(manifest.get("section") or section)
+    return f"SECTION_{section_slug(actual)}"
+
+
+def _file_key_map(section: str, prefix: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    out.update(OVERVIEW_TARGETS)
+    out.update(OUTPUT_TARGETS)
+    out.update({k: v.format(prefix=prefix) for k, v in INPUT_TARGETS.items()})
+    out.update({f"prompt_{k}": v.format(prefix=prefix) for k, v in PROMPT_TARGETS.items()})
+    out.update(AUDIT_TARGETS)
+    out.update(ZOTERO_WRITEBACK_TARGETS)
+    # Friendly aliases for output keys used in prompts.
+    out["A_literature_analysis"] = OUTPUT_TARGETS["07_section_literature_analysis"]
+    out["B_paragraph_outline"] = OUTPUT_TARGETS["08_paragraph_outline"]
+    out["C_section_draft"] = OUTPUT_TARGETS["09_section_draft"]
+    out["C_completion_report"] = OUTPUT_TARGETS["09_completion_report"]
+    return out
+
+
+def _resolve_file_key(section: str, file_key: str, *, manifest: dict[str, Any]) -> Path:
+    sec_dir = _section_dir(section)
+    prefix = _section_prefix_from_manifest_or_code(manifest, section)
+    mapping = _file_key_map(section, prefix)
+    key = (file_key or "").strip()
+    key = OUTPUT_KEY_ALIASES.get(key, key)
+    if key not in mapping:
+        allowed = ", ".join(sorted(mapping))
+        raise ValueError(f"Unsupported Stage4 file_key {file_key!r}. Allowed keys: {allowed}")
+    return sec_dir / mapping[key]
+
+
+def _canonical_output_key(output_key: str) -> str:
+    key = (output_key or "").strip()
+    if key not in OUTPUT_KEY_ALIASES:
+        allowed = ", ".join(sorted(OUTPUT_KEY_ALIASES))
+        raise ValueError(f"Unsupported output_key {output_key!r}. Allowed aliases: {allowed}")
+    return OUTPUT_KEY_ALIASES[key]
+
+
+def _canonical_audit_key(audit_key: str) -> str:
+    key = (audit_key or "").strip()
+    aliases = {
+        "mcp_calls": "mcp_call_log",
+        "evidence_gap": "evidence_gap_register",
+        "supplement_candidates": "supplement_candidate_register",
+        "fulltext_requests": "fulltext_request_register",
+    }
+    key = aliases.get(key, key)
+    if key not in AUDIT_CSV_KEYS:
+        allowed = ", ".join(sorted(AUDIT_CSV_KEYS))
+        raise ValueError(f"Unsupported audit_key {audit_key!r}. Allowed keys: {allowed}")
+    return key
+
+
+def _clean_paragraph_id(paragraph_id: str) -> str:
+    pid = (paragraph_id or "").strip().upper()
+    if re.fullmatch(r"\d{1,3}", pid):
+        pid = f"P{int(pid):02d}"
+    if not re.fullmatch(r"P\d{1,3}[A-Z]?", pid):
+        raise ValueError("paragraph_id must look like P01, P02, P03, or a number such as 1")
+    if re.fullmatch(r"P\d", pid):
+        pid = f"P0{pid[1:]}"
+    return pid
+
+
+def _check_write_token(auth_token: str) -> None:
+    expected = os.environ.get("REVIEWFLOW_STAGE4_WRITE_TOKEN", "")
+    if expected and auth_token != expected:
+        raise PermissionError("Invalid or missing REVIEWFLOW_STAGE4_WRITE_TOKEN auth_token for Stage4 write tool.")
+
+
+def _backup_if_needed(path: Path) -> Path | None:
+    if not path.exists():
+        return None
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    if not text.strip():
+        return None
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    sec_dir = _find_section_dir_for_path(path)
+    rel = path.relative_to(sec_dir)
+    backup = sec_dir / "04_versions" / rel.parent / f"{path.stem}.{ts}{path.suffix}"
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, backup)
+    return backup
+
+
+def _find_section_dir_for_path(path: Path) -> Path:
+    root = stage4_root()
+    resolved = path.resolve()
+    for parent in [resolved.parent, *resolved.parents]:
+        if parent.parent == root and (parent / "stage4_manifest.json").exists():
+            return parent
+    # Fallback: immediate child of root from relative path.
+    rel = resolved.relative_to(root)
+    return root / rel.parts[0]
+
+
+def _read_csv_headers(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.reader(f)
+        try:
+            return [str(x) for x in next(reader)]
+        except StopIteration:
+            return []
+
+
+def _read_csv_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    if not path.exists() or path.stat().st_size == 0:
+        return [], []
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        headers = list(reader.fieldnames or [])
+        rows = [dict(row) for row in reader]
+    return headers, rows
+
+
+def _write_csv_rows(path: Path, headers: list[str], rows: list[dict[str, Any]]) -> None:
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=headers)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({h: _stringify_cell(row.get(h, "")) for h in headers})
+
+
+def _stringify_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _parse_json_dict(raw: str) -> dict[str, Any]:
+    try:
+        obj = json.loads(raw or "{}") if raw else {}
+    except json.JSONDecodeError:
+        obj = {"raw_metadata": raw}
+    return obj if isinstance(obj, dict) else {"raw_metadata": obj}
+
+
+def _unique_strings(values: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+    return out
+
+
+def _normalize_doi_for_stage4(value: str) -> str:
+    text = str(value or "").strip()
+    text = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", text, flags=re.I)
+    text = re.sub(r"^doi:\s*", "", text, flags=re.I).strip()
+    return text if re.match(r"^10\.\d{4,9}/\S+$", text, flags=re.I) else ""
+
+
+def _library_ops_root_arg() -> str | None:
+    return os.environ.get("REVIEWFLOW_PLAN_QUEUE_DIR") or None
+
+
+def _build_ai_section_note(*, section: str, section_title: str, paragraph_id: str, title: str, doi: str, support_claim: str, why_needed: str, evidence_access: str, confidence: str, human_review: str) -> str:
+    lines = [
+        "AI章节分类记录",
+        f"Section: {section} {section_title}".strip(),
+        f"Paragraph: {paragraph_id or 'not specified'}",
+        f"Title: {title}",
+        f"DOI: {doi or 'not available'}",
+        "AI decision: adopted_for_current_draft",
+        f"Evidence access: {evidence_access or 'not specified'}",
+        f"Supporting claim: {support_claim or 'not specified'}",
+        f"Why needed: {why_needed or 'not specified'}",
+        f"Confidence: {confidence or 'not specified'}",
+        f"Human review: {human_review or 'not_required_unless_flagged'}",
+    ]
+    return "\n".join(lines).strip()
+
+
+def _upsert_csv_row(path: Path, row_obj: dict[str, Any], *, key_fields: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _backup_if_needed(path)
+    row_obj = {str(k): _stringify_cell(v) for k, v in row_obj.items()}
+    headers, rows = _read_csv_rows(path)
+    if not headers:
+        headers = list(row_obj.keys())
+    for key in row_obj:
+        if key not in headers:
+            headers.append(key)
+    match_idx: int | None = None
+    for i, row in enumerate(rows):
+        for key in key_fields:
+            val = str(row_obj.get(key, "")).strip()
+            if val and str(row.get(key, "")).strip().lower() == val.lower():
+                match_idx = i
+                break
+        if match_idx is not None:
+            break
+    if match_idx is None:
+        rows.append(row_obj)
+    else:
+        merged = dict(rows[match_idx])
+        for key, val in row_obj.items():
+            if val != "":
+                merged[key] = val
+            elif key not in merged:
+                merged[key] = ""
+        rows[match_idx] = merged
+    _write_csv_rows(path, headers, rows)
+
+
+def _append_action_log(sec_dir: Path, *, phase: str, action: str, target: str = "", reason: str = "", output_file_or_plan_id: str = "", human_review: str = "pending") -> None:
+    path = sec_dir / AUDIT_TARGETS["ai_action_log"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text(
+            "# AI action log\n\n| time | phase | action | target | reason | output_file_or_plan_id | human_review |\n|---|---|---|---|---|---|---|\n",
+            encoding="utf-8",
+        )
+    row = [
+        datetime.now().isoformat(timespec="seconds"),
+        phase,
+        action,
+        target,
+        reason,
+        output_file_or_plan_id,
+        human_review,
+    ]
+    escaped = [str(x).replace("\n", " ").replace("|", "/") for x in row]
+    with path.open("a", encoding="utf-8") as f:
+        f.write("| " + " | ".join(escaped) + " |\n")

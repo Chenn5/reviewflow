@@ -223,7 +223,7 @@ def _build_plan_note(plan: dict[str, Any]) -> dict[str, Any] | None:
     note = str(plan.get("note") or "").strip()
     if not note:
         return None
-    marker = f"reviewflow:library_ops:{plan.get('plan_id')}"
+    marker = f"reviewflow:library_ops_note:{plan.get('plan_id')}"
     if note.lstrip().startswith("<"):
         body = note
     else:
@@ -231,7 +231,7 @@ def _build_plan_note(plan: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "marker": marker,
         "html": "\n".join([
-            "<p><b>ReviewFlow library ops</b></p>",
+            "<p><b>ReviewFlow AI章节分类记录</b></p>",
             f"<p>{html.escape(marker)}</p>",
             body,
         ]),
@@ -512,6 +512,9 @@ def _bundle_for_plan(plan: dict[str, Any], resolution: dict[str, Any] | None, do
 
     provenance = _build_provenance_note(plan, resolution, downloaded_file)
     operations.append({"action": "upsert_note", "item_key": item_key, "doi": doi, "title": title, "note": provenance})
+    plan_note = _build_plan_note(plan)
+    if plan_note:
+        operations.append({"action": "upsert_note", "item_key": item_key, "doi": doi, "title": title, "note": plan_note})
 
     if downloaded_file and downloaded_file.suffix.lower() == ".pdf":
         operations.append({
