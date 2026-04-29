@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "reviewflow-research": {
+    "Rfmcplocal": {
       "command": "reviewflow-research-mcp",
       "args": ["--transport", "stdio"],
       "env": {

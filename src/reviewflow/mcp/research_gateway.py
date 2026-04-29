@@ -39,6 +39,14 @@ from reviewflow.step07.stage4_mcp_io import (
     write_stage4_output,
     write_stage4_paragraph,
 )
+from reviewflow.zotero.index import (
+    batch_fetch as zotero_index_batch_fetch,
+    count_by_tag as zotero_index_count_by_tag,
+    index_status as zotero_index_status_payload,
+    items_by_tag as zotero_index_items_by_tag,
+    rebuild_index as zotero_index_rebuild,
+    tag_summary as zotero_index_tag_summary,
+)
 
 
 def _elsevier_available() -> bool:
@@ -166,7 +174,8 @@ def create_server(profile: str = "local"):
         name="ReviewFlow Research MCP",
         instructions=(
             "ReviewFlow research connector. It can search/fetch the user's local Zotero 7 library, "
-            "optionally extract local PDF text, and query Elsevier Scopus/ScienceDirect APIs when configured. "
+            "use a local SQLite metadata index for precise Zotero tag/collection/itemType statistics, "
+            "optionally extract local PDF text only when explicitly requested, and query Elsevier Scopus/ScienceDirect APIs when configured. "
             "It also exposes restricted Stage4 section-workspace tools that can read/write only whitelisted files under REVIEWFLOW_STAGE4_ROOT. "
             "Public profile tools only propose local library-ops plans. Local profile tools may execute plans, open the local browser, and trigger Zotero writeback on the user's machine."
         ),
@@ -182,6 +191,7 @@ def create_server(profile: str = "local"):
             "elsevier_insttoken": bool(os.environ.get("ELSEVIER_INSTTOKEN") or os.environ.get("X_ELS_INSTTOKEN")),
             "queue_root": str(queue_root(_queue_root_arg())),
             "stage4_workspace": stage4_status_summary(),
+            "zotero_index": zotero_index_status_payload(),
             "browser_profile_dir": os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR", ""),
             "default_target_collection": _default_target_collection(),
             "unpaywall_email": bool(os.environ.get("UNPAYWALL_EMAIL") or os.environ.get("REVIEWFLOW_CONTACT_EMAIL") or os.environ.get("CONTACT_EMAIL")),
@@ -273,13 +283,123 @@ def create_server(profile: str = "local"):
 
     @mcp.tool()
     async def zotero_search(query: str, limit: int = 10) -> dict[str, Any]:
-        """Search only local Zotero."""
+        """Keyword/full-library search in local Zotero. This may match titles, abstracts, notes, tags, and attachments, so it is NOT suitable for exact counts. Use zotero_count_by_tag for tag counts, zotero_items_by_tag for paginated tag lists, and zotero_batch_fetch for multi-item details."""
         return {"results": [_zotero_result(i) for i in search_items(query, limit=max(1, min(limit, 50)))]}
 
     @mcp.tool()
     async def zotero_fetch(key: str, include_pdf_text: bool = False, max_chars: int = 40000) -> dict[str, Any]:
-        """Fetch a local Zotero item by Zotero item key. Optionally extracts local PDF text snippets."""
+        """Fetch a single local Zotero item by Zotero item key. Defaults to metadata/notes/attachment metadata only; include_pdf_text=true explicitly extracts local PDF text snippets. For multiple keys, use zotero_batch_fetch."""
         return await fetch(f"zotero:{key}", include_pdf_text=include_pdf_text, max_chars=max_chars)
+
+    @mcp.tool()
+    async def zotero_count_by_tag(
+        tag: str,
+        also_tags: list[str] | None = None,
+        collection: str = "",
+        include_item_types: list[str] | None = None,
+        exclude_item_types: list[str] | None = None,
+        dedupe_by: str = "zotero_key",
+        include_breakdown: bool = True,
+    ) -> dict[str, Any]:
+        """Exact count of Zotero literature items carrying one or more exact tags. Uses the local SQLite metadata index, excludes note/attachment by default, supports collection filter, and always returns total."""
+        return zotero_index_count_by_tag(
+            tag=tag,
+            also_tags=also_tags or [],
+            collection=collection or "",
+            include_item_types=include_item_types,
+            exclude_item_types=exclude_item_types,
+            dedupe_by=dedupe_by or "zotero_key",
+            include_breakdown=include_breakdown,
+        )
+
+    @mcp.tool()
+    async def zotero_items_by_tag(
+        tag: str,
+        also_tags: list[str] | None = None,
+        collection: str = "",
+        limit: int = 50,
+        offset: int = 0,
+        include_item_types: list[str] | None = None,
+        exclude_item_types: list[str] | None = None,
+        fields: list[str] | None = None,
+        sort: str = "year_desc",
+        dedupe_by: str = "zotero_key",
+    ) -> dict[str, Any]:
+        """Exact paginated list of Zotero literature items carrying one or more exact tags. Returns total, returned, limit, offset, next_offset and has_more; excludes note/attachment by default."""
+        return zotero_index_items_by_tag(
+            tag=tag,
+            also_tags=also_tags or [],
+            collection=collection or "",
+            limit=limit,
+            offset=offset,
+            include_item_types=include_item_types,
+            exclude_item_types=exclude_item_types,
+            fields=fields,
+            sort=sort or "year_desc",
+            dedupe_by=dedupe_by or "zotero_key",
+        )
+
+    @mcp.tool()
+    async def zotero_tag_summary(
+        collection: str = "",
+        tag_prefixes: list[str] | None = None,
+        exclude_item_types: list[str] | None = None,
+        include_item_types: list[str] | None = None,
+        min_count: int = 1,
+        sort: str = "count_desc",
+    ) -> dict[str, Any]:
+        """Return exact Zotero tag counts from the local metadata index, optionally filtered by collection, tag prefixes, and itemType."""
+        return zotero_index_tag_summary(
+            collection=collection or "",
+            tag_prefixes=tag_prefixes,
+            exclude_item_types=exclude_item_types,
+            include_item_types=include_item_types,
+            min_count=min_count,
+            sort=sort or "count_desc",
+        )
+
+    @mcp.tool()
+    async def zotero_batch_fetch(
+        keys: list[str],
+        include_notes: bool = False,
+        include_attachments: bool = False,
+        include_pdf_text: bool = False,
+        max_pdf_chars_per_item: int = 0,
+        fields: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Fetch metadata/details for multiple Zotero keys in one call. Defaults to metadata only. Notes and attachment metadata are optional. PDF text is read only when include_pdf_text=true."""
+        return zotero_index_batch_fetch(
+            keys=keys or [],
+            include_notes=include_notes,
+            include_attachments=include_attachments,
+            include_pdf_text=include_pdf_text,
+            max_pdf_chars_per_item=max_pdf_chars_per_item,
+            fields=fields,
+        )
+
+    @mcp.tool()
+    async def zotero_rebuild_index(
+        source: str = "auto",
+        collection: str = "",
+        include_notes: bool = True,
+        include_attachments: bool = True,
+        include_pdf_text: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Rebuild the local SQLite Zotero metadata index from Zotero Web API or Local API. It stores metadata, tags, collections, note metadata/text and attachment metadata; it does not index PDF body text."""
+        return zotero_index_rebuild(
+            source=source or "auto",
+            collection=collection or "",
+            include_notes=include_notes,
+            include_attachments=include_attachments,
+            include_pdf_text=include_pdf_text,
+            force=force,
+        )
+
+    @mcp.tool()
+    async def zotero_index_status() -> dict[str, Any]:
+        """Return current local Zotero metadata index status: path, updated_at, source, item/note/attachment/tag/collection counts."""
+        return zotero_index_status_payload()
 
     @mcp.tool()
     async def scopus_search(query: str, limit: int = 25, start: int = 0) -> dict[str, Any]:

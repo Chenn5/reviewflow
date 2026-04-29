@@ -8,7 +8,9 @@
 线上 GPT Pro / Deep Research / Claude / Cursor
         ↓ HTTPS MCP，可选公网隧道
 ReviewFlow Research MCP，本机运行，Zotero/Elsevier 查询 + Stage4 受限写回
-        ├── Zotero 7 Local API：查本地文献、摘要、标签、笔记、PDF文本片段
+        ├── Zotero metadata index：精确统计 tags / collections / itemType / DOI / metadata
+        ├── Zotero 7 Local API：关键词检索、单篇读取、本地 PDF 文本片段
+        ├── Zotero Web API：可选用于重建 metadata index
         ├── Scopus API：检索候选文献、补充元数据、摘要/引用信息
         ├── ScienceDirect API：检索 ScienceDirect 内容；按 DOI/PII 获取有权限全文 XML
         └── Stage4 文件工具：只写 runs/stage4_sections/<section>/ 白名单文件
@@ -46,6 +48,12 @@ export ELSEVIER_API_KEY="你的 Elsevier Developer Portal API Key"
 export ELSEVIER_INSTTOKEN="你的 Institutional Token，可选但推荐"
 export ZOTERO_LOCAL_API="http://localhost:23119/api"
 export ZOTERO_DATA_DIR="$HOME/Zotero"
+export REVIEWFLOW_ZOTERO_INDEX_PATH="runs/zotero_index.sqlite"
+
+# 可选：用于 zotero_rebuild_index(source="web_api")
+export ZOTERO_LIBRARY_ID="你的 Zotero user/group library id"
+export ZOTERO_LIBRARY_TYPE="user"   # 或 group
+export ZOTERO_API_KEY="你的 Zotero Web API key"
 ```
 
 加载：
@@ -151,12 +159,27 @@ sources="all"
 
 ### Zotero 工具
 
+关键词/单篇旧工具仍保留：
+
 ```text
 zotero_search(query, limit)
 zotero_fetch(key, include_pdf_text, max_chars)
 ```
 
-`include_pdf_text=true` 时会尝试从 Zotero 本地附件中抽取 PDF 文本片段。需要：
+`zotero_search` 是关键词/全文式检索，可能混入标题、摘要、标签、note、attachment 命中，不适合精确统计。精确统计、分页列表和批量详情请使用 metadata index 工具：
+
+```text
+zotero_rebuild_index(source="auto")
+zotero_index_status()
+zotero_count_by_tag(tag="#2.1", also_tags=["##2.1"], collection="APRreview")
+zotero_items_by_tag(tag="#2.1", also_tags=["##2.1"], collection="APRreview", limit=50, offset=0)
+zotero_tag_summary(collection="APRreview", tag_prefixes=["#", "##", "RE"])
+zotero_batch_fetch(keys=["2655GVC6", "EHCJQGK4"], include_notes=true, include_attachments=true)
+```
+
+metadata/index 工具使用 `runs/zotero_index.sqlite`，只读取元数据、tags、collections、itemType、DOI、notes metadata/text 和 attachments metadata，不读取 PDF 正文。
+
+只有显式设置 `include_pdf_text=true` 的工具才会尝试从 Zotero 本地附件中抽取 PDF 文本片段。需要：
 
 ```text
 Zotero 7 正在运行
@@ -166,6 +189,8 @@ ZOTERO_DATA_DIR 指向 Zotero 数据目录
 ```
 
 如果 PDF 是扫描件，本模块不会 OCR。
+
+更多说明见 `docs/zotero_mcp_index_tools.md`。
 
 ### Elsevier / Scopus / ScienceDirect 工具
 

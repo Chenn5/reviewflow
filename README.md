@@ -322,11 +322,25 @@ reviewflow-elsevier check-config
 
 ```text
 docs/research_mcp_zotero_elsevier.md
+docs/zotero_mcp_index_tools.md
 docs/stage4_mcp_zotero_section_workflow.md
 docs/stage4_mcp_file_write_tools.md
 docs/fulltext_resolver_library_ops.md
 docs/fulltext_browser_login_download.md
 ```
+
+Zotero 精确标签/collection 统计现在不再使用 `zotero_search` 推断，而是使用本地 SQLite metadata index：
+
+```text
+zotero_rebuild_index      # 从 Zotero Web API 或 Local API 重建 runs/zotero_index.sqlite
+zotero_index_status       # 查看索引状态
+zotero_count_by_tag       # 精确统计 #2.1 / ##2.1 等标签文献数量
+zotero_items_by_tag       # 按标签分页列出文献，返回 total / offset / has_more
+zotero_tag_summary        # 标签统计总览
+zotero_batch_fetch        # 多 Zotero key 批量获取详情，默认不读 PDF 正文
+```
+
+`zotero_search` 仍保留为关键词/全文式检索，但它可能混入 note、attachment、摘要和标签命中，不适合精确计数。
 
 ## 6. DOI 全文解析器 + 本地 library ops queue
 
