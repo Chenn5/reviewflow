@@ -402,7 +402,7 @@ def main() -> None:
         out_dir = Path(args.out_dir).expanduser().resolve()
         downloads = out_dir / "downloads"
         downloader = BrowserFulltextDownloader(
-            profile_dir=args.browser_profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or str(Path.home() / ".reviewflow-playwright"),
+            profile_dir=args.browser_profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or str(Path.home() / ".reviewflow/.reviewflow-playwright"),
             downloads_dir=str(downloads),
             browser_channel=args.browser_channel or None,
             headless=args.headless_browser,

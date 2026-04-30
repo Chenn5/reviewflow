@@ -46,7 +46,7 @@ MCP 不直接写 Zotero
 不通过 MCP，也可以直接在本地运行：
 
 ```bash
-source .env.local
+source "$HOME/.reviewflow/.env.local"
 reviewflow-step07 supplement-candidates \
   --query 'TITLE-ABS-KEY("all-solid-state battery" AND interface AND "machine learning" AND (stability OR degradation))' \
   --existing-dois runs/section_materials/3.2/SECTION_3.2_selection.csv \

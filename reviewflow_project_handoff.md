@@ -250,14 +250,14 @@ export UNPAYWALL_EMAIL="你的邮箱@example.com"
 export CROSSREF_MAILTO="你的邮箱@example.com"
 
 # ===== Browser fallback for CARSI / Institutional Login =====
-export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow-playwright"
+export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow/.reviewflow-playwright"
 export REVIEWFLOW_BROWSER_CHANNEL="chrome"
 ```
 
 加载：
 
 ```bash
-source .env.local
+source "$HOME/.reviewflow/.env.local"
 ```
 
 浏览器回退如需 Playwright：

@@ -8,6 +8,77 @@
 
 本次重构后的核心目标不是让用户反复上传/下载材料，而是把 AI 指挥、MCP/Zotero 调用和本地审计文件放进同一个 section workspace。
 
+## 0. 本地 / 线上双轨补充
+
+如果 AI 能稳定调用 MCP，继续使用本文件的本地/远程 MCP 自动写回路线。若线上 AI 不能可靠调用 MCP，则使用 section 级线上输入包/输出包往返：UI 生成 `07_online_roundtrip/*.zip`，线上 AI 主要完成 A/B 和 C0 待办，下载后合并回同一个 section workspace；本地 AI/MCP 再完成全文、补文献入 Zotero、`[ONLINE_SUPP]` 归一化和 C 最终逐段初稿。详见 `docs/stage4_online_offline_roundtrip.md`。
+
+
+## 本次优化后的强制边界
+
+### 1. 远端 MCP 写入边界
+
+本地 AI 可以运行在用户身边的 Mac，但 Stage4 项目 root、Zotero、PDF 附件和 MCP 服务以远端 Mac 为准。复制给本地 AI 的提示词必须要求：
+
+```text
+只能通过远端 MCP 的 stage4_* 工具写入 REVIEWFLOW_STAGE4_ROOT/<section>/。
+不得在本机 Mac 另建、另存或同步一个项目副本。
+如果 MCP 暂时不可用，只能在对话中说明待写入内容，不得绕过 MCP 写本机文件。
+```
+
+这样可以避免“本地 AI 在自己机器上写了一份看似正确但 UI 无法读取的副本”。
+
+### 2. Step 8 / Step 9 边界
+
+```text
+Step 8 = 本地证据闭环，不写正式 C 正文。
+Step 9 = 正式 C 逐段初稿写作。
+```
+
+Step 8 只做这些事：
+
+```text
+处理 [ONLINE_SUPP]
+补文献入 Zotero / 查重 / rejected / deferred
+下载或读取需要的 PDF/全文
+补 section、stage4:section、AI补充、AI章节分类记录等标签和 note
+把线上引用候选归一化为可写作状态
+更新 evidence_gap / supplement / fulltext / online_todo registers
+写 STEP8_EVIDENCE_RESOLUTION_REPORT.md
+刷新本节进度
+```
+
+Step 8 不应写 `09_paragraphs/Pxx.md`、`09_section_draft.md` 或正式 C 段落。只有 Step 8 报告显示关键全文、补文献和引用状态已经处理，Step 9 才开始写逐段初稿。
+
+### 3. ScienceDirect / Elsevier 全文路由
+
+对 ScienceDirect / Elsevier 文献，全文获取顺序固定为：
+
+```text
+Zotero 已有附件
+→ MCP/API：sciencedirect_fulltext_by_doi 或 fulltext queue / resolver direct candidate
+→ browser / institutional login fallback
+→ failed_needs_manual_supply
+```
+
+不允许把浏览器作为 ScienceDirect 默认首选路径。若 MCP/API 失败，必须在 `fulltext_request_register.csv` 写清：
+
+```text
+route_policy
+failure_reason
+manual_supply_instruction
+```
+
+### 4. 人工补全文显示
+
+Step 8 应尽量把 Step 9 所需全文都下载或读完。拿不到的全文必须登记为：
+
+```text
+status=failed_needs_manual_supply
+```
+
+并写明人工补充方法。刷新本节进度后，UI / `STAGE4_PROGRESS.md` / `STAGE4_DASHBOARD.md` 会显示全文阻塞项。人工补充时，应把 PDF 加入远端 Mac 的 Zotero 条目，或放入远端 MCP 可读的附件/全文位置；然后让本地 AI 重新读 PDF text，调用 `stage4_mark_fulltext_used`，再刷新进度。
+
+
 ## 1. 工作区结构
 
 生成命令：
@@ -71,7 +142,7 @@ AI 的行为边界：
 4. 仍不足时调用 `propose_fulltext_fetch` 生成本地 queue plan，不能硬写具体事实。
 5. 某段文献不足时，先登记 evidence gap，再用 `scopus_search` / `find_supplemental_papers` 补候选。
 6. 接受补充文献时必须调用 `propose_ingest_candidate`，并准备 `#section`、`AI补充`、`stage4:section` 标签和 `AI章节分类记录` note。
-7. 如果 MCP 提供 `stage4_*` 文件工具，必须用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_append_audit_row`、`stage4_append_zotero_writeback_plan` 直接写回本地工作区。
+7. 如果 MCP 提供 `stage4_*` 文件工具，必须用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_upsert_audit_row` / `stage4_append_audit_row`、`stage4_write_audit_markdown`、`stage4_append_zotero_writeback_plan` 直接写回远端 MCP 的 section 工作区；不得在本机 Mac 写项目副本。
 8. 如果没有 `stage4_*` 文件工具，才把完整 Markdown 输出给用户手动保存。
 
 详见：`docs/stage4_mcp_file_write_tools.md`。

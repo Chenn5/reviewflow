@@ -10,12 +10,6 @@ if [ -f "$HOME/.reviewflow/.env.local" ]; then
   source "$HOME/.reviewflow/.env.local"
   set +a
 fi
-if [ -f ".env.local" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  source ".env.local"
-  set +a
-fi
 
 QUEUE_ROOT="${REVIEWFLOW_PLAN_QUEUE_DIR:-runs/library_ops_queue}"
 LIMIT="${REVIEWFLOW_LIBRARY_OPS_LIMIT:-10}"

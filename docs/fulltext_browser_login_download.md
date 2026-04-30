@@ -1,6 +1,6 @@
 # 本地浏览器登录全文下载
 
-ReviewFlow 的全文获取按“可审计、本地优先、不绕过权限”设计。Publisher API、Unpaywall、Crossref 能直接给到 PDF 或 XML 时优先使用；当非 Elsevier 出版社需要机构权限时，才回退到本机 Playwright 持久化浏览器。
+ReviewFlow 的全文获取按“可审计、本地优先、不绕过权限”设计。本地 Zotero 已有附件最优先；ScienceDirect / Elsevier DOI 必须优先走 MCP/API 或 resolver direct candidate；其他出版社再按 Publisher API、Unpaywall、Crossref 和浏览器 fallback 处理。只有 API/direct/OA 路径失败、且用户拥有合法机构访问权限时，才回退到本机 Playwright 持久化浏览器。
 
 ## 为什么需要本地浏览器
 
@@ -8,15 +8,18 @@ Wiley、ACS、RSC、AAAS Science、Springer Nature 等页面经常依赖机构�
 
 ## 与 API / Unpaywall / Crossref 的关系
 
-解析顺序仍是：
+解析顺序是：
 
 ```text
 本地 Zotero 已有附件
-Unpaywall OA PDF
-Crossref full-text link
-Elsevier / ScienceDirect API
+如果是 Elsevier / ScienceDirect：MCP/API / resolver direct candidate / fulltext queue
+其他或 API 失败后：Unpaywall OA PDF
+Crossref full-text link / publisher direct candidate
 本地浏览器 institutional login fallback
+人工补 PDF 到远端 Zotero / MCP 可读附件位置
 ```
+
+因此，ScienceDirect 不是浏览器优先，也不是先 Unpaywall/Crossref 再 API；拿到 DOI 后应优先 `sciencedirect_fulltext_by_doi` 或 fulltext queue。
 
 浏览器路径不是破解付费墙，只是在本机可见浏览器中使用用户自己的合法订阅或 OA 页面。
 
@@ -27,7 +30,7 @@ Elsevier / ScienceDirect API
 cookie/session 保存在：
 
 ```bash
-export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow-playwright"
+export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow/.reviewflow-playwright"
 ```
 
 不要把这个目录提交 Git。`.gitignore` 已排除运行下载目录和 PDF。
@@ -42,7 +45,7 @@ playwright install chromium
 ```
 
 ```bash
-export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow-playwright"
+export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow/.reviewflow-playwright"
 export REVIEWFLOW_BROWSER_CHANNEL="chrome"
 export REVIEWFLOW_BROWSER_DOWNLOAD_TIMEOUT_MS="120000"
 export REVIEWFLOW_BROWSER_SESSION_ENABLED="1"
@@ -91,7 +94,7 @@ reviewflow-library-ops execute \
   --auto-apply-zotero
 ```
 
-如果 `.env.local` 中设置了 `REVIEWFLOW_BROWSER_SESSION_ENABLED=1`，本地执行器在浏览器 fallback 时会自动使用 `REVIEWFLOW_BROWSER_CDP_URL`。
+如果 `~/.reviewflow/.env.local` 中设置了 `REVIEWFLOW_BROWSER_SESSION_ENABLED=1`，本地执行器在浏览器 fallback 时会自动使用 `REVIEWFLOW_BROWSER_CDP_URL`。
 
 macOS App 顶部工具栏也提供同一套入口：
 

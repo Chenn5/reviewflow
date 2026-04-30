@@ -51,6 +51,13 @@ AUDIT_CSV_KEYS = {
     "evidence_gap_register",
     "supplement_candidate_register",
     "fulltext_request_register",
+    "online_todo_register",
+}
+
+AUDIT_MARKDOWN_KEYS = {
+    "local_ai_todo",
+    "step8_evidence_resolution_report",
+    "human_review_checklist",
 }
 
 INPUT_TARGETS = {
@@ -88,8 +95,10 @@ def stage4_status_summary() -> dict[str, Any]:
         "write_tools_available": True,
         "write_token_configured": token_configured,
         "write_token_policy": "auth_token required for write tools" if token_configured else "no token configured; protect public MCP endpoint externally",
+        "remote_mcp_write_policy": "AI clients may read/write Stage4 project files only through these MCP tools into REVIEWFLOW_STAGE4_ROOT on the remote project Mac; do not create local project-root copies on the AI client's Mac.",
         "allowed_output_keys": sorted(OUTPUT_KEY_ALIASES),
         "allowed_audit_csv_keys": sorted(AUDIT_CSV_KEYS),
+        "allowed_audit_markdown_keys": sorted(AUDIT_MARKDOWN_KEYS),
         "allowed_paragraph_pattern": "Pxx or integer, stored as 03_outputs/09_paragraphs/Pxx.md",
         "queue_summary_tool": "stage4_get_queue_summary",
         "ai_decision_tools": ["stage4_accept_supplement_for_draft", "stage4_request_fulltext_for_draft", "stage4_mark_fulltext_used"],
@@ -137,11 +146,15 @@ def get_stage4_workspace(section: str) -> dict[str, Any]:
             "backups_before_overwrite": True,
             "arbitrary_paths_allowed": False,
             "shell_execution_allowed": False,
+            "local_ai_project_copies_allowed": False,
+            "project_writes_must_use_remote_mcp_tools": True,
+            "remote_project_root_env": "REVIEWFLOW_STAGE4_ROOT",
         },
         "file_keys": _file_key_map(section, prefix),
         "write_output_keys": sorted(set(OUTPUT_KEY_ALIASES.values())),
         "write_output_aliases": OUTPUT_KEY_ALIASES,
         "audit_csv_keys": sorted(AUDIT_CSV_KEYS),
+        "audit_markdown_keys": sorted(AUDIT_MARKDOWN_KEYS),
         "paragraph_tools": {"read": "stage4_read_paragraph", "write": "stage4_write_paragraph", "pattern": "Pxx"},
     }
 
@@ -218,7 +231,7 @@ def read_stage4_context(section: str, *, max_chars: int = MAX_READ_CHARS_DEFAULT
         "prefix": prefix,
         "files": files,
         "queue_summary": summarize_stage4_queues(_section_dir(section)),
-        "note": "Use stage4_write_output/stage4_write_paragraph for drafts. When AI adopts supplemental literature, use stage4_accept_supplement_for_draft so Zotero sync is queued automatically.",
+        "note": "All project writes must go through remote Stage4 MCP tools into REVIEWFLOW_STAGE4_ROOT; do not write local shadow copies on the AI client's Mac. Step 8 resolves evidence/fulltext/TODOs and writes STEP8_EVIDENCE_RESOLUTION_REPORT.md; Step 9 writes C paragraphs. ScienceDirect/Elsevier fulltext must try MCP/API before browser fallback. Online no-MCP TODOs should go to online_todo_register and LOCAL_AI_TODO.md.",
     }
 
 
@@ -240,6 +253,13 @@ def accept_stage4_supplement_for_draft(
     evidence_access: str = "abstract",
     mcp_query: str = "",
     source: str = "scopus",
+    relation_to_section: str = "",
+    core_relevance: str = "",
+    directness: str = "",
+    fulltext_requirement: str = "",
+    fulltext_reason: str = "",
+    must_fetch_before_step9: str = "",
+    recommended_local_action: str = "",
     target_collection: str = "",
     tags_csv: str = "",
     ai_section_note: str = "",
@@ -324,6 +344,13 @@ def accept_stage4_supplement_for_draft(
         "mcp_query": mcp_query,
         "decision": "adopted_by_ai",
         "status": "used_in_current_draft",
+        "relation_to_section": relation_to_section,
+        "core_relevance": core_relevance,
+        "directness": directness,
+        "fulltext_requirement": fulltext_requirement,
+        "fulltext_reason": fulltext_reason,
+        "must_fetch_before_step9": must_fetch_before_step9,
+        "recommended_local_action": recommended_local_action,
         "evidence_access": evidence_access,
         "used_in_current_draft": "yes",
         "zotero_plan_id": plan_id,
@@ -352,6 +379,11 @@ def accept_stage4_supplement_for_draft(
         "note": note,
         "paragraph_id": pid,
         "support_claim": support_claim,
+        "relation_to_section": relation_to_section,
+        "core_relevance": core_relevance,
+        "directness": directness,
+        "fulltext_requirement": fulltext_requirement,
+        "must_fetch_before_step9": must_fetch_before_step9,
         "used_in_current_draft": True,
         "human_review": human_review,
         "reason": why_needed or support_claim or "AI adopted supplemental paper for current section draft.",
@@ -386,6 +418,10 @@ def request_stage4_fulltext_for_draft(
     paragraph_id: str = "",
     reason: str = "",
     publisher_hint: str = "",
+    route_policy: str = "",
+    priority: str = "normal",
+    blocking_level: str = "",
+    manual_supply_instruction: str = "",
     target_collection: str = "",
     tags_csv: str = "",
     auth_token: str = "",
@@ -411,6 +447,16 @@ def request_stage4_fulltext_for_draft(
         *[x.strip() for x in (tags_csv or "").split(",") if x.strip()],
     ])
     pid = _clean_paragraph_id(paragraph_id) if paragraph_id else ""
+    effective_route_policy = (route_policy or _fulltext_route_policy_for_request(doi=doi, publisher_hint=publisher_hint)).strip()
+    effective_priority = (priority or "normal").strip()
+    effective_blocking = (
+        blocking_level
+        or ("blocks_step9" if effective_priority.lower() in {"blocking", "blocks_step9"} else "recommended_before_step9")
+    ).strip()
+    manual_instruction = (
+        manual_supply_instruction
+        or _manual_fulltext_supply_instruction(doi=doi, title=title, route_policy=effective_route_policy)
+    ).strip()
     plan_path = create_plan(
         "fulltext_fetch",
         {
@@ -421,6 +467,10 @@ def request_stage4_fulltext_for_draft(
             "target_collection": collection,
             "target_tags": tags,
             "browser_fallback": True,
+            "route_policy": effective_route_policy,
+            "priority": effective_priority,
+            "blocking_level": effective_blocking,
+            "manual_supply_instruction": manual_instruction,
             "stage4": {
                 "section": actual_section,
                 "section_title": manifest.get("section_title", ""),
@@ -428,6 +478,10 @@ def request_stage4_fulltext_for_draft(
                 "reason": reason,
                 "ai_decision": "fulltext_needed_before_or_during_draft",
                 "workspace": str(sec_dir),
+                "route_policy": effective_route_policy,
+                "priority": effective_priority,
+                "blocking_level": effective_blocking,
+                "manual_supply_instruction": manual_instruction,
             },
         },
         root=_library_ops_root_arg(),
@@ -444,12 +498,19 @@ def request_stage4_fulltext_for_draft(
         "paragraph_id": pid,
         "reason": reason,
         "requested_tool": "stage4_request_fulltext_for_draft",
+        "publisher_hint": publisher_hint,
+        "route_policy": effective_route_policy,
+        "priority": effective_priority,
+        "blocking_level": effective_blocking,
         "plan_id": plan_id,
         "library_ops_plan_id": plan_id,
         "status": "queued_for_watcher",
+        "evidence_access": "queued_not_read",
         "used_in_current_draft": "no",
         "resolved_file_or_note": "",
         "sync_policy": "auto_fetch_by_library_ops_watcher",
+        "failure_reason": "",
+        "manual_supply_instruction": manual_instruction,
     }
     _upsert_csv_row(sec_dir / AUDIT_TARGETS["fulltext_request_register"], row, key_fields=["request_id", "plan_id", "ref_or_doi"])
     _append_action_log(sec_dir, phase="fulltext_request", action="ai_queued_fulltext_fetch", target=ref_or_doi or title, reason=reason, output_file_or_plan_id=plan_id, human_review="not_required_unless_failed")
@@ -461,7 +522,11 @@ def request_stage4_fulltext_for_draft(
         "plan_id": plan_id,
         "plan_path": str(plan_path),
         "used_in_current_draft": False,
-        "warning": "Do not cite fulltext-only details until the AI has actually read the PDF/fulltext and marks it used_in_current_draft.",
+        "route_policy": effective_route_policy,
+        "priority": effective_priority,
+        "blocking_level": effective_blocking,
+        "manual_supply_instruction": manual_instruction,
+        "warning": "Do not cite fulltext-only details until the AI has actually read the PDF/fulltext and calls stage4_mark_fulltext_used. ScienceDirect/Elsevier requests must try remote MCP/API before browser fallback.",
         "progress": progress,
     }
 
@@ -634,6 +699,114 @@ def append_stage4_audit_row(
     }
 
 
+
+def upsert_stage4_audit_row(
+    section: str,
+    audit_key: str,
+    row: dict[str, Any] | str,
+    *,
+    key_fields_csv: str = "",
+    auth_token: str = "",
+) -> dict[str, Any]:
+    """Upsert one JSON object row into a whitelisted Stage4 audit CSV.
+
+    This is the preferred Step 8 tool for resolving online TODOs, evidence gaps,
+    supplemental candidates, and fulltext requests because it updates the
+    existing register row instead of appending conflicting duplicates.
+    """
+    _check_write_token(auth_token)
+    canonical = _canonical_audit_key(audit_key)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    path = sec_dir / AUDIT_TARGETS[canonical]
+    _assert_inside_section(path, sec_dir)
+    row_obj = _parse_json_object_row(row)
+    default_keys = {
+        "mcp_call_log": ["time", "tool", "target"],
+        "evidence_gap_register": ["gap_id", "paragraph_id", "core_claim"],
+        "supplement_candidate_register": ["candidate_id", "doi", "library_ops_plan_id", "title"],
+        "fulltext_request_register": ["request_id", "ref_or_doi", "zotero_key", "plan_id"],
+        "online_todo_register": ["todo_id", "target_ref_or_doi", "paragraph_id", "title"],
+    }
+    key_fields = [x.strip() for x in (key_fields_csv or "").split(",") if x.strip()] or default_keys.get(canonical, [])
+    if not key_fields:
+        raise ValueError("key_fields_csv is required for this audit register")
+    _upsert_csv_row(path, row_obj, key_fields=key_fields)
+    _append_action_log(
+        sec_dir,
+        phase="audit_upsert",
+        action=f"upsert_{canonical}",
+        target=AUDIT_TARGETS[canonical],
+        reason=str(row_obj.get("reason") or row_obj.get("status") or row_obj.get("decision") or "Stage4 audit row upsert"),
+        output_file_or_plan_id=str(row_obj.get("plan_id") or row_obj.get("library_ops_plan_id") or row_obj.get("todo_id") or row_obj.get("request_id") or ""),
+        human_review=str(row_obj.get("human_review") or "pending"),
+    )
+    progress = refresh_stage4_progress(sec_dir)
+    headers, rows = _read_csv_rows(path)
+    return {
+        "status": "upserted",
+        "section": manifest.get("section") or section,
+        "audit_key": canonical,
+        "relative_path": AUDIT_TARGETS[canonical],
+        "path": str(path),
+        "key_fields": key_fields,
+        "row_count": len(rows),
+        "progress": progress,
+    }
+
+
+def write_stage4_audit_markdown(
+    section: str,
+    audit_key: str,
+    content: str,
+    *,
+    append: bool = False,
+    author: str = "AI",
+    auth_token: str = "",
+    max_chars: int = MAX_WRITE_CHARS_DEFAULT,
+) -> dict[str, Any]:
+    """Write a whitelisted Stage4 audit Markdown file through the remote MCP.
+
+    Allowed keys include local_ai_todo, step8_evidence_resolution_report, and
+    human_review_checklist. This prevents the local AI client from writing
+    untracked local project copies outside REVIEWFLOW_STAGE4_ROOT.
+    """
+    _check_write_token(auth_token)
+    if len(content or "") > max_chars:
+        raise ValueError(f"content is too large for one audit markdown write ({len(content)} chars > {max_chars}).")
+    canonical = _canonical_audit_markdown_key(audit_key)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    rel = AUDIT_TARGETS[canonical]
+    path = sec_dir / rel
+    _assert_inside_section(path, sec_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = _backup_if_needed(path)
+    new_text = (content or "").strip() + "\n"
+    if append and path.exists():
+        old = path.read_text(encoding="utf-8", errors="ignore")
+        new_text = old.rstrip() + "\n\n" + new_text
+    path.write_text(new_text, encoding="utf-8")
+    _append_action_log(
+        sec_dir,
+        phase="audit_markdown",
+        action=f"write_{canonical}",
+        target=rel,
+        reason=f"Written through Stage4 MCP by {author}",
+        output_file_or_plan_id=rel,
+        human_review="pending",
+    )
+    progress = refresh_stage4_progress(sec_dir)
+    return {
+        "status": "written",
+        "section": manifest.get("section") or section,
+        "audit_key": canonical,
+        "relative_path": rel,
+        "path": str(path),
+        "backup_path": str(backup) if backup else "",
+        "progress": progress,
+    }
+
 def append_stage4_action_log(
     section: str,
     *,
@@ -787,9 +960,18 @@ def _canonical_audit_key(audit_key: str) -> str:
     key = (audit_key or "").strip()
     aliases = {
         "mcp_calls": "mcp_call_log",
+        "mcp_call": "mcp_call_log",
         "evidence_gap": "evidence_gap_register",
+        "evidence_gaps": "evidence_gap_register",
         "supplement_candidates": "supplement_candidate_register",
+        "supplement_candidate": "supplement_candidate_register",
+        "supplements": "supplement_candidate_register",
         "fulltext_requests": "fulltext_request_register",
+        "fulltext_request": "fulltext_request_register",
+        "fulltext": "fulltext_request_register",
+        "online_todos": "online_todo_register",
+        "online_todo": "online_todo_register",
+        "local_todos": "online_todo_register",
     }
     key = aliases.get(key, key)
     if key not in AUDIT_CSV_KEYS:
@@ -797,6 +979,25 @@ def _canonical_audit_key(audit_key: str) -> str:
         raise ValueError(f"Unsupported audit_key {audit_key!r}. Allowed keys: {allowed}")
     return key
 
+
+
+def _canonical_audit_markdown_key(audit_key: str) -> str:
+    key = (audit_key or "").strip()
+    aliases = {
+        "local_ai_todo_md": "local_ai_todo",
+        "local_todo": "local_ai_todo",
+        "local_todos_md": "local_ai_todo",
+        "step8_report": "step8_evidence_resolution_report",
+        "evidence_resolution_report": "step8_evidence_resolution_report",
+        "step8_evidence_report": "step8_evidence_resolution_report",
+        "human_review": "human_review_checklist",
+        "review_checklist": "human_review_checklist",
+    }
+    key = aliases.get(key, key)
+    if key not in AUDIT_MARKDOWN_KEYS:
+        allowed = ", ".join(sorted(AUDIT_MARKDOWN_KEYS))
+        raise ValueError(f"Unsupported audit markdown key {audit_key!r}. Allowed keys: {allowed}")
+    return key
 
 def _clean_paragraph_id(paragraph_id: str) -> str:
     pid = (paragraph_id or "").strip().upper()
@@ -878,6 +1079,19 @@ def _stringify_cell(value: Any) -> str:
     return str(value)
 
 
+
+def _parse_json_object_row(row: dict[str, Any] | str) -> dict[str, Any]:
+    if isinstance(row, str):
+        try:
+            row_obj = json.loads(row)
+        except json.JSONDecodeError as exc:
+            raise ValueError("row must be a dict or valid JSON object string") from exc
+    else:
+        row_obj = row
+    if not isinstance(row_obj, dict):
+        raise ValueError("row must be a dict/JSON object")
+    return row_obj
+
 def _parse_json_dict(raw: str) -> dict[str, Any]:
     try:
         obj = json.loads(raw or "{}") if raw else {}
@@ -907,6 +1121,29 @@ def _normalize_doi_for_stage4(value: str) -> str:
     text = re.sub(r"^doi:\s*", "", text, flags=re.I).strip()
     return text if re.match(r"^10\.\d{4,9}/\S+$", text, flags=re.I) else ""
 
+
+
+def _fulltext_route_policy_for_request(*, doi: str, publisher_hint: str = "") -> str:
+    hint = (publisher_hint or "").lower()
+    doi_l = (doi or "").lower()
+    if "elsevier" in hint or "sciencedirect" in hint or doi_l.startswith("10.1016/"):
+        return "sciencedirect_mcp_api_first_then_zotero_then_browser"
+    return "zotero_first_then_publisher_api_direct_oa_before_browser"
+
+
+def _manual_fulltext_supply_instruction(*, doi: str, title: str = "", route_policy: str = "") -> str:
+    article = doi or title or "this paper"
+    if "sciencedirect" in (route_policy or "").lower():
+        return (
+            f"If Zotero and ScienceDirect MCP/API fail for {article}, manually add the PDF to the matching Zotero item on the remote project Mac "
+            "or place it in a remote MCP-readable attachment/fulltext location. Then rerun the local evidence Step 8, read the PDF text through MCP, "
+            "call stage4_mark_fulltext_used, and refresh Stage4 progress. Do not rely on a local AI-client Mac copy."
+        )
+    return (
+        f"If Zotero/direct/API/OA/browser fallback cannot fetch {article}, manually add the PDF to the matching Zotero item on the remote project Mac "
+        "or place it in a remote MCP-readable attachment/fulltext location. Then rerun Step 8, read the PDF text through MCP, "
+        "call stage4_mark_fulltext_used, and refresh Stage4 progress. Do not rely on a local AI-client Mac copy."
+    )
 
 def _library_ops_root_arg() -> str | None:
     return os.environ.get("REVIEWFLOW_PLAN_QUEUE_DIR") or None

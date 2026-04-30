@@ -25,6 +25,8 @@ from reviewflow.step07.stage4_mcp_io import (
     append_stage4_action_log,
     append_stage4_audit_row,
     append_stage4_zotero_writeback_plan,
+    upsert_stage4_audit_row,
+    write_stage4_audit_markdown,
     mark_stage4_fulltext_used,
     request_stage4_fulltext_for_draft,
     accept_stage4_supplement_for_draft,
@@ -590,8 +592,18 @@ def create_server(profile: str = "local"):
 
     @mcp.tool()
     async def stage4_append_audit_row(section: str, audit_key: str, row_json: str, auth_token: str = "") -> dict[str, Any]:
-        """Append one JSON object row to a whitelisted Stage4 audit CSV: mcp_call_log, evidence_gap_register, supplement_candidate_register, or fulltext_request_register."""
+        """Append one JSON object row to a whitelisted Stage4 audit CSV: mcp_call_log, evidence_gap_register, supplement_candidate_register, fulltext_request_register, or online_todo_register."""
         return append_stage4_audit_row(section, audit_key, row_json, auth_token=auth_token)
+
+    @mcp.tool()
+    async def stage4_upsert_audit_row(section: str, audit_key: str, row_json: str, key_fields_csv: str = "", auth_token: str = "") -> dict[str, Any]:
+        """Upsert one JSON row into a whitelisted Stage4 audit CSV. Prefer this in Step 8 when resolving online TODOs, evidence gaps, supplements, or fulltext rows so progress counts are updated instead of duplicated."""
+        return upsert_stage4_audit_row(section, audit_key, row_json, key_fields_csv=key_fields_csv, auth_token=auth_token)
+
+    @mcp.tool()
+    async def stage4_write_audit_markdown(section: str, audit_key: str, content: str, append: bool = False, author: str = "AI", auth_token: str = "") -> dict[str, Any]:
+        """Write a whitelisted Stage4 audit Markdown file through the remote MCP: local_ai_todo, step8_evidence_resolution_report, or human_review_checklist."""
+        return write_stage4_audit_markdown(section, audit_key, content, append=append, author=author, auth_token=auth_token)
 
     @mcp.tool()
     async def stage4_append_action_log(section: str, phase: str, action: str, target: str = "", reason: str = "", output_file_or_plan_id: str = "", human_review: str = "pending", auth_token: str = "") -> dict[str, Any]:
@@ -615,6 +627,13 @@ def create_server(profile: str = "local"):
         evidence_access: str = "abstract",
         mcp_query: str = "",
         source: str = "scopus",
+        relation_to_section: str = "",
+        core_relevance: str = "",
+        directness: str = "",
+        fulltext_requirement: str = "",
+        fulltext_reason: str = "",
+        must_fetch_before_step9: str = "",
+        recommended_local_action: str = "",
         target_collection: str = "",
         tags_csv: str = "",
         ai_section_note: str = "",
@@ -634,6 +653,13 @@ def create_server(profile: str = "local"):
             evidence_access=evidence_access,
             mcp_query=mcp_query,
             source=source,
+            relation_to_section=relation_to_section,
+            core_relevance=core_relevance,
+            directness=directness,
+            fulltext_requirement=fulltext_requirement,
+            fulltext_reason=fulltext_reason,
+            must_fetch_before_step9=must_fetch_before_step9,
+            recommended_local_action=recommended_local_action,
             target_collection=target_collection,
             tags_csv=tags_csv,
             ai_section_note=ai_section_note,
@@ -651,11 +677,15 @@ def create_server(profile: str = "local"):
         paragraph_id: str = "",
         reason: str = "",
         publisher_hint: str = "",
+        route_policy: str = "",
+        priority: str = "normal",
+        blocking_level: str = "",
+        manual_supply_instruction: str = "",
         target_collection: str = "",
         tags_csv: str = "",
         auth_token: str = "",
     ) -> dict[str, Any]:
-        """AI decision tool: queue a fulltext_fetch plan for a seed or supplemental paper through the local watcher."""
+        """AI decision tool: queue a Step 8 fulltext_fetch plan through the local watcher. ScienceDirect/Elsevier DOI requests honor MCP/API-first before browser fallback."""
         return request_stage4_fulltext_for_draft(
             section,
             ref_or_doi=ref_or_doi,
@@ -664,6 +694,10 @@ def create_server(profile: str = "local"):
             paragraph_id=paragraph_id,
             reason=reason,
             publisher_hint=publisher_hint,
+            route_policy=route_policy,
+            priority=priority,
+            blocking_level=blocking_level,
+            manual_supply_instruction=manual_supply_instruction,
             target_collection=target_collection,
             tags_csv=tags_csv,
             auth_token=auth_token,
@@ -701,8 +735,8 @@ def create_server(profile: str = "local"):
 
     if profile == "local":
         @mcp.tool()
-        async def execute_library_ops_plan(plan_id: str, prefer_browser: bool = True, auto_apply_zotero: bool = False, browser_cdp_url: str = "") -> dict[str, Any]:
-            """Local-only: execute a library-ops plan on this Mac and generate/apply the Zotero local JS bundle."""
+        async def execute_library_ops_plan(plan_id: str, prefer_browser: bool = False, auto_apply_zotero: bool = False, browser_cdp_url: str = "") -> dict[str, Any]:
+            """Local-only on the MCP host: execute a library-ops plan and generate/apply the Zotero local JS bundle. Defaults to publisher/API direct routes before browser fallback."""
             pid = (plan_id or "").strip()
             if not pid:
                 raise ValueError("plan_id is required")
@@ -738,7 +772,7 @@ def create_server(profile: str = "local"):
         @mcp.tool()
         async def browser_login_status() -> dict[str, Any]:
             """Local-only: report the configured browser profile path without exposing cookies."""
-            profile_dir = os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or str(Path.home() / ".reviewflow-playwright")
+            profile_dir = os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or str(Path.home() / ".reviewflow/.reviewflow-playwright")
             p = Path(profile_dir).expanduser()
             cdp_url = default_browser_cdp_url()
             return {

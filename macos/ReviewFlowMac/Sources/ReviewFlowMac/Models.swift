@@ -114,12 +114,12 @@ let reviewWorkflowSteps: [WorkflowStep] = [
         code: "07-09",
         title: "章节初稿写作 section_drafting",
         status: .implemented,
-        purpose: "06 之前完成整体文献库准备；从这里开始进入具体 section 写作。用户先选择 2.1、2.2 等章节，再在该 section 工作区内部完成文献分析、段落大纲和逐段初稿。",
-        aiRole: "通过 MCP 调用 Zotero/Scopus/ScienceDirect：读取本节已有文献、判断摘要/全文是否足够、必要时补检索文献、登记入库/标签/AI章节分类记录，并通过 stage4_* 文件工具直接写回本节输出/审计文件。",
-        localRole: "生成 section workspace、AI 总控/分步提示词、seed 文献清单、outputs/audit/Zotero 写回模板和全文章节进度 index；旧材料包流程保留为兼容模式。",
-        humanRole: "选择当前要写的 section，审查每段证据是否足够、补文献是否应入库、量化事实是否可溯源，最终重写并确认逻辑。",
+        purpose: "06 之前完成整体文献库准备；从这里开始按线上/本地 AI 协作主线写具体 section：生成工作区、线上 A/B/C0、合并输出、本地证据闭环、本地 C 逐段初稿、刷新进度与人工审查。",
+        aiRole: "线上 AI 默认处理输入包并返回 A 文献分析、B 段落大纲和 C0 待办；本地 AI/MCP 随后处理 [ONLINE_SUPP]、补文献入 Zotero、下载/读取全文、补标签和 AI章节分类记录、归一化引用编号，并完成 C 逐段初稿。",
+        localRole: "生成 section workspace、online input/output package、线上/本地提示词、seed 文献清单、outputs/audit/Zotero 写回模板、Stage4 MCP 文件写入白名单、进度刷新和全文章节 index。本地 MCP 直写 A/B/C 是辅助路线。",
+        humanRole: "上传线上输入包、合并线上输出包，最后审查具体事实是否都有 [REXXX]/[SUPP:DOI]、证据缺口/全文请求是否已处理、线上补文献是否同步或拒绝、段落是否是论点整合。",
         inputs: ["outline.txt / outline.md", "library_tagged.xlsx / csv", "step06_ai_classification_merged.csv", "Research MCP + Zotero 文献库"],
-        outputs: ["runs/stage4_sections/x.x/02_ai_prompts/SECTION_x.x_AI_MASTER_PROMPT.md", "03_outputs/07_section_literature_analysis.md", "03_outputs/08_paragraph_outline.md", "03_outputs/09_section_draft.md", "05_audit/*.csv", "06_zotero_writeback/*.jsonl", "stage4_sections_index.csv"],
+        outputs: ["runs/stage4_sections/x.x/02_ai_prompts/SECTION_x.x_AI_MASTER_PROMPT.md", "02_ai_prompts/*ONLINE_ROUNDTRIP_PROMPT.md", "07_online_roundtrip/*.zip", "03_outputs/07_section_literature_analysis.md", "03_outputs/08_paragraph_outline.md", "03_outputs/09_section_draft.md", "05_audit/*.csv", "05_audit/LOCAL_AI_TODO.md", "06_zotero_writeback/*.jsonl", "stage4_sections_index.csv"],
         icon: "square.stack.3d.up"
     ),
     WorkflowStep(

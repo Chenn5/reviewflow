@@ -8,12 +8,6 @@ if [ -f "$HOME/.reviewflow/.env.local" ]; then
   source "$HOME/.reviewflow/.env.local"
   set +a
 fi
-if [ -f ".env.local" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  source ".env.local"
-  set +a
-fi
 export REVIEWFLOW_STAGE4_ROOT="${REVIEWFLOW_STAGE4_ROOT:-runs/stage4_sections}"
 PORT="${REVIEWFLOW_MCP_PORT:-8020}"
 HOST="${REVIEWFLOW_MCP_HOST:-127.0.0.1}"

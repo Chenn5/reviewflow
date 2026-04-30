@@ -65,7 +65,7 @@ fetch_library_ops_plan
 ## 一、手动测试 DOI 解析器
 
 ```bash
-source .env.local
+source "$HOME/.reviewflow/.env.local"
 reviewflow-library-ops resolve-doi \
   --doi "10.1016/j.ensm.2024.103842" \
   --title "Probing degradation at solid-state battery interfaces using machine-learning interatomic potential" \
@@ -188,7 +188,7 @@ runs/library_ops_queue/executions/<plan_id>/
 先准备一个持久化浏览器 profile：
 
 ```bash
-export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow-playwright"
+export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow/.reviewflow-playwright"
 ```
 
 第一次执行时，本地浏览器会打开 publisher 页面。你可以在这个浏览器窗口里完成：
@@ -206,7 +206,7 @@ export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow-playwright"
 reviewflow-library-ops execute \
   --plan runs/library_ops_queue/plans/fulltext_fetch_*.json \
   --queue-root runs/library_ops_queue \
-  --browser-profile-dir "$HOME/.reviewflow-playwright" \
+  --browser-profile-dir "$HOME/.reviewflow/.reviewflow-playwright" \
   --prefer-browser
 ```
 
@@ -264,7 +264,7 @@ export UNPAYWALL_EMAIL="your_email@example.com"
 export CROSSREF_MAILTO="your_email@example.com"
 
 # Browser fallback
-export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow-playwright"
+export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow/.reviewflow-playwright"
 export REVIEWFLOW_BROWSER_CHANNEL="chrome"
 export REVIEWFLOW_BROWSER_DOWNLOAD_TIMEOUT_MS="120000"
 export REVIEWFLOW_BROWSER_SESSION_ENABLED="1"
@@ -341,7 +341,7 @@ reviewflow-library-ops execute \
   --auto-apply-zotero
 ```
 
-如果 `.env.local` 中设置了 `REVIEWFLOW_BROWSER_SESSION_ENABLED=1`，`execute --prefer-browser` 会自动使用 `REVIEWFLOW_BROWSER_CDP_URL`。也可以显式指定：
+如果 `~/.reviewflow/.env.local` 中设置了 `REVIEWFLOW_BROWSER_SESSION_ENABLED=1`，`execute --prefer-browser` 会自动使用 `REVIEWFLOW_BROWSER_CDP_URL`。也可以显式指定：
 
 ```bash
 reviewflow-library-ops execute \

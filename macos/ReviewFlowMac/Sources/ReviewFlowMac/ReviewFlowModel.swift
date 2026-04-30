@@ -35,11 +35,12 @@ struct SectionMaterialSettings: Codable {
     var stage4Language: String = "English"
     var stage4MinParagraphRefs: String = "4"
     var stage4MCPProfile: String = "local_or_public"
+    var stage4OnlinePhase: String = "AB"
     var stage4TargetCollection: String = ProcessInfo.processInfo.environment["REVIEWFLOW_TARGET_COLLECTION"] ?? ProcessInfo.processInfo.environment["REVIEWFLOW_ZOTERO_COLLECTION"] ?? ""
 
     enum CodingKeys: String, CodingKey {
         case outlinePath, libraryPath, classificationTable, targetSection, sheetName, outDir, maxPapers, batchSize, includeIndirect, outputsDir, mergedAnalysis
-        case stage4OutDir, stage4WorkspaceDir, stage4Topic, stage4Language, stage4MinParagraphRefs, stage4MCPProfile, stage4TargetCollection
+        case stage4OutDir, stage4WorkspaceDir, stage4Topic, stage4Language, stage4MinParagraphRefs, stage4MCPProfile, stage4OnlinePhase, stage4TargetCollection
     }
 
     init() {}
@@ -64,6 +65,7 @@ struct SectionMaterialSettings: Codable {
         stage4Language = try c.decodeIfPresent(String.self, forKey: .stage4Language) ?? defaults.stage4Language
         stage4MinParagraphRefs = try c.decodeIfPresent(String.self, forKey: .stage4MinParagraphRefs) ?? defaults.stage4MinParagraphRefs
         stage4MCPProfile = try c.decodeIfPresent(String.self, forKey: .stage4MCPProfile) ?? defaults.stage4MCPProfile
+        stage4OnlinePhase = try c.decodeIfPresent(String.self, forKey: .stage4OnlinePhase) ?? defaults.stage4OnlinePhase
         stage4TargetCollection = try c.decodeIfPresent(String.self, forKey: .stage4TargetCollection) ?? defaults.stage4TargetCollection
     }
 }
@@ -157,11 +159,66 @@ struct FulltextBrowserSettings: Codable {
     var targetCollection: String = "APRreview"
     var targetTags: String = ""
     var queueRoot: String = "runs/library_ops_queue"
-    var browserProfileDir: String = "\(NSHomeDirectory())/.reviewflow-playwright"
+    var browserProfileDir: String = FulltextBrowserSettings.defaultBrowserProfileDir()
     var browserSessionEnabled: Bool = true
     var browserCdpUrl: String = ProcessInfo.processInfo.environment["REVIEWFLOW_BROWSER_CDP_URL"] ?? "http://127.0.0.1:9224"
     var latestPlan: String = ""
     var resultSummary: String = "等待解析或执行。"
+
+    static func defaultBrowserProfileDir() -> String {
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".reviewflow/.reviewflow-playwright")
+            .standardizedFileURL
+            .path
+    }
+
+    static func legacyBrowserProfileDir() -> String {
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".reviewflow-playwright")
+            .standardizedFileURL
+            .path
+    }
+
+    static func interimBrowserProfileDir() -> String {
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".reviewflow/playwright")
+            .standardizedFileURL
+            .path
+    }
+
+    mutating func migrateLegacyPaths() {
+        let current = URL(fileURLWithPath: browserProfileDir).standardizedFileURL.path
+        if current == Self.legacyBrowserProfileDir() || current == Self.interimBrowserProfileDir() {
+            browserProfileDir = Self.defaultBrowserProfileDir()
+        }
+    }
+}
+
+struct RemoteProjectSyncSettings: Codable {
+    var remoteAlias: String = "remote-mac"
+    var remoteProjectDir: String = ""
+    var localProjectDir: String = ""
+    var mirrorDelete: Bool = false
+    var lastStatus: String = "尚未同步。"
+}
+
+enum ProjectSyncDirection: Equatable {
+    case pull
+    case push
+
+    var title: String {
+        switch self {
+        case .pull: return "拉取"
+        case .push: return "推送"
+        }
+    }
+
+    var logTitle: String {
+        switch self {
+        case .pull: return "远程项目拉取"
+        case .push: return "远程项目推送"
+        }
+    }
 }
 
 struct PersistedReviewFlowSettings: Codable {
@@ -173,6 +230,57 @@ struct PersistedReviewFlowSettings: Codable {
     var zoteroWeb: ZoteroWebAPISettings
     var watcher: LibraryOpsWatcherSettings
     var fulltext: FulltextBrowserSettings
+    var projectSync: RemoteProjectSyncSettings
+
+    enum CodingKeys: String, CodingKey {
+        case selectedStepID, showInspector, section, material, mcp, zoteroWeb, watcher, fulltext, projectSync
+    }
+
+    init(
+        selectedStepID: String?,
+        showInspector: Bool,
+        section: SectionClassificationSettings,
+        material: SectionMaterialSettings,
+        mcp: MCPSettings,
+        zoteroWeb: ZoteroWebAPISettings,
+        watcher: LibraryOpsWatcherSettings,
+        fulltext: FulltextBrowserSettings,
+        projectSync: RemoteProjectSyncSettings
+    ) {
+        self.selectedStepID = selectedStepID
+        self.showInspector = showInspector
+        self.section = section
+        self.material = material
+        self.mcp = mcp
+        self.zoteroWeb = zoteroWeb
+        self.watcher = watcher
+        self.fulltext = fulltext
+        self.projectSync = projectSync
+    }
+
+    init(from decoder: Decoder) throws {
+        let defaults = PersistedReviewFlowSettings(
+            selectedStepID: "07",
+            showInspector: true,
+            section: SectionClassificationSettings(),
+            material: SectionMaterialSettings(),
+            mcp: MCPSettings(),
+            zoteroWeb: ZoteroWebAPISettings(),
+            watcher: LibraryOpsWatcherSettings(),
+            fulltext: FulltextBrowserSettings(),
+            projectSync: RemoteProjectSyncSettings()
+        )
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        selectedStepID = try c.decodeIfPresent(String.self, forKey: .selectedStepID) ?? defaults.selectedStepID
+        showInspector = try c.decodeIfPresent(Bool.self, forKey: .showInspector) ?? defaults.showInspector
+        section = try c.decodeIfPresent(SectionClassificationSettings.self, forKey: .section) ?? defaults.section
+        material = try c.decodeIfPresent(SectionMaterialSettings.self, forKey: .material) ?? defaults.material
+        mcp = try c.decodeIfPresent(MCPSettings.self, forKey: .mcp) ?? defaults.mcp
+        zoteroWeb = try c.decodeIfPresent(ZoteroWebAPISettings.self, forKey: .zoteroWeb) ?? defaults.zoteroWeb
+        watcher = try c.decodeIfPresent(LibraryOpsWatcherSettings.self, forKey: .watcher) ?? defaults.watcher
+        fulltext = try c.decodeIfPresent(FulltextBrowserSettings.self, forKey: .fulltext) ?? defaults.fulltext
+        projectSync = try c.decodeIfPresent(RemoteProjectSyncSettings.self, forKey: .projectSync) ?? defaults.projectSync
+    }
 }
 
 @MainActor
@@ -185,13 +293,16 @@ final class ReviewFlowModel: ObservableObject {
     @Published var zoteroWeb = ZoteroWebAPISettings()
     @Published var watcher = LibraryOpsWatcherSettings()
     @Published var fulltext = FulltextBrowserSettings()
+    @Published var projectSync = RemoteProjectSyncSettings()
     @Published var commandLog: String = ""
     @Published var isRunning: Bool = false
     @Published var showInspector: Bool = true
+    @Published var isProjectSyncRunning: Bool = false
     @Published var isWatcherRunning: Bool = false
     @Published var watcherStatus: String = "未启动"
     @Published var zoteroSyncStatus: String = "尚未运行 Zotero Web API 预演或同步。"
     @Published var stage4QueueStatus: String = "待办摘要：请点击刷新本节进度。"
+    @Published var stage4DashboardStatus: String = "Dashboard：请点击刷新本节进度。"
     @Published var localMCPStatus: String = "未启动"
     @Published var remoteMCPStatus: String = "未启动"
 
@@ -240,13 +351,17 @@ final class ReviewFlowModel: ObservableObject {
         if section.projectRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             section.projectRoot = root
         }
+        if projectSync.localProjectDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            projectSync.localProjectDir = section.projectRoot
+        }
         if !loadedPersistedSettings && FileManager.default.fileExists(atPath: URL(fileURLWithPath: root).appendingPathComponent("runs/demo_step10/outline.md").path) {
             section.outlinePath = "runs/demo_step10/outline.md"
             material.outlinePath = "runs/demo_step10/outline.md"
         }
+        fulltext.migrateLegacyPaths()
         mcp.remotePublicURL = MCPSettings.normalizedPublicURL(mcp.remotePublicURL, transport: mcp.remoteTransport)
         appendLog("ReviewFlow Mac 已启动。项目目录：\(root)")
-        appendLog("机器级环境文件：\(Self.sharedEnvLocalPath())；项目级 .env.local 可按项目覆盖。")
+        appendLog("机器级环境文件：\(Self.sharedEnvLocalPath())；浏览器 profile 默认：\(FulltextBrowserSettings.defaultBrowserProfileDir())。")
         appendLog("Research MCP 默认：local=\(mcp.localHost):\(mcp.localPort)，remote=\(mcp.remoteHost):\(mcp.remotePort)")
     }
 
@@ -259,7 +374,8 @@ final class ReviewFlowModel: ObservableObject {
             mcp: mcp,
             zoteroWeb: zoteroWeb,
             watcher: watcher,
-            fulltext: fulltext
+            fulltext: fulltext,
+            projectSync: projectSync
         )
         do {
             let data = try JSONEncoder().encode(payload)
@@ -285,6 +401,7 @@ final class ReviewFlowModel: ObservableObject {
             zoteroWeb = payload.zoteroWeb
             watcher = payload.watcher
             fulltext = payload.fulltext
+            projectSync = payload.projectSync
             return true
         } catch {
             UserDefaults.standard.removeObject(forKey: settingsDefaultsKey)
@@ -294,7 +411,12 @@ final class ReviewFlowModel: ObservableObject {
 
     func chooseProjectRoot() {
         if let url = NativeFilePicker.openDirectory() {
+            let oldRoot = section.projectRoot
             section.projectRoot = url.path
+            let syncLocal = projectSync.localProjectDir.trimmingCharacters(in: .whitespacesAndNewlines)
+            if syncLocal.isEmpty || standardizedPath(syncLocal) == standardizedPath(oldRoot) {
+                projectSync.localProjectDir = url.path
+            }
             appendLog("项目目录已切换：\(url.path)")
         }
     }
@@ -670,12 +792,111 @@ STEP06_FULL_RESULT.csv
         })
     }
 
+    func refreshStage4ProgressAndIndex() {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("当前章节工作区尚未生成：\(workspace)")
+            return
+        }
+        runReviewFlowCLI(["stage4-progress", "--workspace", workspace], label: "刷新当前章节进度", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            self.loadStage4QueueStatus()
+            self.refreshStage4Index()
+        })
+    }
+
+    func refreshStage4Index() {
+        if material.outlinePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            material.outlinePath = section.outlinePath
+        }
+        if material.libraryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            material.libraryPath = section.libraryPath
+        }
+        if material.classificationTable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            material.classificationTable = section.mergedTable
+        }
+        guard !material.outlinePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择 outline 文件。"); return }
+        guard !material.libraryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择文献库 Excel/CSV 文件。"); return }
+        guard !material.classificationTable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择 06 合并分类表。"); return }
+        var args = [
+            "stage4-index",
+            "--outline", material.outlinePath,
+            "--library", material.libraryPath,
+            "--classification", material.classificationTable,
+            "--outdir", material.stage4OutDir,
+        ]
+        let sheet = material.sheetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sheet.isEmpty { args.append(contentsOf: ["--sheet", sheet]) }
+        if !material.includeIndirect { args.append("--direct-only") }
+        runReviewFlowCLI(args, label: "刷新整篇 Stage4 进度表", module: "reviewflow.step07.cli")
+    }
+
+    func makeStage4OnlinePack() {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成当前章节工作区：\(workspace)")
+            return
+        }
+        let phase = material.stage4OnlinePhase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AB" : material.stage4OnlinePhase
+        runReviewFlowCLI(
+            ["stage4-make-online-pack", "--workspace", workspace, "--phase", phase],
+            label: "生成 Stage4 线上输入包",
+            module: "reviewflow.step07.cli",
+            afterSuccess: { [weak self] in
+                guard let self else { return }
+                self.openURLFromPath(self.pathJoin(workspace, "07_online_roundtrip"))
+                self.loadStage4QueueStatus()
+            }
+        )
+    }
+
+    func chooseAndMergeStage4OnlineOutput() {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成当前章节工作区：\(workspace)")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "选择线上 AI 返回的输出包 zip 或输出目录"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        mergeStage4OnlineOutput(url.path)
+    }
+
+    func mergeStage4OnlineOutput(_ input: String) {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成当前章节工作区：\(workspace)")
+            return
+        }
+        guard FileManager.default.fileExists(atPath: absolutePath(input)) else {
+            appendLog("ERROR: 找不到线上输出包：\(input)")
+            return
+        }
+        runReviewFlowCLI(
+            ["stage4-merge-online-output", "--workspace", workspace, "--input", input],
+            label: "合并 Stage4 线上输出包",
+            module: "reviewflow.step07.cli",
+            afterSuccess: { [weak self] in
+                self?.refreshStage4Progress()
+            }
+        )
+    }
+
     func loadStage4QueueStatus() {
         let progressPath = absolutePath(pathJoin(stage4WorkspaceDir(), "stage4_progress.json"))
         guard let data = FileManager.default.contents(atPath: progressPath),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let queues = obj["queues"] as? [String: Any] else {
             stage4QueueStatus = "待办摘要：暂无 queue 信息；请先刷新本节进度。"
+            stage4DashboardStatus = "Dashboard：暂无解析结果；请先刷新本节进度。"
             return
         }
         let text = (queues["attention_text"] as? String) ?? "暂无待办摘要。"
@@ -686,6 +907,7 @@ STEP06_FULL_RESULT.csv
                 "proposed_supplements",
                 "accepted_or_used_supplements_pending_zotero",
                 "pending_fulltext_requests",
+                "pending_online_local_todos",
                 "pending_zotero_writeback_plans"
             ]
             for key in order {
@@ -696,6 +918,38 @@ STEP06_FULL_RESULT.csv
         }
         lines.append("规则：proposed/pending 只是待办；只有 fetched、accepted_for_draft、used_in_current_draft 或 synced/applied 才能作为本轮正文证据。")
         stage4QueueStatus = lines.joined(separator: "\n")
+        stage4DashboardStatus = formatStage4Dashboard(obj["dashboard"] as? [String: Any])
+    }
+
+    private func formatStage4Dashboard(_ dashboard: [String: Any]?) -> String {
+        guard let dashboard else {
+            return "Dashboard：暂无解析结果；请先刷新本节进度。"
+        }
+        let bar = dashboard["output_completion_bar"] as? String ?? ""
+        let percent = dashboard["output_completion_percent"] ?? 0
+        let attention = dashboard["attention_level"] as? String ?? "unknown"
+        let pending = dashboard["pending_total"] ?? 0
+        var lines = ["Dashboard：\(bar) \(percent)% · \(attention) · pending \(pending)"]
+        if let cards = dashboard["phase_cards"] as? [[String: Any]] {
+            for card in cards.prefix(4) {
+                let key = card["key"] as? String ?? ""
+                let label = card["label"] as? String ?? ""
+                let status = card["status"] as? String ?? ""
+                let summary = card["summary"] as? String ?? ""
+                lines.append("- \(key) \(label): \(status) · \(summary)")
+            }
+        }
+        if let risks = dashboard["risk_flags"] as? [[String: Any]], !risks.isEmpty {
+            let firstRisks = risks.prefix(2).compactMap { $0["message"] as? String }.joined(separator: "；")
+            let extra = max(0, risks.count - 2)
+            lines.append("风险：\(firstRisks)" + (extra > 0 ? "；另有 \(extra) 项" : ""))
+        } else {
+            lines.append("风险：当前没有解析出的阻塞项。")
+        }
+        if let actions = dashboard["next_actions"] as? [String], let first = actions.first {
+            lines.append("下一步：\(first)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     func copyStage4MasterPrompt() { copyStage4Prompt(marker: "AI_MASTER_PROMPT") }
@@ -1240,13 +1494,135 @@ STEP06_FULL_RESULT.csv
         cd \(shellQuote(section.projectRoot))
         [ -f .venv/bin/activate ] && source .venv/bin/activate
         if [ -f \(shellQuote(Self.sharedEnvLocalPath())) ]; then set -a; source \(shellQuote(Self.sharedEnvLocalPath())); set +a; fi
-        if [ -f .env.local ]; then set -a; source .env.local; set +a; fi
         export REVIEWFLOW_TARGET_COLLECTION=\(shellQuote(watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines)))
         reviewflow-library-ops \(args.map(shellQuote).joined(separator: " "))
         """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         appendLog("自动同步 watcher 启动命令已复制到剪贴板。")
+    }
+
+    func chooseProjectSyncLocalDirectory() {
+        if let url = NativeFilePicker.openDirectory() {
+            projectSync.localProjectDir = url.path
+            section.projectRoot = url.path
+            appendLog("本机同步目录已设置：\(url.path)")
+        }
+    }
+
+    func useProjectRootForSyncLocalDirectory() {
+        let root = inferProjectRoot()
+        section.projectRoot = root
+        projectSync.localProjectDir = root
+        appendLog("本机同步目录已改为当前项目目录：\(root)")
+    }
+
+    func copyRemoteProjectSyncCommand(direction: ProjectSyncDirection = .pull) {
+        guard let command = makeRemoteProjectSyncCommand(direction: direction, multiline: true) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        appendLog("远程项目\(direction.title)命令已复制到剪贴板。")
+    }
+
+    func runRemoteProjectSyncInApp(direction: ProjectSyncDirection = .pull) {
+        guard !isProjectSyncRunning else {
+            appendLog("远程项目同步正在运行。")
+            return
+        }
+        guard let args = makeRemoteProjectSyncArguments(direction: direction, batchMode: true) else { return }
+        let localDir = standardizedPath(effectiveProjectSyncLocalDir())
+        if direction == .pull {
+            do {
+                try FileManager.default.createDirectory(atPath: localDir, withIntermediateDirectories: true)
+            } catch {
+                appendLog("ERROR: 创建本机同步目录失败：\(error.localizedDescription)")
+                showAlert(title: "无法创建本机目录", message: error.localizedDescription, style: .warning)
+                return
+            }
+        } else {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: localDir, isDirectory: &isDirectory), isDirectory.boolValue else {
+                appendLog("ERROR: 本机推送目录不存在：\(localDir)")
+                showAlert(title: "本机目录不存在", message: "推送前请先确认本机写作目录存在：\(localDir)", style: .warning)
+                return
+            }
+        }
+
+        let executable: String
+        let finalArgs: [String]
+        if FileManager.default.isExecutableFile(atPath: "/usr/bin/rsync") {
+            executable = "/usr/bin/rsync"
+            finalArgs = args
+        } else {
+            executable = "/usr/bin/env"
+            finalArgs = ["rsync"] + args
+        }
+
+        isProjectSyncRunning = true
+        projectSync.lastStatus = "\(direction.title)中：\(syncEndpointDescription(direction: direction))"
+        appendLog("▶︎ \(direction.logTitle)（直接）")
+        appendLog("\(executable) \(finalArgs.map(shellQuote).joined(separator: " "))")
+        savePersistedSettings(showLog: false)
+
+        Task.detached {
+            let result = ProcessRunner.run(
+                executable: executable,
+                arguments: finalArgs,
+                currentDirectory: localDir,
+                environment: [:]
+            )
+            await MainActor.run {
+                if !result.stdout.isEmpty {
+                    self.appendLog(result.stdout.trimmingCharacters(in: .newlines))
+                }
+                if !result.stderr.isEmpty {
+                    self.appendLog(result.stderr.trimmingCharacters(in: .newlines))
+                }
+                if result.exitCode == 0 && !result.timedOut {
+                    self.projectSync.lastStatus = "\(direction.title)完成：\(self.syncEndpointDescription(direction: direction))"
+                    self.section.projectRoot = localDir
+                    self.appendLog("■ \(direction.logTitle)完成。")
+                } else {
+                    self.projectSync.lastStatus = "\(direction.title)失败（退出码 \(result.exitCode)）。请检查 SSH key/ssh-agent，或用 Terminal \(direction.title)输入密码。"
+                    self.appendLog("■ \(direction.logTitle)失败，退出码：\(result.exitCode)")
+                }
+                self.isProjectSyncRunning = false
+                self.savePersistedSettings(showLog: false)
+            }
+        }
+    }
+
+    func openRemoteProjectSyncInTerminal(direction: ProjectSyncDirection = .pull) {
+        guard let syncCommand = makeRemoteProjectSyncCommand(direction: direction, multiline: false) else { return }
+        let terminalCommand = [
+            "clear",
+            "echo \(shellQuote("ReviewFlow \(direction.logTitle)"))",
+            "echo \(shellQuote(syncEndpointDescription(direction: direction)))",
+            syncCommand,
+            "status=$?",
+            "echo",
+            "if [ $status -eq 0 ]; then echo \(shellQuote("\(direction.title)完成。")); else echo \(shellQuote("\(direction.title)失败，退出码："))$status; fi",
+            "echo \(shellQuote("窗口已保留，可查看 rsync 输出；密钥登录时通常不会要求密码。"))",
+            "exec $SHELL -l"
+        ].joined(separator: "; ")
+        let appleScript = """
+        tell application "Terminal"
+            activate
+            do script \(appleScriptString(terminalCommand))
+        end tell
+        """
+        var error: NSDictionary?
+        if let script = NSAppleScript(source: appleScript) {
+            script.executeAndReturnError(&error)
+        }
+        if let error {
+            appendLog("ERROR: 打开 Terminal 同步失败：\(error)")
+            showAlert(title: "无法打开 Terminal", message: "请复制同步命令后手动执行。", style: .warning)
+            return
+        }
+        projectSync.lastStatus = "已在 Terminal 启动\(direction.title)：\(syncEndpointDescription(direction: direction))"
+        appendLog(projectSync.lastStatus)
+        savePersistedSettings(showLog: false)
     }
 
     func openCurrentRunDirectory() {
@@ -1264,6 +1640,102 @@ STEP06_FULL_RESULT.csv
         let url = URL(fileURLWithPath: absolute)
         let target = FileManager.default.fileExists(atPath: absolute) ? url : url.deletingLastPathComponent()
         NSWorkspace.shared.open(target)
+    }
+
+    private func makeRemoteProjectSyncCommand(direction: ProjectSyncDirection, multiline: Bool) -> String? {
+        guard let args = makeRemoteProjectSyncArguments(direction: direction, batchMode: false) else { return nil }
+        let localDir = effectiveProjectSyncLocalDir()
+        let mkdir: String
+        if direction == .pull {
+            mkdir = "mkdir -p \(shellQuote(standardizedPath(localDir)))"
+        } else {
+            mkdir = "test -d \(shellQuote(standardizedPath(localDir)))"
+        }
+        let rsync = (["rsync"] + args).map(shellQuote).joined(separator: " ")
+        return multiline ? "\(mkdir)\n\(rsync)" : "\(mkdir) && \(rsync)"
+    }
+
+    private func makeRemoteProjectSyncArguments(direction: ProjectSyncDirection, batchMode: Bool) -> [String]? {
+        let remote = projectSync.remoteAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteDir = projectSync.remoteProjectDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localDir = effectiveProjectSyncLocalDir()
+        guard !remote.isEmpty else {
+            showAlert(title: "缺少远程别名", message: "请先填写 SSH 别名，例如 remote-mac。", style: .warning)
+            return nil
+        }
+        guard !remoteDir.isEmpty else {
+            showAlert(title: "缺少远程目录", message: "请填写远程 Mac 上的写作项目目录，例如 /Users/chenn/Desktop/APRreview。", style: .warning)
+            return nil
+        }
+        guard !localDir.isEmpty else {
+            showAlert(title: "缺少本机目录", message: "请填写本机写作项目目录，或先选择项目目录。", style: .warning)
+            return nil
+        }
+
+        let remotePath = trailingSlash(remoteDir)
+        let localPath = trailingSlash(standardizedPath(localDir))
+        let source: String
+        let target: String
+        switch direction {
+        case .pull:
+            source = "\(remote):\(remotePath)"
+            target = localPath
+        case .push:
+            source = localPath
+            target = "\(remote):\(remotePath)"
+        }
+        var args = ["-avz"]
+        if batchMode {
+            args.append(contentsOf: ["-e", "ssh -o BatchMode=yes"])
+        }
+        if direction == .push {
+            args.append("--rsync-path=mkdir -p \(shellQuote(remotePath)) && rsync")
+        }
+        if projectSync.mirrorDelete {
+            args.append("--delete")
+        }
+        for excluded in remoteSyncExcludes() {
+            args.append(contentsOf: ["--exclude", excluded])
+        }
+        args.append(contentsOf: [source, target])
+        return args
+    }
+
+    private func syncEndpointDescription(direction: ProjectSyncDirection) -> String {
+        let remote = projectSync.remoteAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteDir = projectSync.remoteProjectDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localDir = effectiveProjectSyncLocalDir()
+        switch direction {
+        case .pull:
+            return "\(remote):\(remoteDir) -> \(localDir)"
+        case .push:
+            return "\(localDir) -> \(remote):\(remoteDir)"
+        }
+    }
+
+    private func effectiveProjectSyncLocalDir() -> String {
+        let configured = projectSync.localProjectDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !configured.isEmpty { return configured }
+        return section.projectRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func remoteSyncExcludes() -> [String] {
+        [".env.local", ".venv", ".git", "__pycache__", ".DS_Store", ".pytest_cache", "node_modules"]
+    }
+
+    private func trailingSlash(_ value: String) -> String {
+        value.hasSuffix("/") ? value : value + "/"
+    }
+
+    private func standardizedPath(_ path: String) -> String {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path
+    }
+
+    private func appleScriptString(_ value: String) -> String {
+        "\"" + value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n") + "\""
     }
 
     private func showAlert(title: String, message: String, style: NSAlert.Style = .informational) {
@@ -1387,11 +1859,15 @@ STEP06_FULL_RESULT.csv
         if Self.isProjectRoot(candidate) {
             return candidate
         }
-        if Self.bundledBackendRoot() != nil {
-            if !FileManager.default.fileExists(atPath: candidate) {
-                try? FileManager.default.createDirectory(atPath: candidate, withIntermediateDirectories: true)
-            }
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory), isDirectory.boolValue {
             return candidate
+        }
+        if !FileManager.default.fileExists(atPath: candidate) {
+            try? FileManager.default.createDirectory(atPath: candidate, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory), isDirectory.boolValue {
+                return candidate
+            }
         }
         if let root = Self.findProjectRoot(startingAt: URL(fileURLWithPath: candidate)) {
             return root
@@ -1439,8 +1915,8 @@ STEP06_FULL_RESULT.csv
                 if !result.stderr.isEmpty { self.appendLog(result.stderr.trimmingCharacters(in: .newlines)) }
                 if result.timedOut { self.appendLog("ERROR: 命令超时，已停止。") }
                 self.appendLog("■ 退出码：\(result.exitCode)")
-                if result.exitCode == 0 && !result.timedOut { afterSuccess?() }
                 self.isRunning = false
+                if result.exitCode == 0 && !result.timedOut { afterSuccess?() }
                 afterFinish?(result)
             }
         }
@@ -1665,7 +2141,6 @@ STEP06_FULL_RESULT.csv
 
     private func reviewFlowEnvironment(workspaceRoot: String, backendRoot: String, extraEnvironment: [String: String]) -> [String: String] {
         var env = dotenvEnvironment(path: Self.sharedEnvLocalPath())
-        for (key, value) in dotenvEnvironment(root: workspaceRoot) { env[key] = value }
         for (key, value) in extraEnvironment { env[key] = value }
         let srcPath = URL(fileURLWithPath: backendRoot).appendingPathComponent("src").standardizedFileURL.path
         if let existing = env["PYTHONPATH"], !existing.isEmpty {
@@ -1690,14 +2165,8 @@ STEP06_FULL_RESULT.csv
     private func sourceEnvShellLines() -> [String] {
         let shared = shellQuote(Self.sharedEnvLocalPath())
         return [
-            "if [ -f \(shared) ]; then set -a; source \(shared); set +a; fi",
-            "if [ -f .env.local ]; then set -a; source .env.local; set +a; fi"
+            "if [ -f \(shared) ]; then set -a; source \(shared); set +a; fi"
         ]
-    }
-
-    private func dotenvEnvironment(root: String) -> [String: String] {
-        let path = URL(fileURLWithPath: root).appendingPathComponent(".env.local").standardizedFileURL.path
-        return dotenvEnvironment(path: path)
     }
 
     private func dotenvEnvironment(path: String) -> [String: String] {

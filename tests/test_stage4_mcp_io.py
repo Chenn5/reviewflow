@@ -11,11 +11,15 @@ import pandas as pd
 from reviewflow.step07.stage4_mcp_io import (
     append_stage4_audit_row,
     append_stage4_zotero_writeback_plan,
+    upsert_stage4_audit_row,
+    write_stage4_audit_markdown,
     accept_stage4_supplement_for_draft,
     get_stage4_queue_summary,
     get_stage4_workspace,
     mark_stage4_fulltext_used,
     request_stage4_fulltext_for_draft,
+    upsert_stage4_audit_row,
+    write_stage4_audit_markdown,
     list_stage4_sections,
     read_stage4_context,
     read_stage4_paragraph,
@@ -93,6 +97,52 @@ class Stage4McpIoTest(unittest.TestCase):
             sections = list_stage4_sections()
             self.assertEqual(sections[0]["section"], "2.1")
 
+
+    def test_stage8_audit_upsert_and_markdown_write_update_progress(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            section_dir = self._workspace(root)
+            first = upsert_stage4_audit_row(
+                "2.1",
+                "online_todo_register",
+                {
+                    "todo_id": "TODO-001",
+                    "paragraph_id": "P01",
+                    "todo_type": "online_supp_sync",
+                    "target_ref_or_doi": "10.1016/demo",
+                    "title": "Online supplement",
+                    "reason": "Need local Zotero sync",
+                    "required_local_tool": "stage4_accept_supplement_for_draft",
+                    "status": "open",
+                },
+            )
+            self.assertEqual(first["status"], "upserted")
+            self.assertEqual(get_stage4_queue_summary("2.1")["online_local_todos"]["open"], 1)
+
+            resolved = upsert_stage4_audit_row(
+                "2.1",
+                "online_todo_register",
+                {
+                    "todo_id": "TODO-001",
+                    "status": "resolved",
+                    "resolved_by": "remote_mcp_step8",
+                },
+                key_fields_csv="todo_id",
+            )
+            self.assertEqual(resolved["row_count"], 1)
+            summary = get_stage4_queue_summary("2.1")
+            self.assertEqual(summary["online_local_todos"]["open"], 0)
+            self.assertEqual(summary["online_local_todos"]["resolved"], 1)
+
+            report = write_stage4_audit_markdown(
+                "2.1",
+                "step8_report",
+                "# Step 8 evidence resolution report\n\n- Step 8 only; no C paragraph written.\n- ScienceDirect route: MCP/API first.",
+            )
+            self.assertEqual(report["status"], "written")
+            text = (section_dir / "05_audit" / "STEP8_EVIDENCE_RESOLUTION_REPORT.md").read_text(encoding="utf-8")
+            self.assertIn("MCP/API first", text)
+
     def test_ai_acceptance_queues_zotero_sync_and_fulltext(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -146,6 +196,8 @@ class Stage4McpIoTest(unittest.TestCase):
                 )
                 self.assertEqual(ft["status"], "fulltext_queued_for_watcher")
                 self.assertTrue(Path(ft["plan_path"]).exists())
+                self.assertIn("route_policy", ft)
+                self.assertIn("manual_supply_instruction", ft)
                 mark = mark_stage4_fulltext_used(
                     "2.1",
                     request_id=ft["request_id"],
@@ -161,6 +213,43 @@ class Stage4McpIoTest(unittest.TestCase):
                 self.assertIn("zotero_pdf_snippet", fulltext_reg)
             finally:
                 os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
+
+
+    def test_step8_failed_fulltext_is_visible_in_progress(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            section_dir = self._workspace(root)
+            upsert_stage4_audit_row(
+                "2.1",
+                "fulltext_request_register",
+                {
+                    "request_id": "FT:10.1016/demo",
+                    "ref_or_doi": "10.1016/demo",
+                    "title": "ScienceDirect missing paper",
+                    "paragraph_id": "P01",
+                    "status": "failed_needs_manual_supply",
+                    "failure_reason": "subscription_required",
+                    "manual_supply_instruction": "请在远端 Mac 的 Zotero 对应条目手动添加 PDF，或把 PDF 放到远端 MCP 可读位置后重跑 Step 8。",
+                    "blocking_level": "blocks_step9",
+                    "route_policy": "sciencedirect_mcp_api_first_then_zotero_then_browser",
+                    "used_in_current_draft": "no",
+                },
+                key_fields_csv="request_id,ref_or_doi",
+            )
+            report = write_stage4_audit_markdown(
+                "2.1",
+                "step8_report",
+                "# Step 8 evidence resolution report\n\n- FT:10.1016/demo failed_needs_manual_supply.",
+            )
+            self.assertEqual(report["status"], "written")
+            summary = get_stage4_queue_summary("2.1")
+            self.assertEqual(summary["pending_work"]["failed_fulltext_manual_supply"], 1)
+            self.assertEqual(summary["fulltext_requests"]["failed_needs_manual_supply"], 1)
+            progress_md = (section_dir / "00_overview" / "STAGE4_PROGRESS.md").read_text(encoding="utf-8")
+            dashboard_md = (section_dir / "00_overview" / "STAGE4_DASHBOARD.md").read_text(encoding="utf-8")
+            self.assertIn("Fulltexts needing manual supply", progress_md)
+            self.assertIn("远端 Mac", progress_md)
+            self.assertIn("全文自动获取失败", dashboard_md)
 
     def test_write_token_blocks_writes_when_configured(self) -> None:
         with tempfile.TemporaryDirectory() as td:

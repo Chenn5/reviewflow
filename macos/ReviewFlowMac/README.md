@@ -37,19 +37,19 @@ open Package.swift
 
 ## 环境变量与项目目录
 
-macOS App 会先读取机器级环境文件：
+macOS App 和 helper scripts 统一读取机器级环境文件：
 
 ```text
 ~/.reviewflow/.env.local
 ```
 
-然后再读取当前项目根目录下的：
+Playwright 持久浏览器 profile 默认放在：
 
 ```text
-<project-root>/.env.local
+~/.reviewflow/.reviewflow-playwright
 ```
 
-后者会覆盖前者。推荐把长期不变的密钥放到 `~/.reviewflow/.env.local`，例如 `ELSEVIER_API_KEY`、`ELSEVIER_INSTTOKEN`、`ZOTERO_API_KEY`、`REVIEWFLOW_STAGE4_WRITE_TOKEN`；每个项目自己的运行文件、`runs/`、Stage4 工作区和必要的覆盖项仍放在所选项目根目录下。
+推荐把所有机器本地密钥和本地 session 默认值都放到 `~/.reviewflow/.env.local`，例如 `ELSEVIER_API_KEY`、`ELSEVIER_INSTTOKEN`、`ZOTERO_API_KEY`、`REVIEWFLOW_STAGE4_WRITE_TOKEN`、`REVIEWFLOW_BROWSER_PROFILE_DIR`。每个项目自己的运行文件、`runs/` 和 Stage4 工作区仍放在所选项目根目录下。
 
 ## 部署到其他 Mac
 
@@ -79,7 +79,7 @@ Contents/Resources/reviewflow-backend/reviewflow-python/
 scripts/build_macos_app.sh --portable --python-runtime venv --configuration release
 ```
 
-敏感与本地内容不会被打包：`.env.local`、`config.yaml`、`runs/`、Zotero 数据库、cookies、下载 PDF。首次在新机器上运行时，用户仍需要配置自己的工作目录、`.env.local`、Zotero 7 和机构访问环境。
+敏感与本地内容不会被打包：`~/.reviewflow/.env.local`、`~/.reviewflow/.reviewflow-playwright`、`config.yaml`、`runs/`、Zotero 数据库、cookies、下载 PDF。首次在新机器上运行时，用户仍需要配置自己的工作目录、`~/.reviewflow/.env.local`、Zotero 7 和机构访问环境。
 
 如果需要把 Playwright Chromium 也放进 app，用：
 

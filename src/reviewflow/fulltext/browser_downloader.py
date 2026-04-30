@@ -269,7 +269,7 @@ def browser_session_config(
     cdp_port: int | None = None,
     cdp_url: str | None = None,
 ) -> dict[str, Any]:
-    profile = Path(profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow-playwright")).expanduser().resolve()
+    profile = Path(profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow/.reviewflow-playwright")).expanduser().resolve()
     port = int(cdp_port if cdp_port is not None else default_browser_cdp_port())
     url = (cdp_url or os.environ.get("REVIEWFLOW_BROWSER_CDP_URL") or f"http://127.0.0.1:{port}").rstrip("/")
     return {
@@ -339,7 +339,7 @@ class BrowserFulltextDownloader:
         headless: bool = False,
         timeout_ms: int = 120000,
     ) -> None:
-        self.profile_dir = str(Path(profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow-playwright")).expanduser().resolve())
+        self.profile_dir = str(Path(profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow/.reviewflow-playwright")).expanduser().resolve())
         self.downloads_dir = str(Path(downloads_dir).expanduser().resolve())
         self.browser_channel = browser_channel if browser_channel is not None else os.environ.get("REVIEWFLOW_BROWSER_CHANNEL") or None
         self.headless = bool(headless)
@@ -783,7 +783,7 @@ def open_publisher_login(
     except Exception as exc:  # pragma: no cover
         return {"ok": False, "error": f"playwright_unavailable:{exc}"}
 
-    profile = Path(profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow-playwright")).expanduser().resolve()
+    profile = Path(profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow/.reviewflow-playwright")).expanduser().resolve()
     profile.mkdir(parents=True, exist_ok=True)
     channel = browser_channel if browser_channel is not None else os.environ.get("REVIEWFLOW_BROWSER_CHANNEL") or None
     url = _publisher_login_url(publisher)
@@ -829,7 +829,7 @@ def open_debug_browser(
     verification. It starts a normal visible browser with a localhost CDP port;
     later commands connect to that browser without reading or logging cookies.
     """
-    profile = Path(profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow-playwright")).expanduser().resolve()
+    profile = Path(profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow/.reviewflow-playwright")).expanduser().resolve()
     profile.mkdir(parents=True, exist_ok=True)
     port = int(cdp_port if cdp_port is not None else default_browser_cdp_port())
     cdp_url = f"http://127.0.0.1:{port}"
@@ -1061,7 +1061,7 @@ def download_from_attached_browser(
         candidate_urls=candidate_urls or [],
     )
     saver = BrowserFulltextDownloader(
-        profile_dir=str(Path.home() / ".reviewflow-cdp-placeholder"),
+        profile_dir=str(Path.home() / ".reviewflow/cdp-placeholder"),
         downloads_dir=str(downloads_dir),
         browser_channel=None,
         headless=False,

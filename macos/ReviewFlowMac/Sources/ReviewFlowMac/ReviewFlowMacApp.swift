@@ -138,7 +138,7 @@ struct StepDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            AppAlignedPage {
                 StepHeader(step: step)
                 if step.id == "06" {
                     SectionClassificationView()
@@ -149,7 +149,6 @@ struct StepDetailView: View {
                 }
             }
             .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle(step.title)
@@ -267,6 +266,7 @@ struct ProjectServicesToolbar: View {
 
     var body: some View {
         HStack(spacing: 14) {
+            ToolbarRemoteProjectSyncButton(onSettings: { showProjectSettings = true })
             ToolbarMCPButton(kind: .local)
             ToolbarMCPButton(kind: .remote)
             ToolbarWatcherSwitch(onSettings: { showProjectSettings = true })
@@ -278,6 +278,103 @@ struct ProjectServicesToolbar: View {
             ProjectSettingsSheet()
                 .environmentObject(model)
                 .frame(minWidth: 560, minHeight: 560)
+        }
+    }
+}
+
+struct ToolbarRemoteProjectSyncButton: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+    @State private var showPopover = false
+    let onSettings: () -> Void
+
+    var body: some View {
+        Button {
+            showPopover.toggle()
+        } label: {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(model.isProjectSyncRunning ? .orange : .blue)
+                .symbolRenderingMode(.hierarchical)
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help("远程项目同步：\(model.projectSync.remoteAlias) -> \(model.projectSync.localProjectDir.isEmpty ? model.section.projectRoot : model.projectSync.localProjectDir)")
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("远程项目同步", systemImage: "arrow.down.doc")
+                        .font(.headline)
+                    Spacer()
+                    Button("设置") {
+                        showPopover = false
+                        onSettings()
+                    }
+                }
+                SyncMiniField(title: "SSH 别名", text: $model.projectSync.remoteAlias)
+                SyncMiniField(title: "远程目录", text: $model.projectSync.remoteProjectDir)
+                HStack(spacing: 8) {
+                    Text("本机目录")
+                        .frame(width: 70, alignment: .leading)
+                    TextField("", text: $model.projectSync.localProjectDir)
+                        .textFieldStyle(.roundedBorder)
+                    Button("选择") { model.chooseProjectSyncLocalDirectory() }
+                }
+                Toggle("镜像删除目标多余文件", isOn: $model.projectSync.mirrorDelete)
+                Text(model.projectSync.lastStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                HStack {
+                    Button(model.isProjectSyncRunning ? "运行中..." : "拉取") {
+                        showPopover = false
+                        model.runRemoteProjectSyncInApp(direction: .pull)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isProjectSyncRunning)
+                    Button("推送") {
+                        showPopover = false
+                        model.runRemoteProjectSyncInApp(direction: .push)
+                    }
+                    .disabled(model.isProjectSyncRunning)
+                    Menu("Terminal") {
+                        Button("Terminal 拉取") {
+                            showPopover = false
+                            model.openRemoteProjectSyncInTerminal(direction: .pull)
+                        }
+                        Button("Terminal 推送") {
+                            showPopover = false
+                            model.openRemoteProjectSyncInTerminal(direction: .push)
+                        }
+                    }
+                    Menu("复制命令") {
+                        Button("复制拉取命令") { model.copyRemoteProjectSyncCommand(direction: .pull) }
+                        Button("复制推送命令") { model.copyRemoteProjectSyncCommand(direction: .push) }
+                    }
+                }
+                HStack {
+                    Label("拉取：远程到本机", systemImage: "arrow.down")
+                    Label("推送：本机到远程", systemImage: "arrow.up")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .frame(width: 520)
+        }
+    }
+}
+
+struct SyncMiniField: View {
+    let title: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .frame(width: 70, alignment: .leading)
+            TextField("", text: $text)
+                .textFieldStyle(.roundedBorder)
         }
     }
 }
@@ -452,6 +549,7 @@ struct ToolbarGearButton: View {
 
 enum ProjectSettingsPage: String, CaseIterable, Identifiable {
     case zotero = "Zotero"
+    case sync = "同步"
     case mcp = "MCP"
     case browser = "浏览器"
     case watcher = "Watcher"
@@ -474,10 +572,11 @@ struct ProjectSettingsSheet: View {
             .pickerStyle(.segmented)
             .padding([.top, .horizontal], 16)
 
-            Form {
+            ScrollView {
+                AppAlignedPage {
                 switch page {
                 case .zotero:
-                    Section("Zotero Web API") {
+                    AppPanel("Zotero Web API") {
                         Toggle("轻量写回使用 Web API", isOn: $model.zoteroWeb.enabled)
                         Picker("Library 类型", selection: $model.zoteroWeb.libraryType) {
                             Text("user").tag("user")
@@ -494,7 +593,7 @@ struct ProjectSettingsSheet: View {
                         TextField("API Key 环境变量", text: $model.zoteroWeb.apiKeyEnv)
                         Toggle("跳过已成功报告", isOn: $model.zoteroWeb.skipSuccessfulReport)
                     }
-                    Section("写回测试") {
+                    AppPanel("写回测试") {
                         TextField("同步报告 CSV", text: $model.zoteroWeb.syncReport)
                         Text(model.zoteroSyncStatus)
                             .font(.caption)
@@ -506,8 +605,41 @@ struct ProjectSettingsSheet: View {
                         }
                     }
 
+                case .sync:
+                    AppPanel("远程项目同步") {
+                        TextField("SSH 别名", text: $model.projectSync.remoteAlias)
+                        TextField("远程写作目录", text: $model.projectSync.remoteProjectDir)
+                        PathField(title: "本机写作目录", path: $model.projectSync.localProjectDir, mode: .directory)
+                        Toggle("镜像删除目标多余文件", isOn: $model.projectSync.mirrorDelete)
+                        Text(model.projectSync.lastStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Button("使用当前项目目录") { model.useProjectRootForSyncLocalDirectory() }
+                            Button(model.isProjectSyncRunning ? "运行中..." : "拉取") { model.runRemoteProjectSyncInApp(direction: .pull) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.isProjectSyncRunning)
+                            Button("推送") { model.runRemoteProjectSyncInApp(direction: .push) }
+                                .disabled(model.isProjectSyncRunning)
+                            Menu("复制命令") {
+                                Button("复制拉取命令") { model.copyRemoteProjectSyncCommand(direction: .pull) }
+                                Button("复制推送命令") { model.copyRemoteProjectSyncCommand(direction: .push) }
+                            }
+                            Menu("Terminal") {
+                                Button("Terminal 拉取") { model.openRemoteProjectSyncInTerminal(direction: .pull) }
+                                Button("Terminal 推送") { model.openRemoteProjectSyncInTerminal(direction: .push) }
+                            }
+                        }
+                    }
+                    AppPanel("同步排除项") {
+                        Text(".env.local, .venv, .git, __pycache__, .DS_Store, .pytest_cache, node_modules")
+                            .font(.system(.callout, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+
                 case .mcp:
-                    Section("本地 MCP") {
+                    AppPanel("本地 MCP") {
                         HStack {
                             Label(model.localMCPStatus, systemImage: model.mcp.localEnabled ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(model.mcp.localEnabled ? .green : .secondary)
@@ -524,7 +656,7 @@ struct ProjectSettingsSheet: View {
                         TextField("Port", text: $model.mcp.localPort)
                         Button("复制本地 MCP 启动命令") { model.copyLocalMCPCommand() }
                     }
-                    Section("远程 MCP") {
+                    AppPanel("远程 MCP") {
                         HStack {
                             Label(model.remoteMCPStatus, systemImage: model.mcp.remoteEnabled ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(model.mcp.remoteEnabled ? .green : .secondary)
@@ -550,7 +682,7 @@ struct ProjectSettingsSheet: View {
                     }
 
                 case .browser:
-                    Section("浏览器会话") {
+                    AppPanel("浏览器会话") {
                         Toggle("复用 ReviewFlow 浏览器会话", isOn: $model.fulltext.browserSessionEnabled)
                         TextField("CDP URL", text: $model.fulltext.browserCdpUrl)
                         TextField("Profile 目录", text: $model.fulltext.browserProfileDir)
@@ -562,7 +694,7 @@ struct ProjectSettingsSheet: View {
                     }
 
                 case .watcher:
-                    Section("自动同步 Watcher") {
+                    AppPanel("自动同步 Watcher") {
                         TextField("Queue 根目录", text: $model.watcher.queueRoot)
                         TextField("目标 Collection", text: $model.watcher.targetCollection)
                         TextField("扫描间隔（秒）", text: $model.watcher.interval)
@@ -572,7 +704,7 @@ struct ProjectSettingsSheet: View {
                         Toggle("允许浏览器回退", isOn: $model.watcher.allowBrowserFallback)
                         Toggle("允许缺少目标 Collection", isOn: $model.watcher.allowMissingTargetCollection)
                     }
-                    Section("Watcher 操作") {
+                    AppPanel("Watcher 操作") {
                         HStack {
                             if model.isWatcherRunning {
                                 Button("停止 Watcher", role: .destructive) { model.stopLibraryOpsWatcher() }
@@ -584,7 +716,7 @@ struct ProjectSettingsSheet: View {
                     }
 
                 case .status:
-                    Section("状态") {
+                    AppPanel("状态") {
                         HStack {
                             Label(model.watcherStatus, systemImage: model.isWatcherRunning ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(model.isWatcherRunning ? .green : .secondary)
@@ -599,8 +731,9 @@ struct ProjectSettingsSheet: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                }
+                .padding(16)
             }
-            .formStyle(.grouped)
 
             Divider()
             HStack {
@@ -709,7 +842,7 @@ struct OrderedActionButton: View {
             Text(title)
                 .frame(minWidth: 48, alignment: .leading)
         }
-        .frame(width: 94, alignment: .center)
+        .frame(width: 122, alignment: .center)
     }
 
     @ViewBuilder
@@ -789,6 +922,53 @@ struct AlternativeActions<Content: View>: View {
     }
 }
 
+private enum AppLayout {
+    static let contentWidth: CGFloat = 1120
+    static let fieldLabelWidth: CGFloat = 148
+}
+
+struct AppAlignedPage<Content: View>: View {
+    let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            content()
+        }
+        .frame(maxWidth: AppLayout.contentWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct AppPanel<Content: View>: View {
+    let title: String
+    let content: () -> Content
+
+    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    content()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: AppLayout.contentWidth, alignment: .leading)
+    }
+}
+
 struct InlineRunIndicator: View {
     let isRunning: Bool
 
@@ -820,15 +1000,15 @@ struct PromptPackPane: View {
     }
 
     var body: some View {
-        Form {
-            Section("本步输入") {
+        AppAlignedPage {
+            AppPanel("本步输入") {
                 PathField(title: "论文大纲", path: $model.section.outlinePath, mode: .openFile(["txt", "md"]))
                 PathField(title: "文献库表格", path: $model.section.libraryPath, mode: .openFile(["xlsx", "xls", "csv"]))
                 TextField("Excel Sheet，可留空", text: $model.section.sheetName)
                 TextField("每批文献数", text: $model.section.batchSize)
                 PathField(title: "任务包输出目录", path: syncedOutDir, mode: .directory)
             }
-            Section("操作") {
+            AppPanel("操作") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "主流程") {
                         OrderedActionButton(order: "1", title: "生成", isDefault: true) { model.makePromptPack() }
@@ -841,7 +1021,7 @@ struct PromptPackPane: View {
                     }
                 }
             }
-            Section("生成后文件") {
+            AppPanel("生成后文件") {
                 FileListView(items: [
                     "upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.md",
                     "upload_to_gpt/STEP06_FULL_UPLOAD_TO_GPT_PRO.zip",
@@ -850,7 +1030,6 @@ struct PromptPackPane: View {
                 ])
             }
         }
-        .formStyle(.grouped)
         .onChange(of: model.section.outDir) { _ in
             model.syncSectionOutputPaths()
         }
@@ -864,12 +1043,12 @@ struct AIOutputPane: View {
     @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
-        Form {
-            Section("GPT Pro 批次结果") {
+        AppAlignedPage {
+            AppPanel("GPT Pro 批次结果") {
                 PathField(title: "AI 输出目录", path: $model.section.outputsDir, mode: .directory)
                 PathField(title: "合并表输出", path: $model.section.mergedTable, mode: .saveFile("csv"))
             }
-            Section("操作") {
+            AppPanel("操作") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "主流程") {
                         OrderedActionButton(order: "1", title: "扫描") { model.scanAIOutputs() }
@@ -885,12 +1064,12 @@ struct AIOutputPane: View {
                     }
                 }
             }
-            Section("命名要求") {
+            AppPanel("命名要求") {
                 Text("单次上传模式：请把 GPT Pro 下载的 STEP06_FULL_RESULT.csv 放入 outputs/。如果单次模式失败，备用分批结果再保存为 batch_001_result.csv、batch_002_result.csv ...。")
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -898,29 +1077,31 @@ struct ZoteroSyncPane: View {
     @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
-        Form {
-            Section("Zotero Web API 写回（默认）") {
+        AppAlignedPage {
+            AppPanel("Zotero Web API 写回（默认）") {
                 Text("标签、子笔记和轻量 metadata 默认通过 Zotero Web API 写回。API Key 和 User ID 在项目设置中填写；本地 JS 写回包仍保留为备用。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 PathField(title: "config.yaml，可选", path: $model.section.configPath, mode: .saveFile("yaml"))
             }
-            Section("输入与输出") {
+            AppPanel("输入与输出") {
                 PathField(title: "AI 分类表", path: $model.section.mergedTable, mode: .openFile(["csv"]))
                 PathField(title: "Web API 同步报告 CSV", path: $model.zoteroWeb.syncReport, mode: .saveFile("csv"))
                 PathField(title: "本地备用计划 JSON", path: $model.section.zoteroPlan, mode: .saveFile("json"))
                 Toggle("跳过已成功报告", isOn: $model.zoteroWeb.skipSuccessfulReport)
             }
-            Section("同步状态") {
+            AppPanel("同步状态") {
                 Text(model.zoteroSyncStatus)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 HStack {
                     Button("打开报告") { model.openURLFromPath(model.zoteroWeb.syncReport) }
                     Button("打开输出目录") { model.openURLFromPath(URL(fileURLWithPath: model.zoteroWeb.syncReport).deletingLastPathComponent().path) }
                 }
             }
-            Section("操作") {
+            AppPanel("操作") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "主流程") {
                         OrderedActionButton(order: "1", title: "预演") { model.syncZoteroWebAPI(dryRun: true) }
@@ -937,33 +1118,34 @@ struct ZoteroSyncPane: View {
                     }
                 }
             }
-            Section("本地备用说明") {
+            AppPanel("本地备用说明") {
                 Text("生成本地备用包会创建 zotero_update_plan.json、preview、report 和 *_local_apply.js。只有使用备用自动执行时才需要 Zotero 正在运行和 macOS 辅助功能权限。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
     }
 }
 struct LogPane: View {
     @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("运行日志")
-                    .font(.headline)
-                Spacer()
-                Button("清空") { model.clearLog() }
-                Button("复制") { NSPasteboard.general.setString(model.commandLog, forType: .string) }
+        AppAlignedPage {
+            AppPanel("运行日志") {
+                HStack {
+                    Spacer()
+                    Button("清空") { model.clearLog() }
+                    Button("复制") { NSPasteboard.general.setString(model.commandLog, forType: .string) }
+                }
+                TextEditor(text: $model.commandLog)
+                    .font(.system(.callout, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
+                    .frame(minHeight: 420)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            TextEditor(text: $model.commandLog)
-                .font(.system(.callout, design: .monospaced))
-                .scrollContentBackground(.hidden)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
-                .frame(minHeight: 420)
         }
     }
 }
@@ -1011,7 +1193,7 @@ struct SectionMaterialsView: View {
 
 enum MaterialsPage: String, CaseIterable, Identifiable {
     case stage4 = "选择章节/生成工作区"
-    case prompts = "本节写作流程"
+    case prompts = "线上/本地协作主线"
     case review = "本节进度/审查"
     case logs = "日志"
     var id: String { rawValue }
@@ -1021,8 +1203,8 @@ struct Stage4WorkspacePane: View {
     @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
-        Form {
-            Section("当前 section 输入") {
+        AppAlignedPage {
+            AppPanel("当前 section 输入") {
                 TextField("当前写作章节号，如 2.1", text: $model.material.targetSection)
                 TextField("写作语言", text: $model.material.stage4Language)
                 Toggle("纳入间接相关文献", isOn: $model.material.includeIndirect)
@@ -1037,23 +1219,23 @@ struct Stage4WorkspacePane: View {
                 TextField("补充文献目标 Collection", text: $model.material.stage4TargetCollection)
                 PathField(title: "章节初稿根目录", path: $model.material.stage4OutDir, mode: .directory)
             }
-            Section("操作") {
+            AppPanel("操作") {
                 VStack(alignment: .leading, spacing: 8) {
-                    OperationLine(title: "主流程") {
+                    OperationLine(title: "准备") {
                         OrderedActionButton(order: "1", title: "生成当前章节", isDefault: true) { model.makeStage4Workspace() }
-                        ActionArrow()
-                        OrderedActionButton(order: "2", title: "刷新进度") { model.refreshStage4Progress() }
                         Spacer()
                         InlineRunIndicator(isRunning: model.isRunning)
                     }
                     AlternativeActions {
                         Button("生成全部章节") { model.makeStage4Workspace(allSections: true) }
+                        Button("刷新本节") { model.refreshStage4Progress() }
+                        Button("刷新整篇") { model.refreshStage4Index() }
                         Button("打开工作区") { model.openURLFromPath(model.stage4WorkspaceDir()) }
                         Button("打开整篇进度表") { model.openURLFromPath(model.material.stage4OutDir + "/stage4_sections_index.csv") }
                     }
                 }
             }
-            Section("本节完成后核心文件") {
+            AppPanel("本节完成后核心文件") {
                 FileListView(items: [
                     "02_ai_prompts/SECTION_x.x_AI_MASTER_PROMPT.md",
                     "03_outputs/07_section_literature_analysis.md",
@@ -1061,12 +1243,14 @@ struct Stage4WorkspacePane: View {
                     "03_outputs/09_section_draft.md",
                     "05_audit/evidence_gap_register.csv",
                     "05_audit/supplement_candidate_register.csv",
+                    "05_audit/online_todo_register.csv",
+                    "05_audit/LOCAL_AI_TODO.md",
+                    "07_online_roundtrip/*.zip",
                     "06_zotero_writeback/zotero_stage4_writeback_plan.jsonl",
                     "stage4_sections_index.csv"
                 ])
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -1074,18 +1258,74 @@ struct Stage4PromptsPane: View {
     @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
-        Form {
-            Section("当前章节工作区") {
+        AppAlignedPage {
+            AppPanel("当前章节工作区") {
                 DerivedPathRow(title: "工作区目录", path: model.stage4WorkspaceDir()) {
                     model.openURLFromPath(model.stage4WorkspaceDir())
                 }
-                Text("优先复制总控提示词给能访问 MCP/Zotero 的线上或线下 AI。若 MCP 中有 stage4_* 文件工具，AI 会直接写回 03_outputs、09_paragraphs、05_audit 和 06_zotero_writeback；否则输出 Markdown 由你手动保存。")
+                Text("默认主线：线上 AI 用输入包完成 A 文献分析、B 段落大纲和 C0 待办；本地合并输出包后，由本地 AI/MCP 处理全文、补文献入 Zotero、[ONLINE_SUPP] 归一化和 C 最终逐段写作。本地 MCP 直写保留为辅助路线。")
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("提示词") {
+            AppPanel("主线：线上/本地 AI 协作") {
                 VStack(alignment: .leading, spacing: 8) {
-                    OperationLine(title: "复制") {
-                        OrderedActionButton(order: "1", title: "总控", isDefault: true) { model.copyStage4MasterPrompt() }
+                    HStack {
+                        Text("线上包 phase")
+                            .frame(width: AppLayout.fieldLabelWidth, alignment: .leading)
+                        TextField("AB", text: $model.material.stage4OnlinePhase)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 120)
+                    }
+                    OperationLine(title: "主线") {
+                        OrderedActionButton(order: "2", title: "线上输入包", isDefault: true) { model.makeStage4OnlinePack() }
+                        ActionArrow()
+                        OrderedActionButton(order: "5", title: "合并输出包") { model.chooseAndMergeStage4OnlineOutput() }
+                        ActionArrow()
+                        OrderedActionButton(order: "6", title: "刷新本节") { model.refreshStage4Progress() }
+                        ActionArrow()
+                        OrderedActionButton(order: "8", title: "复制闭环提示") { model.copyStage4Prompt(marker: "LOCAL_EVIDENCE_RESOLVER_PROMPT") }
+                        ActionArrow()
+                        OrderedActionButton(order: "9", title: "复制 C 提示") { model.copyStage4Prompt(marker: "09_PARAGRAPH_WRITING_PROMPT_TEMPLATE") }
+                        ActionArrow()
+                        OrderedActionButton(order: "10", title: "刷新全局") { model.refreshStage4ProgressAndIndex() }
+                    }
+                    AuxiliaryActions {
+                        Button("复制线上往返提示词") { model.copyStage4Prompt(marker: "ONLINE_ROUNDTRIP_PROMPT") }
+                        Button("打开线上往返目录") { model.openURLFromPath(model.stage4WorkspaceDir() + "/07_online_roundtrip") }
+                        Button("查看线上待处理") { model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit/online_todo_register.csv") }
+                        Button("打开本地待办") { model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit/LOCAL_AI_TODO.md") }
+                    }
+                    Text("推荐 phase=AB：线上 AI 主要完成 A 文献分析、B 段落大纲和 C0 待办；本地 AI/MCP 再补全文、同步 Zotero、归一化 [ONLINE_SUPP] 并完成 C 最终逐段写作。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("按钮作用：2/5/6/10 会实际生成、合并或刷新文件；8/9 是复制提示词到剪贴板，需要交给本地 AI/MCP 执行。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            AppPanel("辅助：完整 11 步说明") {
+                DisclosureGroup("展开查看完整流程") {
+                    FileListView(items: [
+                        "Step 1：生成当前章节工作区",
+                        "Step 2：生成线上输入包，phase = AB",
+                        "Step 3：上传给线上 AI",
+                        "Step 4：线上 AI 返回输出包",
+                        "Step 5：合并线上输出包",
+                        "Step 6：刷新本节进度",
+                        "Step 7：查看线上待本地处理、本地AI待办、证据缺口、全文请求",
+                        "Step 8：本地 AI/MCP 执行证据闭环：处理 [ONLINE_SUPP]、补文献入 Zotero、下载/读取全文、补标签和 AI章节分类记录、归一化引用编号",
+                        "Step 9：本地 AI 完成 C 逐段初稿",
+                        "Step 10：刷新本节进度和整篇进度表",
+                        "Step 11：人工审查事实引用、unresolved evidence gap、全文请求、线上补文献同步/拒绝状态和段落论点整合"
+                    ])
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            AppPanel("辅助：本地 MCP 直写 / 单步提示词") {
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "备选") {
+                        OrderedActionButton(order: "1", title: "总控") { model.copyStage4MasterPrompt() }
                         ActionArrow()
                         OrderedActionButton(order: "2", title: "A 文献分析") { model.copyStage4Prompt(marker: "07_SECTION_ANALYSIS_PROMPT") }
                         ActionArrow()
@@ -1093,24 +1333,21 @@ struct Stage4PromptsPane: View {
                         ActionArrow()
                         OrderedActionButton(order: "4", title: "C 逐段初稿") { model.copyStage4Prompt(marker: "09_PARAGRAPH_WRITING_PROMPT_TEMPLATE") }
                     }
-                    AuxiliaryActions {
-                        Button("打开 prompts") { model.openURLFromPath(model.stage4WorkspaceDir() + "/02_ai_prompts") }
-                        Button("打开 outputs") { model.openURLFromPath(model.stage4WorkspaceDir() + "/03_outputs") }
-                        Button("打开 audit") { model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit") }
-                        Button("打开 Zotero写回") { model.openURLFromPath(model.stage4WorkspaceDir() + "/06_zotero_writeback") }
-                    }
+                    Text("仅在当前 AI 能稳定调用 MCP/Zotero 并能用 stage4_* 写回时，把这条直写路线作为主流程使用。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            Section("进度") {
-                HStack {
-                    Button("刷新本节进度") { model.refreshStage4Progress() }
+            AppPanel("辅助：工作区文件") {
+                AuxiliaryActions {
+                    Button("打开 prompts") { model.openURLFromPath(model.stage4WorkspaceDir() + "/02_ai_prompts") }
+                    Button("打开 outputs") { model.openURLFromPath(model.stage4WorkspaceDir() + "/03_outputs") }
+                    Button("打开 audit") { model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit") }
+                    Button("打开 Zotero写回") { model.openURLFromPath(model.stage4WorkspaceDir() + "/06_zotero_writeback") }
                     Button("打开进度面板") { model.openURLFromPath(model.stage4WorkspaceDir() + "/00_overview/STAGE4_PROGRESS.md") }
                 }
-                Text("每个 section 完成后，先确认完成报告和 audit 文件，再进入下一个 section。")
-                    .foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -1118,23 +1355,30 @@ struct Stage4ReviewPane: View {
     @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
-        Form {
-            Section("本节进度") {
-                Text("普通写作流程只需要查看当前 section 的核心输出和审计文件。兼容材料包与全文执行工具保留在 CLI / 高级工具中，不再作为主 UI 页签显示。")
+        AppAlignedPage {
+            AppPanel("本节进度") {
+                Text("Step 7 查看线上待本地处理、本地AI待办、证据缺口和全文请求；Step 11 按事实引用、证据缺口、全文请求、补文献同步状态和段落论点整合做人工审查。")
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 HStack {
                     Button("刷新本节进度") { model.refreshStage4Progress() }
                     Button("打开 Dashboard") { model.openURLFromPath(model.stage4WorkspaceDir() + "/00_overview/STAGE4_DASHBOARD.md") }
                     Button("打开 Progress") { model.openURLFromPath(model.stage4WorkspaceDir() + "/00_overview/STAGE4_PROGRESS.md") }
                     Button("打开整篇进度表") { model.openURLFromPath(model.material.stage4OutDir + "/stage4_sections_index.csv") }
                 }
+                Text(model.stage4DashboardStatus)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                 Text(model.stage4QueueStatus)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("本节核心输出") {
+            AppPanel("本节核心输出") {
                 AuxiliaryActions {
                     Button("本节文献清单") {
                         model.openURLFromPath(model.stage4WorkspaceDir() + "/01_inputs/SECTION_" + model.material.targetSection + "_selection.csv")
@@ -1145,26 +1389,26 @@ struct Stage4ReviewPane: View {
                     Button("完成报告") { model.openURLFromPath(model.stage4WorkspaceDir() + "/03_outputs/09_section_completion_report.md") }
                 }
             }
-            Section("审计与 Zotero 闭环") {
+            AppPanel("审计与 Zotero 闭环") {
                 AuxiliaryActions {
                     Button("证据缺口") { model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit/evidence_gap_register.csv") }
                     Button("补文献记录") { model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit/supplement_candidate_register.csv") }
                     Button("全文请求记录") { model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit/fulltext_request_register.csv") }
+                    Button("线上待本地处理") { model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit/online_todo_register.csv") }
+                    Button("本地AI待办") { model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit/LOCAL_AI_TODO.md") }
                     Button("Zotero 写回计划") { model.openURLFromPath(model.stage4WorkspaceDir() + "/06_zotero_writeback/zotero_stage4_writeback_plan.jsonl") }
                 }
             }
-            Section("人工审查重点") {
+            AppPanel("人工审查重点") {
                 FileListView(items: [
-                    "每段是否按论点聚类，而不是按论文罗列",
-                    "具体事实、机制、数据是否都有 RE/SUPP 引用",
-                    "证据缺口是否已处理，未处理项是否保留在 evidence_gap_register.csv",
-                    "AI 补充文献是否真的应该入库，并带有 section 标签和 AI章节分类记录",
-                    "全文请求是否还有关键未完成项",
-                    "Zotero 写回计划是否需要执行"
+                    "具体事实是否都有 [REXXX] / [SUPP:DOI]",
+                    "是否还有 unresolved evidence gap",
+                    "是否还有全文请求没处理",
+                    "线上补文献是否都已同步或拒绝",
+                    "段落是否是论点整合，而不是文献堆砌"
                 ])
             }
         }
-        .formStyle(.grouped)
         .onAppear {
             model.loadStage4QueueStatus()
         }
@@ -1175,8 +1419,8 @@ struct SectionMaterialPackPane: View {
     @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
-        Form {
-            Section("本步输入") {
+        AppAlignedPage {
+            AppPanel("本步输入") {
                 PathField(title: "论文大纲", path: $model.material.outlinePath, mode: .openFile(["txt", "md"]))
                 PathField(title: "文献库表格", path: $model.material.libraryPath, mode: .openFile(["xlsx", "xls", "csv"]))
                 PathField(title: "06分类表", path: $model.material.classificationTable, mode: .openFile(["csv"]))
@@ -1187,7 +1431,7 @@ struct SectionMaterialPackPane: View {
                 Toggle("纳入间接相关文献", isOn: $model.material.includeIndirect)
                 PathField(title: "材料包输出目录", path: $model.material.outDir, mode: .directory)
             }
-            Section("操作") {
+            AppPanel("操作") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "主流程") {
                         OrderedActionButton(order: "1", title: "生成", isDefault: true) { model.makeSectionMaterialPack() }
@@ -1200,7 +1444,7 @@ struct SectionMaterialPackPane: View {
                     }
                 }
             }
-            Section("生成后文件") {
+            AppPanel("生成后文件") {
                 FileListView(items: [
                     "SECTION_x.x_UPLOAD_TO_GPT_PRO.md",
                     "SECTION_x.x_UPLOAD_TO_GPT_PRO.zip",
@@ -1210,7 +1454,6 @@ struct SectionMaterialPackPane: View {
                 ])
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -1218,12 +1461,12 @@ struct SectionMaterialOutputPane: View {
     @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
-        Form {
-            Section("GPT Pro 章节分析结果") {
+        AppAlignedPage {
+            AppPanel("GPT Pro 章节分析结果") {
                 PathField(title: "AI 输出目录", path: $model.material.outputsDir, mode: .directory)
                 PathField(title: "合并分析表", path: $model.material.mergedAnalysis, mode: .saveFile("csv"))
             }
-            Section("操作") {
+            AppPanel("操作") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "主流程") {
                         OrderedActionButton(order: "1", title: "扫描") { model.scanSectionOutputs() }
@@ -1239,12 +1482,12 @@ struct SectionMaterialOutputPane: View {
                     }
                 }
             }
-            Section("命名要求") {
+            AppPanel("命名要求") {
                 Text("把 GPT Pro 下载的 SECTION_x.x_ANALYSIS_RESULT.csv 放入 outputs/。校验通过后，SECTION_x.x_analysis_merged.csv 将进入 08 段落大纲与论点聚类。")
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -1253,8 +1496,8 @@ struct FulltextBrowserPane: View {
     private let publishers = ["auto", "springer", "nature", "wiley", "acs", "rsc", "aaas_science", "generic"]
 
     var body: some View {
-        Form {
-            Section("全文下载 / 浏览器登录") {
+        AppAlignedPage {
+            AppPanel("全文下载 / 浏览器登录") {
                 TextField("DOI", text: $model.fulltext.doi)
                 TextField("Title，可留空", text: $model.fulltext.title)
                 Picker("Publisher hint", selection: $model.fulltext.publisherHint) {
@@ -1267,7 +1510,7 @@ struct FulltextBrowserPane: View {
                 PathField(title: "浏览器 profile", path: $model.fulltext.browserProfileDir, mode: .directory)
                 PathField(title: "最近生成的 plan", path: $model.fulltext.latestPlan, mode: .openFile(["json"]))
             }
-            Section("操作") {
+            AppPanel("操作") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "主流程") {
                         OrderedActionButton(order: "1", title: "解析") { model.resolveFulltextDOI() }
@@ -1284,18 +1527,18 @@ struct FulltextBrowserPane: View {
                     }
                 }
             }
-            Section("执行结果") {
+            AppPanel("执行结果") {
                 Text(model.fulltext.resultSummary)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("边界") {
+            AppPanel("边界") {
                 Text("浏览器登录只在本机执行，使用 REVIEWFLOW_BROWSER_PROFILE_DIR 保存 session。GUI 执行计划时不会阻塞等待登录；如果 report 显示 login_required，请先打开浏览器完成机构登录，再点击执行计划。")
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -1336,7 +1579,7 @@ struct InspectorPanel: View {
             return "确认 step06_ai_classification_merged.csv 和 Zotero 标签同步完成后，进入章节初稿写作工作台，选择第一个 section。"
         }
         if id == "07" {
-            return "复制总控提示词，让 AI 通过 MCP/Zotero 完成当前 section 写作；有 stage4_* 文件工具时 AI 可直接写回 outputs/audit，完成后刷新本节进度。"
+            return "主线是线上/本地协作：先生成线上输入包，让线上 AI 完成 A/B/C0；合并输出包后，用本地 AI/MCP 解决全文、补文献和 [ONLINE_SUPP] 归一化，再写 C 最终段落。"
         }
         return "每一步结束时请保留输出文件，并在下一步作为输入加载。"
     }
@@ -1382,7 +1625,7 @@ struct PathField: View {
     var body: some View {
         HStack {
             Text(title)
-                .frame(width: 148, alignment: .leading)
+                .frame(width: AppLayout.fieldLabelWidth, alignment: .leading)
             TextField("", text: $path)
                 .textFieldStyle(.roundedBorder)
             Button("选择…") {
@@ -1407,7 +1650,7 @@ struct DerivedPathRow: View {
     var body: some View {
         HStack {
             Text(title)
-                .frame(width: 148, alignment: .leading)
+                .frame(width: AppLayout.fieldLabelWidth, alignment: .leading)
             Text(path)
                 .font(.system(.callout, design: .monospaced))
                 .foregroundStyle(.secondary)

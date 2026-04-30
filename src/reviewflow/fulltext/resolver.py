@@ -280,9 +280,17 @@ def resolve_fulltext(doi: str, *, title: str = "", publisher_hint: str = "", con
         elsevier_candidates, elsevier_payload = _elsevier_candidates(doi_n)
 
     candidates: list[dict[str, Any]] = []
-    candidates.extend(oa)
-    candidates.extend(crossref_links)
-    candidates.extend(elsevier_candidates)
+    if publisher == "elsevier":
+        # For ScienceDirect / Elsevier, honor the project policy: try the
+        # publisher MCP/API/direct candidate before generic OA/Crossref/browser
+        # routes. Browser is only a fallback after API/direct failure.
+        candidates.extend(elsevier_candidates)
+        candidates.extend(oa)
+        candidates.extend(crossref_links)
+    else:
+        candidates.extend(oa)
+        candidates.extend(crossref_links)
+        candidates.extend(elsevier_candidates)
 
     browser_seed_urls = [
         str(c.get("url") or "")

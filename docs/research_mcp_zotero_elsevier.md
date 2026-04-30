@@ -38,10 +38,11 @@ pip install -r requirements-mcp.txt
 复制示例：
 
 ```bash
-cp configs/elsevier/elsevier.env.example .env.local
+mkdir -p "$HOME/.reviewflow"
+cp configs/elsevier/elsevier.env.example "$HOME/.reviewflow/.env.local"
 ```
 
-编辑 `.env.local`，填入你自己的信息：
+编辑 `~/.reviewflow/.env.local`，填入你自己的信息：
 
 ```bash
 export ELSEVIER_API_KEY="你的 Elsevier Developer Portal API Key"
@@ -59,7 +60,7 @@ export ZOTERO_API_KEY="你的 Zotero Web API key"
 加载：
 
 ```bash
-source .env.local
+source "$HOME/.reviewflow/.env.local"
 ```
 
 不要把真实 key 提交到 Git 或发给 GPT。
@@ -103,7 +104,7 @@ reviewflow-elsevier sciencedirect-fulltext \
 本地测试：
 
 ```bash
-source .env.local
+source "$HOME/.reviewflow/.env.local"
 ./scripts/run_reviewflow_research_mcp.sh
 ```
 
@@ -116,7 +117,7 @@ http://127.0.0.1:8020/sse/
 如果要给线上 GPT 临时使用，需要公网 HTTPS 隧道：
 
 ```bash
-source .env.local
+source "$HOME/.reviewflow/.env.local"
 ./scripts/run_reviewflow_research_public_sse.sh
 ```
 

@@ -45,7 +45,7 @@ def download_via_browser(
 
     out_root = Path(out_dir).expanduser().resolve()
     out_root.mkdir(parents=True, exist_ok=True)
-    profile_dir = Path(browser_profile_dir or (Path.home() / ".reviewflow-playwright")).expanduser().resolve()
+    profile_dir = Path(browser_profile_dir or (Path.home() / ".reviewflow/.reviewflow-playwright")).expanduser().resolve()
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     with sync_playwright() as p:

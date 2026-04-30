@@ -288,5 +288,66 @@ class ExecutorBrowserTests(unittest.TestCase):
             self.assertEqual(attach_mock.call_args.kwargs["cdp_url"], "http://127.0.0.1:9444")
 
 
+
+    def test_sciencedirect_direct_resolver_overrides_prefer_browser(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = create_plan(
+                "fulltext_fetch",
+                {
+                    "doi": "10.1016/j.demo.2024.01.001",
+                    "title": "Elsevier demo paper",
+                    "publisher_hint": "elsevier",
+                    "route_policy": "sciencedirect_mcp_api_first_then_zotero_then_browser",
+                    "target_collection": "APRreview",
+                    "browser_fallback": True,
+                },
+                root=root,
+                source="test",
+                profile="local",
+            )
+            calls = []
+
+            def fake_resolve_fulltext(doi, title="", publisher_hint=""):
+                return {
+                    "doi": doi,
+                    "title": title,
+                    "publisher": "elsevier",
+                    "publisher_route": "elsevier",
+                    "recommended_route": "sciencedirect_api",
+                    "landing_url": f"https://doi.org/{doi}",
+                    "browser_landing_url": f"https://doi.org/{doi}",
+                    "browser_candidate_urls": ["https://www.sciencedirect.com/science/article/pii/demo"],
+                    "candidates": [
+                        {
+                            "source": "elsevier",
+                            "kind": "publisher-pdf",
+                            "url": "https://api.elsevier.com/content/article/doi/10.1016/j.demo.2024.01.001?httpAccept=application/pdf",
+                            "content_type": "application/pdf",
+                        }
+                    ],
+                    "chosen_candidate": None,
+                }
+
+            def fake_download_candidate(candidate, out_dir, *, doi, title):
+                calls.append(("direct", candidate["source"]))
+                pdf = Path(out_dir) / "elsevier.pdf"
+                pdf.parent.mkdir(parents=True, exist_ok=True)
+                pdf.write_bytes(b"%PDF-1.7\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n")
+                return {"path": str(pdf), "content_type": "application/pdf"}
+
+            with patch("reviewflow.library_ops.executor.resolve_fulltext", side_effect=fake_resolve_fulltext), \
+                patch("reviewflow.library_ops.executor.download_candidate", side_effect=fake_download_candidate), \
+                patch("reviewflow.library_ops.executor.download_from_attached_browser", side_effect=AssertionError("browser should not be first")), \
+                patch("reviewflow.fulltext.browser_downloader.BrowserFulltextDownloader.download_by_doi", side_effect=AssertionError("browser should not be first")):
+                artifacts = execute_plan(plan, root=root, prefer_browser=True, dry_run_js=True, allow_browser_fallback=True)
+
+            self.assertEqual(calls, [("direct", "elsevier")])
+            report = json.loads(Path(artifacts.report_json).read_text(encoding="utf-8"))
+            self.assertFalse(report["browser_used"])
+            self.assertTrue(report["download_ok"])
+            self.assertEqual(report["route_policy"], "sciencedirect_mcp_api_first_then_zotero_then_browser")
+            self.assertTrue(report["prefer_browser_overridden"])
+
 if __name__ == "__main__":
     unittest.main()

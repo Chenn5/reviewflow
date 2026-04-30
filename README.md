@@ -207,9 +207,11 @@ runs/stage4_sections/stage4_sections_index.csv
 - 仍不足时调用 `propose_fulltext_fetch` 生成本地 queue plan，不能硬写具体事实。
 - 某段文献不足时，先登记 evidence gap，再用 `scopus_search` / `find_supplemental_papers` 补候选。
 - 接受补充文献时必须调用 `propose_ingest_candidate`，并准备 `#section`、`AI补充`、`stage4:section` 标签和 `AI章节分类记录` note。
-- 如果 Research MCP 中有 Stage4 文件工具，AI 应使用 `stage4_read_context` 读取当前 section，再用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_append_audit_row`、`stage4_append_zotero_writeback_plan` 直接写回本地工作区。
+- 如果 Research MCP 中有 Stage4 文件工具，AI 应使用 `stage4_read_context` 读取当前 section，再用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_upsert_audit_row` / `stage4_append_audit_row`、`stage4_write_audit_markdown`、`stage4_append_zotero_writeback_plan` 直接写回远端 MCP 所在 Mac 的 section 工作区；不得在本机 Mac 写项目副本。
 - Stage4 文件工具不允许任意路径读写，只能读写 `REVIEWFLOW_STAGE4_ROOT/<section>/` 里的白名单文件；覆盖写入前会自动备份到 `04_versions/`。
 - 如果设置了 `REVIEWFLOW_STAGE4_WRITE_TOKEN`，远程 AI 调用写工具时必须传入 `auth_token`。
+- 线上/本地协作时，Step 8 只做证据闭环（`[ONLINE_SUPP]`、Zotero、全文、标签和引用归一化），Step 9 才写 C 逐段初稿。
+- ScienceDirect / Elsevier 全文必须优先走 MCP/API 或 fulltext queue；浏览器只作为明确失败后的 fallback。拿不到的全文要在 `fulltext_request_register.csv` 标为 `failed_needs_manual_supply` 并写人工补充方法。
 
 ### Stage4 MCP 文件写入工具
 
@@ -224,6 +226,8 @@ stage4_read_paragraph
 stage4_write_output
 stage4_write_paragraph
 stage4_append_audit_row
+stage4_upsert_audit_row
+stage4_write_audit_markdown
 stage4_append_action_log
 stage4_append_zotero_writeback_plan
 stage4_refresh_progress
@@ -292,9 +296,10 @@ pip install -r requirements-mcp.txt
 配置 Elsevier / Zotero：
 
 ```bash
-cp configs/elsevier/elsevier.env.example .env.local
-# 编辑 .env.local，填入 API key、insttoken、Zotero data dir
-source .env.local
+mkdir -p "$HOME/.reviewflow"
+cp configs/elsevier/elsevier.env.example "$HOME/.reviewflow/.env.local"
+# 编辑 ~/.reviewflow/.env.local，填入 API key、insttoken、Zotero data dir
+source "$HOME/.reviewflow/.env.local"
 ```
 
 测试 Elsevier：

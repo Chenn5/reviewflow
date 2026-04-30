@@ -99,4 +99,4 @@ zotero_plan/zotero_update_plan_report.csv
 
 补文献/全文执行器和兼容材料包不再作为普通章节写作页签显示；需要时通过 CLI / 高级工具处理。
 
-用户先选择具体章节号，例如 `2.1`，生成 `runs/stage4_sections/2.1/`，然后复制总控提示词给可访问 MCP/Zotero 的 AI。AI 在该 section 内部完成 A 文献分析、B 段落大纲和 C 逐段初稿；如果 MCP 暴露 `stage4_*` 文件工具，本地/远程 AI 可直接写回 `03_outputs/`、`03_outputs/09_paragraphs/`、`05_audit/` 与 `06_zotero_writeback/`，否则由用户手动保存输出。本地保留这些文件供人工审查，并由“本节进度/审查”页签集中打开。
+用户先选择具体章节号，例如 `2.1`，生成远端 `runs/stage4_sections/2.1/`，然后复制提示词给可访问远端 MCP/Zotero 的 AI。本地 AI 即使运行在用户身边 Mac，也只能通过远端 `stage4_*` 工具写入 `REVIEWFLOW_STAGE4_ROOT`，不能在本机另存项目副本。推荐主线是线上 AI 产出 A/B/C0，合并后本地 AI 在 Step 8 只做证据闭环（[ONLINE_SUPP]、Zotero、全文、标签、引用归一化），Step 9 才写 C 逐段初稿。ScienceDirect/Elsevier 全文优先 MCP/API，浏览器只作为失败后的 fallback。所有文件供人工审查，并由“本节进度/审查”页签集中打开。

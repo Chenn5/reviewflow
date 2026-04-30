@@ -121,6 +121,19 @@ def _candidate_is_xml(candidate: dict[str, Any]) -> bool:
     return ("xml" in ctype) or kind.endswith("xml") or "httpaccept=text/xml" in url_l
 
 
+def _science_direct_api_first_required(resolution: dict[str, Any], route: Any, direct_candidates: list[dict[str, Any]]) -> bool:
+    route_l = str(route or "").lower()
+    publisher_l = str(resolution.get("publisher") or resolution.get("publisher_route") or "").lower()
+    recommended_l = str(resolution.get("recommended_route") or "").lower()
+    return (
+        route_l == "sciencedirect_api"
+        or recommended_l == "sciencedirect_api"
+        or "elsevier" in publisher_l
+        or "sciencedirect" in publisher_l
+        or any(str(c.get("source") or "").lower() == "elsevier" for c in direct_candidates)
+    )
+
+
 def _file_header(path: Path | None, limit: int = 16) -> str:
     if not path:
         return ""
@@ -133,6 +146,10 @@ def _file_header(path: Path | None, limit: int = 16) -> str:
 def _next_step_for_failure(reason: str, publisher: str = "") -> str:
     reason = (reason or "").strip()
     publisher_label = publisher or "publisher"
+    publisher_l = publisher_label.lower()
+    if "elsevier" in publisher_l or "sciencedirect" in publisher_l:
+        if "api" not in reason.lower() and "browser" in reason.lower():
+            return "ScienceDirect/Elsevier 全文应先复查 MCP/API（sciencedirect_fulltext_by_doi 或 fulltext queue）是否失败；确认失败后再人工补 PDF 到远端 Zotero/附件位置。"
     if reason in {"login_required", "needs_login"}:
         return f"需要在本地浏览器中完成 {publisher_label} 机构登录后重试。"
     if reason == "manual_verification_required":
@@ -145,7 +162,7 @@ def _next_step_for_failure(reason: str, publisher: str = "") -> str:
         return "下载到的内容不是 PDF，已拒绝挂 Zotero；请查看 attempted_candidates 和 file_header。"
     if reason == "pdf_not_available_xml_saved":
         return "已保存 XML/文本全文片段，但没有可挂载的 PDF 附件。"
-    return "查看 execution_report.json 中的 attempted_candidates 和 resolved.json 后重试。"
+    return "查看 execution_report.json 中的 attempted_candidates 和 resolved.json 后重试；若仍失败，请在远端 Mac 的 Zotero 对应条目手动添加 PDF，或把 PDF 放到远端 MCP 可读位置后重跑 Step 8。"
 
 
 def _crossref_item_metadata(doi: str, title: str = "") -> dict[str, Any]:
@@ -366,7 +383,11 @@ def resolve_doi_and_stage(
     xml_candidates = [c for c in ordered_candidates if _candidate_is_xml(c)]
     direct_candidates = pdf_candidates + [c for c in xml_candidates if c not in pdf_candidates]
 
-    if direct_candidates and not prefer_browser:
+    direct_first_required = _science_direct_api_first_required(resolution, route, direct_candidates)
+    if direct_candidates and (not prefer_browser or direct_first_required):
+        if prefer_browser and direct_first_required:
+            resolution["direct_first_overrode_prefer_browser"] = True
+            resolution["direct_first_reason"] = "ScienceDirect/Elsevier fulltext must try MCP/API/direct candidates before browser fallback."
         for candidate in direct_candidates:
             row = {
                 "url": str(candidate.get("url") or ""),
@@ -406,7 +427,7 @@ def resolve_doi_and_stage(
             )
         else:
             downloader = BrowserFulltextDownloader(
-                profile_dir=str(browser_profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow-playwright")),
+                profile_dir=str(browser_profile_dir or os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or (Path.home() / ".reviewflow/.reviewflow-playwright")),
                 downloads_dir=str(out_dir),
                 browser_channel=browser_channel if browser_channel is not None else os.environ.get("REVIEWFLOW_BROWSER_CHANNEL") or None,
                 headless=headless_browser,
@@ -643,6 +664,8 @@ def execute_plan(
         "text_excerpt_path": str(text_path) if text_path else "",
         "browser_used": bool(browser_result),
         "route": str(browser_result.get("route") or (resolution or {}).get("recommended_route") or ""),
+        "route_policy": str(plan.get("route_policy") or (resolution or {}).get("route_policy") or ""),
+        "prefer_browser_overridden": bool((resolution or {}).get("direct_first_overrode_prefer_browser") or (resolution or {}).get("prefer_browser_overridden")),
         "publisher": str(browser_result.get("publisher") or (resolution or {}).get("publisher_route") or (resolution or {}).get("publisher") or plan.get("publisher_hint") or ""),
         "attempted_candidates": attempted_candidates,
         "needs_login": bool(browser_result.get("needs_login")),

@@ -5,6 +5,7 @@ import argparse
 from .merge_validate import merge_section_outputs, validate_section_analysis
 from .section_pack import build_section_index, make_all_section_packs, make_section_pack
 from .stage4_workspace import build_stage4_index, make_all_stage4_workspaces, make_stage4_workspace, refresh_stage4_progress
+from .stage4_online_roundtrip import make_stage4_online_input_pack, merge_stage4_online_output
 from reviewflow.elsevier.client import ElsevierClient, write_json
 
 
@@ -67,6 +68,15 @@ def main() -> None:
     si.add_argument("--outdir", required=True)
     si.add_argument("--sheet", default=None)
     si.add_argument("--direct-only", action="store_true")
+
+    op = sub.add_parser("stage4-make-online-pack", help="Create a section-level upload package for an online AI that cannot call MCP.")
+    op.add_argument("--workspace", required=True, help="Stage4 section workspace, e.g. runs/stage4_sections/2.1")
+    op.add_argument("--phase", default="AB", help="A, B, AB, C0, C, or PARAGRAPH. Recommended default: AB.")
+    op.add_argument("--outdir", default=None, help="Optional output directory. Default: <workspace>/07_online_roundtrip")
+
+    om = sub.add_parser("stage4-merge-online-output", help="Merge an online AI returned zip/folder into a Stage4 section workspace.")
+    om.add_argument("--workspace", required=True, help="Stage4 section workspace, e.g. runs/stage4_sections/2.1")
+    om.add_argument("--input", required=True, help="Online AI returned .zip file or directory")
 
     sup = sub.add_parser("supplement-candidates", help="Use Elsevier Scopus/ScienceDirect to find supplemental candidates for a section.")
     sup.add_argument("--query", required=True, help="Scopus/ScienceDirect query for the target section.")
@@ -145,6 +155,32 @@ def main() -> None:
     elif args.cmd == "stage4-index":
         out = build_stage4_index(args.outline, args.library, args.classification, args.outdir, sheet=args.sheet, include_indirect=not args.direct_only)
         print(f"Stage 4 section index written to: {out}")
+
+    elif args.cmd == "stage4-make-online-pack":
+        result = make_stage4_online_input_pack(args.workspace, phase=args.phase, outdir=args.outdir)
+        print(f"Online AI input pack written to: {result.zip_file}")
+        print(f"Unzipped pack dir: {result.pack_dir}")
+        print(f"Prompt: {result.prompt_file}")
+        print(f"Output template: {result.output_template_dir}")
+
+    elif args.cmd == "stage4-merge-online-output":
+        result = merge_stage4_online_output(args.workspace, args.input)
+        print(f"Merged online output from: {result.source}")
+        print(f"Extracted copy: {result.extract_dir}")
+        print(f"Outputs copied: {len(result.copied_outputs)}")
+        for rel in result.copied_outputs:
+            print(f"- output: {rel}")
+        print(f"Paragraphs copied: {len(result.copied_paragraphs)}")
+        for rel in result.copied_paragraphs:
+            print(f"- paragraph: {rel}")
+        print(f"Audit CSVs merged: {len(result.merged_audit_files)}")
+        for rel in result.merged_audit_files:
+            print(f"- audit: {rel}")
+        print(f"TODO files appended: {len(result.appended_todo_files)}")
+        print(f"Stage 4 progress: {result.progress.get('overall_status')}")
+        queues = result.progress.get("queues") or {}
+        if queues:
+            print(f"Queue: {queues.get('attention_text')}")
 
     elif args.cmd == "supplement-candidates":
         existing = _load_existing_dois(args.existing_dois) if args.existing_dois else []

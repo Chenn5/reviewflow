@@ -44,6 +44,9 @@ AUDIT_TARGETS = {
     "evidence_gap_register": "05_audit/evidence_gap_register.csv",
     "supplement_candidate_register": "05_audit/supplement_candidate_register.csv",
     "fulltext_request_register": "05_audit/fulltext_request_register.csv",
+    "online_todo_register": "05_audit/online_todo_register.csv",
+    "step8_evidence_resolution_report": "05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md",
+    "local_ai_todo": "05_audit/LOCAL_AI_TODO.md",
     "human_review_checklist": "05_audit/human_review_checklist.md",
 }
 
@@ -53,6 +56,8 @@ PROMPT_TARGETS = {
     "step08": "02_ai_prompts/{prefix}_08_PARAGRAPH_OUTLINE_PROMPT.md",
     "step09": "02_ai_prompts/{prefix}_09_PARAGRAPH_WRITING_PROMPT_TEMPLATE.md",
     "protocol": "02_ai_prompts/{prefix}_MCP_ZOTERO_PROTOCOL.md",
+    "online_roundtrip": "02_ai_prompts/{prefix}_ONLINE_ROUNDTRIP_PROMPT.md",
+    "local_evidence_resolver": "02_ai_prompts/{prefix}_LOCAL_EVIDENCE_RESOLVER_PROMPT.md",
 }
 
 
@@ -183,10 +188,10 @@ def make_stage4_workspace(
         "stage4_mcp_file_tools": {
             "read": ["stage4_get_workspace", "stage4_read_context", "stage4_read_file", "stage4_read_paragraph"],
             "write_outputs": ["stage4_write_output", "stage4_write_paragraph"],
-            "write_audit": ["stage4_append_audit_row", "stage4_append_action_log", "stage4_append_zotero_writeback_plan"],
+            "write_audit": ["stage4_append_audit_row", "stage4_upsert_audit_row", "stage4_write_audit_markdown", "stage4_append_action_log", "stage4_append_zotero_writeback_plan"],
             "ai_decision_and_auto_sync": ["stage4_accept_supplement_for_draft", "stage4_request_fulltext_for_draft", "stage4_mark_fulltext_used"],
             "refresh": "stage4_refresh_progress",
-            "security": "restricted to REVIEWFLOW_STAGE4_ROOT and this section workspace; no arbitrary path writes",
+            "security": "remote MCP writes only: restricted to REVIEWFLOW_STAGE4_ROOT and this section workspace; no arbitrary path writes; no local shadow copies",
         },
     }
     manifest_file = sec_dir / "stage4_manifest.json"
@@ -285,6 +290,7 @@ def build_stage4_index(
                 "补文献AI未决/待查": pending.get("proposed_supplements", 0),
                 "补文献已采用同步中": pending.get("accepted_or_used_supplements_pending_zotero", 0),
                 "全文请求待获取": pending.get("pending_fulltext_requests", 0),
+                "线上待本地处理": pending.get("pending_online_local_todos", 0),
                 "Zotero同步队列中": pending.get("pending_zotero_writeback_plans", 0),
                 "最后刷新": progress.get("updated_at", ""),
             }
@@ -360,6 +366,14 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
         else:
             fulltext_pending.append(row)
 
+    online_todo_rows = _meaningful_csv_rows(
+        audit / "online_todo_register.csv",
+        ["todo_id", "paragraph_id", "todo_type", "target_ref_or_doi", "title", "reason", "required_local_tool"],
+    )
+    online_todo_open = [r for r in online_todo_rows if _queue_status(r.get("status", "")) == "open"]
+    online_todo_resolved = [r for r in online_todo_rows if _queue_status(r.get("status", "")) == "resolved"]
+    online_todo_rejected = [r for r in online_todo_rows if _queue_status(r.get("status", "")) == "rejected"]
+
     writeback_rows = _read_jsonl_objects(zplan)
     writeback_pending: list[dict[str, Any]] = []
     writeback_synced: list[dict[str, Any]] = []
@@ -379,6 +393,9 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
         "proposed_supplements": len(supplement_proposed),
         "accepted_or_used_supplements_pending_zotero": len(supplement_accepted) + len(supplement_used),
         "pending_fulltext_requests": len(fulltext_pending),
+        "failed_fulltext_requests": len(fulltext_failed),
+        "failed_fulltext_manual_supply": len(fulltext_failed),
+        "pending_online_local_todos": len(online_todo_open),
         "pending_zotero_writeback_plans": len(writeback_pending),
     }
     needs_attention = any(v > 0 for v in pending_work.values())
@@ -388,13 +405,46 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
             f"补文献AI未决/待查 {pending_work['proposed_supplements']}；"
             f"补文献已采用同步中 {pending_work['accepted_or_used_supplements_pending_zotero']}；"
             f"全文请求/获取中 {pending_work['pending_fulltext_requests']}；"
+            f"全文获取失败/需人工补充 {pending_work['failed_fulltext_requests']}；"
+            f"线上待本地处理 {pending_work['pending_online_local_todos']}；"
             f"Zotero同步队列中 {pending_work['pending_zotero_writeback_plans']}。"
         )
     else:
         attention_text = "当前没有待处理的证据缺口、AI未决补文献、全文请求或 Zotero 同步队列。"
 
+    failed_fulltext_details: list[dict[str, Any]] = []
+    for row in fulltext_failed[:20]:
+        plan_id = clean_text(row.get("library_ops_plan_id") or row.get("plan_id") or "")
+        status_payload = _library_ops_status_payload(plan_id) if plan_id else {}
+        report_payload = _library_ops_execution_report(plan_id) if plan_id else {}
+        failure_reason = clean_text(
+            row.get("failure_reason")
+            or status_payload.get("error")
+            or report_payload.get("failure_reason")
+            or "failed_or_unavailable"
+        )
+        manual_instruction = clean_text(
+            row.get("manual_supply_instruction")
+            or report_payload.get("recommended_next_step")
+            or "请在远端 Mac 的 Zotero 对应条目手动添加 PDF，或把 PDF 放到远端 MCP 可读位置后重跑 Step 8；不要放到本机 AI 的项目副本。"
+        )
+        failed_fulltext_details.append(
+            {
+                "request_id": row.get("request_id", ""),
+                "ref_or_doi": row.get("ref_or_doi", ""),
+                "zotero_key": row.get("zotero_key", ""),
+                "title": row.get("title", ""),
+                "paragraph_id": row.get("paragraph_id", ""),
+                "plan_id": plan_id,
+                "failure_reason": failure_reason,
+                "manual_supply_instruction": manual_instruction,
+                "blocking_level": row.get("blocking_level", ""),
+                "route_policy": row.get("route_policy", ""),
+            }
+        )
+
     return {
-        "policy": "AI decides adoption during A/B/C. Proposed rows are not evidence; adopted supplemental papers are queued to library-ops watcher for automatic Zotero sync.",
+        "policy": "AI decides adoption during A/B/C. Proposed rows are not evidence; adopted supplemental papers are queued to library-ops watcher for automatic Zotero sync. Fulltext must be resolved in Step 8 before Step 9; failed fulltext rows need manual supply and remain blocking until marked used.",
         "needs_attention": needs_attention,
         "attention_text": attention_text,
         "pending_work": pending_work,
@@ -420,7 +470,17 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
             "fetched_not_marked_used": len(fulltext_fetched),
             "used_in_current_draft": len(fulltext_used),
             "failed_or_deferred": len(fulltext_failed),
+            "failed_needs_manual_supply": len(fulltext_failed),
+            "failed_details": failed_fulltext_details,
             "file": "05_audit/fulltext_request_register.csv",
+        },
+        "online_local_todos": {
+            "total": len(online_todo_rows),
+            "open": len(online_todo_open),
+            "resolved": len(online_todo_resolved),
+            "rejected_or_deferred": len(online_todo_rejected),
+            "file": "05_audit/online_todo_register.csv",
+            "markdown_file": "05_audit/LOCAL_AI_TODO.md",
         },
         "zotero_writeback": {
             "total": len(writeback_rows),
@@ -428,6 +488,125 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
             "synced_or_applied": len(writeback_synced),
             "rejected_or_deferred": len(writeback_rejected),
             "file": "06_zotero_writeback/zotero_stage4_writeback_plan.jsonl",
+        },
+    }
+
+
+def build_stage4_markdown_dashboard(
+    section_dir: str | Path,
+    *,
+    output_status: dict[str, str] | None = None,
+    queue_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Parse the Stage4 Markdown outputs into a compact review dashboard."""
+    sec_dir = Path(section_dir)
+    manifest = _read_json_object(sec_dir / "stage4_manifest.json")
+    output_status = output_status or {name: _file_status(sec_dir / rel) for name, rel in OUTPUT_TARGETS.items()}
+    queue_summary = queue_summary or summarize_stage4_queues(sec_dir)
+
+    a_review = _analyze_literature_analysis_md(sec_dir / OUTPUT_TARGETS["07_section_literature_analysis"])
+    b_review = _analyze_paragraph_outline_md(sec_dir / OUTPUT_TARGETS["08_paragraph_outline"])
+    c_review = _analyze_section_draft_md(sec_dir)
+    completion_report = _analyze_completion_report_md(sec_dir / OUTPUT_TARGETS["09_completion_report"])
+    checklist = _analyze_checklist_md(sec_dir / AUDIT_TARGETS["human_review_checklist"])
+    local_todo = _analyze_local_todo_md(sec_dir / AUDIT_TARGETS["local_ai_todo"])
+    action_log = _analyze_action_log_md(sec_dir / AUDIT_TARGETS["ai_action_log"])
+
+    output_completion = _output_completion_percent(output_status)
+    pending = queue_summary.get("pending_work") or {}
+    pending_total = sum(int(v or 0) for v in pending.values())
+    risk_flags = _stage4_dashboard_risk_flags(
+        output_status=output_status,
+        queue_summary=queue_summary,
+        a_review=a_review,
+        b_review=b_review,
+        c_review=c_review,
+        checklist=checklist,
+        local_todo=local_todo,
+    )
+    attention_level = "blocked" if pending_total or any(flag.get("level") == "blocked" for flag in risk_flags) else ("review" if risk_flags else "clear")
+
+    phase_cards = [
+        {
+            "key": "A",
+            "label": OUTPUT_DISPLAY_NAMES["07_section_literature_analysis"],
+            "status": output_status.get("07_section_literature_analysis", "missing"),
+            "file": OUTPUT_TARGETS["07_section_literature_analysis"],
+            "summary": (
+                f"{a_review['ref_count']} refs; "
+                f"{a_review['abstract_sufficient']} 摘要足够; "
+                f"{a_review['needs_fulltext_or_pdf']} 需全文/PDF; "
+                f"{a_review['needs_supplement']} 需补文献"
+            ),
+            "attention_count": a_review["needs_fulltext_or_pdf"] + a_review["needs_supplement"],
+        },
+        {
+            "key": "B",
+            "label": OUTPUT_DISPLAY_NAMES["08_paragraph_outline"],
+            "status": output_status.get("08_paragraph_outline", "missing"),
+            "file": OUTPUT_TARGETS["08_paragraph_outline"],
+            "summary": (
+                f"{b_review['paragraph_count']} 段计划; "
+                f"{b_review['ready_paragraphs']} ready; "
+                f"{b_review['needs_attention_paragraphs']} 需证据处理"
+            ),
+            "attention_count": b_review["needs_attention_paragraphs"],
+        },
+        {
+            "key": "C",
+            "label": OUTPUT_DISPLAY_NAMES["09_section_draft"],
+            "status": output_status.get("09_section_draft", "missing"),
+            "file": OUTPUT_TARGETS["09_section_draft"],
+            "summary": (
+                f"{c_review['paragraph_files']} 个段落文件; "
+                f"{c_review['draft_citations']['re_refs']} RE / "
+                f"{c_review['draft_citations']['supp_refs']} SUPP / "
+                f"{c_review['draft_citations']['online_supp_refs']} ONLINE_SUPP; "
+                f"{c_review['unresolved_marker_count']} 个未闭环标记"
+            ),
+            "attention_count": c_review["blocked_paragraphs"] + c_review["unresolved_marker_count"] + c_review["draft_citations"]["online_supp_refs"],
+        },
+        {
+            "key": "report",
+            "label": OUTPUT_DISPLAY_NAMES["09_completion_report"],
+            "status": output_status.get("09_completion_report", "missing"),
+            "file": OUTPUT_TARGETS["09_completion_report"],
+            "summary": (
+                f"{completion_report['citation_counts']['re_refs']} RE; "
+                f"{completion_report['human_review_mentions']} 人工核查提示"
+            ),
+            "attention_count": completion_report["human_review_mentions"],
+        },
+    ]
+
+    return {
+        "schema_version": "reviewflow.stage4_dashboard.v1",
+        "section": manifest.get("section") or sec_dir.name,
+        "section_title": manifest.get("section_title", ""),
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "output_completion_percent": output_completion,
+        "output_completion_bar": _ascii_progress_bar(output_completion),
+        "attention_level": attention_level,
+        "pending_total": pending_total,
+        "phase_cards": phase_cards,
+        "literature_analysis": a_review,
+        "paragraph_outline": b_review,
+        "section_draft": c_review,
+        "completion_report": completion_report,
+        "human_review_checklist": checklist,
+        "local_todo": local_todo,
+        "action_log": action_log,
+        "risk_flags": risk_flags,
+        "next_actions": _stage4_dashboard_next_actions(output_status, queue_summary, a_review, b_review, c_review, checklist, local_todo),
+        "source_files": {
+            "dashboard": "00_overview/STAGE4_DASHBOARD.md",
+            "progress": "00_overview/STAGE4_PROGRESS.md",
+            "literature_analysis": OUTPUT_TARGETS["07_section_literature_analysis"],
+            "paragraph_outline": OUTPUT_TARGETS["08_paragraph_outline"],
+            "section_draft": OUTPUT_TARGETS["09_section_draft"],
+            "paragraphs_dir": "03_outputs/09_paragraphs",
+            "human_review_checklist": AUDIT_TARGETS["human_review_checklist"],
+            "local_todo": AUDIT_TARGETS["local_ai_todo"],
         },
     }
 
@@ -453,6 +632,8 @@ def refresh_stage4_progress(section_dir: str | Path, *, write: bool = True) -> d
         overall = "in_progress"
     else:
         overall = "not_started"
+    queue_summary = summarize_stage4_queues(sec_dir)
+    dashboard = build_stage4_markdown_dashboard(sec_dir, output_status=output_status, queue_summary=queue_summary)
     progress = {
         "workflow_step": STAGE4_WORKFLOW_STEP,
         "section": manifest.get("section") or sec_dir.name,
@@ -461,12 +642,14 @@ def refresh_stage4_progress(section_dir: str | Path, *, write: bool = True) -> d
         "overall_status": overall,
         "outputs": output_status,
         "audit": {name: _audit_status(sec_dir / rel) for name, rel in AUDIT_TARGETS.items()},
-        "queues": summarize_stage4_queues(sec_dir),
+        "queues": queue_summary,
+        "dashboard": dashboard,
         "workspace": str(sec_dir),
     }
     if write and sec_dir.exists():
         (sec_dir / "stage4_progress.json").write_text(json.dumps(progress, ensure_ascii=False, indent=2), encoding="utf-8")
         _write_progress_markdown(sec_dir, progress)
+        _write_stage4_dashboard_markdown(sec_dir, progress)
     return progress
 
 
@@ -622,12 +805,71 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
     )
     _write_csv_if_missing(
         audit / "supplement_candidate_register.csv",
-        ["candidate_id", "paragraph_id", "title", "doi", "source", "why_needed", "support_claim", "mcp_query", "decision", "status", "evidence_access", "used_in_current_draft", "zotero_plan_id", "library_ops_plan_id", "zotero_sync_status", "sync_policy", "tags_to_apply", "ai_section_note", "ai_decision", "ai_decided_at", "human_review"],
+        [
+            "candidate_id", "paragraph_id", "title", "doi", "source", "why_needed", "support_claim", "mcp_query",
+            "decision", "status", "relation_to_section", "core_relevance", "directness", "fulltext_requirement",
+            "fulltext_reason", "must_fetch_before_step9", "recommended_local_action", "evidence_access",
+            "used_in_current_draft", "zotero_plan_id", "library_ops_plan_id", "zotero_sync_status", "sync_policy",
+            "tags_to_apply", "ai_section_note", "ai_decision", "ai_decided_at", "human_review",
+        ],
     )
     _write_csv_if_missing(
         audit / "fulltext_request_register.csv",
-        ["request_id", "ref_or_doi", "zotero_key", "title", "paragraph_id", "reason", "requested_tool", "plan_id", "library_ops_plan_id", "status", "evidence_access", "used_in_current_draft", "resolved_file_or_note", "sync_policy", "used_marked_at"],
+        [
+            "request_id", "ref_or_doi", "zotero_key", "title", "paragraph_id", "reason", "requested_tool",
+            "publisher_hint", "route_policy", "priority", "blocking_level", "plan_id", "library_ops_plan_id",
+            "status", "evidence_access", "used_in_current_draft", "resolved_file_or_note", "failure_reason",
+            "manual_supply_instruction", "sync_policy", "used_marked_at",
+        ],
     )
+    _write_csv_if_missing(
+        audit / "online_todo_register.csv",
+        ["todo_id", "paragraph_id", "todo_type", "target_ref_or_doi", "title", "reason", "required_local_tool", "blocking_level", "status", "resolved_by", "source_package"],
+    )
+    step8_report = audit / "STEP8_EVIDENCE_RESOLUTION_REPORT.md"
+    if not step8_report.exists():
+        step8_report.write_text(
+            f"""# STEP8 Evidence resolution report — {section} {title}
+
+本文件由本地 AI/MCP 在 Step 8 结束时写入。Step 8 只做证据闭环，不写 C 正式段落；Step 9 才写 `03_outputs/09_paragraphs/Pxx.md` 和 `09_section_draft.md`。
+
+## Required at Step 8 completion
+
+- [ ] 所有采用的 `[ONLINE_SUPP:*]` 已检索、去重、同步或排除。
+- [ ] 采用的补充文献已打 `{section}` / `stage4:{section}` / `AI补充` / `AI章节分类记录` 标签，并写入 AI章节分类记录。
+- [ ] `core_direct_adopt` 或 `required_before_step9` 的全文已下载/读取并挂到远端 Zotero，或登记为 `failed_needs_manual_supply`。
+- [ ] ScienceDirect/Elsevier 全文已优先走 MCP/API 或 direct resolver，不先走浏览器。
+- [ ] 每段进入 Step 9 前的 confirmed_refs、adopted_supplements、fulltext_used、still_missing 已列出。
+
+## Paragraph readiness
+
+| paragraph_id | confirmed_refs | adopted_supplements | fulltext_used | still_missing | step9_decision | notes |
+|---|---|---|---|---|---|---|
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+
+    local_todo = audit / "LOCAL_AI_TODO.md"
+    if not local_todo.exists():
+        local_todo.write_text(
+            f"""# Local AI TODO — {section} {title}
+
+这里收集线上 AI 无 MCP 往返包留下的待办事项，以及本地 AI/MCP 后续需要处理的证据闭环任务。
+
+## Typical TODO types
+
+- online_supp_sync：把 `[ONLINE_SUPP:*]` 检索、去重、同步到 Zotero，并补 `#section` / `stage4:section` / `AI补充` / `AI章节分类记录`。
+- fulltext_fetch：下载或读取 Zotero PDF / ScienceDirect 全文；ScienceDirect 必须先走 MCP/API，失败后才 browser/manual；实际使用后标记 `used_in_current_draft`。
+- citation_normalize：把线上临时引用改成 `[REXXX]` 或 `[SUPP:DOI]`。
+- manual_fulltext_supply：MCP/API 与 watcher 都拿不到全文时，由用户把 PDF 人工加入远端 Mac 的 Zotero 条目或远端项目可读位置，再让本地 AI 重新读取并核销。
+- paragraph_rewrite：本地完成或重写 C 段落，确保具体事实有全文/摘要支撑。
+
+## Imported TODOs
+
+等待线上输出包或本地 AI 写入。
+""".strip() + "\n",
+            encoding="utf-8",
+        )
     checklist = audit / "human_review_checklist.md"
     if not checklist.exists():
         checklist.write_text(
@@ -639,7 +881,8 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
 - [ ] 每段支撑文献数量原则上不少于 {min_paragraph_refs} 篇；不足时已登记补文献或解释原因。
 - [ ] AI 通过 MCP 补充的候选文献已经写入 `supplement_candidate_register.csv`。
 - [ ] 需要入库/打标签/写笔记的补充文献已经写入 `06_zotero_writeback/`。
-- [ ] 09 初稿中每个具体机制、数据、性能声明都有 `[REXXX]` 或 `[SUPP:DOI]`。
+- [ ] 09 初稿中每个具体机制、数据、性能声明都有 `[REXXX]` 或 `[SUPP:DOI]`，没有遗留未核实的 `[ONLINE_SUPP:*]`。
+- [ ] `LOCAL_AI_TODO.md` 和 `online_todo_register.csv` 中阻塞 C 写作的事项已经由本地 AI/MCP 解决或明确延期。
 - [ ] 对争议、矛盾、局限的表述没有被 AI 过度简化。
 """.strip() + "\n",
             encoding="utf-8",
@@ -712,6 +955,8 @@ def _write_prompts(
         "step08": build_step08_prompt(common),
         "step09": build_step09_prompt(common),
         "protocol": build_protocol_prompt(common),
+        "online_roundtrip": build_online_roundtrip_static_prompt(common),
+        "local_evidence_resolver": build_local_evidence_resolver_prompt(common),
     }
     for key, text in prompt_payloads.items():
         path = sec_dir / PROMPT_TARGETS[key].format(prefix=prefix)
@@ -757,6 +1002,42 @@ def _common_prompt_context(
     }
 
 
+def _remote_mcp_write_policy(ctx: dict[str, Any]) -> str:
+    return f"""## Non-negotiable remote MCP write policy
+
+当前常见部署是：**本地 AI 运行在用户身边的 Mac；项目 root、Zotero、PDF/全文队列和 ReviewFlow MCP 运行在远端 Mac**。因此你必须遵守：
+
+1. 不要在你所在的本机文件系统创建、复制或修改任何项目副本；不要用本机 shell、Python、编辑器、Finder 路径或临时目录写 `03_outputs/05_audit/06_zotero_writeback`。
+2. 所有项目写入只能通过远端 ReviewFlow MCP 的白名单工具完成，目标必须是远端 `REVIEWFLOW_STAGE4_ROOT` 下的当前 section workspace。
+3. 开始前必须调用 `stage4_get_workspace(section="{ctx['section']}")` 或 `stage4_read_context(section="{ctx['section']}")`，核对返回的 `stage4_root` 和 `workspace`。预期 Stage4 root：`{ctx['stage4_root']}`；预期 section workspace：`{ctx['section_workspace']}`。
+4. 如果 MCP 不可用、返回的 root/workspace 不匹配，或你只有本机文件工具：停止项目写入，只在聊天中列出未执行的远端 MCP 调用计划；不要在本机生成“看起来像项目目录”的副本。
+5. 线上无 MCP 模式是例外：线上 AI 只能生成可下载 output package；该 package 由用户下载后通过本地 UI 合并，线上 AI 不得声称已经写入远端项目 root。
+"""
+
+
+def _stage8_9_boundary_policy(ctx: dict[str, Any]) -> str:
+    return f"""## Step 8 / Step 9 boundary policy
+
+- **Step 8 = 本地证据闭环，不写正式 C 段落。** Step 8 只处理 `[ONLINE_SUPP:*]`、补文献入 Zotero、全文/PDF 下载与读取、标签/`AI章节分类记录`、引用归一化准备、证据缺口状态更新，并输出 `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`。
+- **Step 8 必须尽量把需要下载的全文下载/读取完。** 如果全文拿不到，必须登记到 `05_audit/fulltext_request_register.csv`，标为 `failed_needs_manual_supply` 或 `queued_for_watcher`，并写明人工补充方法；刷新进度后这些失败/待补全文应显示在 dashboard。
+- **Step 9 = C 逐段正式初稿。** 只有在 Step 8 报告中该段达到 `evidence_closed`，或明确允许 `write_with_caveat` 时，才写 `03_outputs/09_paragraphs/Pxx.md`、`03_outputs/09_section_draft.md` 和 `03_outputs/09_section_completion_report.md`。
+- Step 9 不应重新开始大规模检索；如果写作中发现新的阻塞证据缺口，先暂停该段，回到 Step 8 处理，再刷新进度。
+"""
+
+
+def _fulltext_route_policy(ctx: dict[str, Any]) -> str:
+    return """## Fulltext route policy — especially ScienceDirect / Elsevier
+
+全文获取必须按证据优先级执行，不能直接跳到浏览器下载：
+
+1. 先查 Zotero 是否已有附件、notes、PDF text 或可读全文片段。
+2. 对 Elsevier / ScienceDirect 文献，拿到 DOI 后必须优先通过 MCP/API：`sciencedirect_fulltext_by_doi`、`resolve_fulltext_path` 或由 `stage4_request_fulltext_for_draft` 创建的 library-ops 计划。不要先走浏览器，也不要把浏览器下载当作 ScienceDirect 默认路径。
+3. 只有在 ScienceDirect MCP/API 明确失败、无权限、无 DOI 或无可用正文时，才允许进入 browser / institutional login fallback；失败原因必须写入 `fulltext_request_register.csv` 的 `failure_reason` / `resolved_file_or_note` / `manual_supply_instruction`。
+4. 对非 ScienceDirect 文献，仍应先走 Zotero、publisher/API/direct candidate、Unpaywall/Crossref，再走浏览器 fallback。
+5. `queued_for_watcher`、`pending`、`failed`、`online_todo_need_local_fulltext` 都不是可引用证据。只有实际读到 PDF text / fulltext 并调用 `stage4_mark_fulltext_used` 后，才能在 C 段落使用全文细节。
+"""
+
+
 def build_master_prompt(ctx: dict[str, Any]) -> str:
     return f"""# ReviewFlow section drafting Master Prompt — Stage 4
 
@@ -776,7 +1057,32 @@ def build_master_prompt(ctx: dict[str, Any]) -> str:
 
 你不应该要求用户反复上传/下载大量材料。你应优先使用 MCP + Zotero 文献库：已有文献通过 ZoteroKey/DOI 读取；摘要不足时请求 PDF/全文；段落证据不足时通过 Scopus MCP 补文献；补充文献需要生成入库、打标签、写 `AI章节分类记录` 的计划。
 
-如果 MCP 中存在 `stage4_*` 工具，你必须优先用这些工具把结果直接写回本地 section 工作区，而不是只在聊天窗口输出大段 Markdown。`stage4_*` 工具是白名单文件工具，只能读写当前 Stage4 section workspace 里的输出、段落和 audit 文件；本地 AI 与远程 AI 都可以使用。若 `stage4_get_workspace(section="{ctx['section']}")` 找不到工作区，提示用户确认运行 MCP 的终端已设置 `REVIEWFLOW_STAGE4_ROOT={ctx['stage4_root']}`。
+如果 MCP 中存在 `stage4_*` 工具，你必须优先用这些工具把结果直接写回远端 MCP 所在 Mac 的 section 工作区，而不是只在聊天窗口输出大段 Markdown。`stage4_*` 工具是白名单文件工具，只能读写当前 Stage4 section workspace 里的输出、段落和 audit 文件；本地 AI 与远程 AI 都可以使用，但都不得在本机另写项目副本。若 `stage4_get_workspace(section="{ctx['section']}")` 找不到工作区，提示用户确认运行 MCP 的终端已设置 `REVIEWFLOW_STAGE4_ROOT={ctx['stage4_root']}`。
+
+## 0.1 Local / online dual-route policy
+
+ReviewFlow 当前支持两条并行路线：
+
+```text
+路线 1：本地 AI + MCP/Zotero
+  在 UI 中一键进入本 section，AI 直接调用远端 MCP 读取 Zotero、补全文、补文献，并只通过 stage4_* 写回远端 03_outputs/05_audit/06_zotero_writeback。
+
+路线 2：线上 AI 无 MCP 往返包
+  UI 生成本 section 的 online input pack；线上 AI 只基于上传包和自身可访问数据库生成 output pack；下载后本地合并，进度统一刷新；所有补文献、全文、[ONLINE_SUPP] 归一化再交给本地 AI/MCP 处理。
+```
+
+你必须先判断自己是否能稳定调用 MCP：
+
+- **能调用 MCP**：按本提示词执行 A/B → Step 8 证据闭环 → Step 9 C 写作，并用 `stage4_*` 写回远端项目 root。
+- **不能调用 MCP**：不要伪装成本地自动化；按 `ONLINE_ROUNDTRIP_PROMPT` 生成输出包。线上推荐完成 A 文献分析和 B 段落大纲；C 逐段最终写作默认留给本地 AI，除非该段证据已经在上传包中完整给出。
+
+线上 AI 补充的文献必须使用 `[ONLINE_SUPP:DOI]` 或 `[ONLINE_SUPP:NO_DOI:短标题]`，并写入 `supplement_candidate_register.csv`，`status=needs_local_mcp_sync`。如果线上 AI 确定采用补充文献，必须同时写回 `07_section_literature_analysis.md` 的 Online supplemental literature 表；若该文献是 core/direct 或用于段落核心 claim，必须写 `fulltext_requirement=required_before_step9` 并登记 `fulltext_request_register.csv`。线上 AI 认为需要全文时，写入 `fulltext_request_register.csv` 和 `LOCAL_AI_TODO.md`，不得把未读全文当作事实来源。
+
+{_remote_mcp_write_policy(ctx)}
+
+{_stage8_9_boundary_policy(ctx)}
+
+{_fulltext_route_policy(ctx)}
 
 ## 1. Run metadata
 
@@ -811,7 +1117,8 @@ def build_master_prompt(ctx: dict[str, Any]) -> str:
 - 对 seed 文献，优先使用 ZoteroKey 调用 `zotero_fetch` 或同等 Zotero MCP 工具。
 - 如果摘要、notes、metadata 足以支持当前段落，只引用这些已确认信息。
 - 如果摘要不足、notes 不足、或涉及具体量化数据/机制细节，调用 `zotero_fetch(include_pdf_text=true)` 或同等全文片段读取工具。
-- 如果仍无法获取充分证据，调用 `propose_fulltext_fetch`，并在 `05_audit/fulltext_request_register.csv` 登记。
+- 对 ScienceDirect/Elsevier DOI，下一跳必须优先 `sciencedirect_fulltext_by_doi` 或由 `stage4_request_fulltext_for_draft` 进入 MCP/API 队列；浏览器只能作为 API 失败后的 fallback。
+- 如果仍无法获取充分证据，调用 `stage4_request_fulltext_for_draft` 或 `propose_fulltext_fetch`，并在 `05_audit/fulltext_request_register.csv` 登记。
 
 ### 4.2 Evidence gaps, fulltext requests and supplemental papers
 
@@ -834,13 +1141,15 @@ def build_master_prompt(ctx: dict[str, Any]) -> str:
 
 ### 4.3 Stage4 workspace writeback protocol
 
-如果 MCP 提供以下工具，必须使用它们写回本地文件：
+如果 MCP 提供以下工具，必须使用它们写回远端 MCP 所在 Mac 的 Stage4 白名单文件：
 
 - `stage4_get_queue_summary(section)`：查看本节证据缺口、补文献、全文请求、Zotero 写回计划的待办状态。
 - `stage4_write_output(section, output_key, content)`：写 A/B/C 总输出。`output_key` 使用 `A_literature_analysis`、`B_paragraph_outline`、`C_section_draft`、`C_completion_report`。
 - `stage4_read_paragraph(section, paragraph_id)`：读取已写好的 `P01/P02/...`，用于修改或合并 section 初稿前复查。
 - `stage4_write_paragraph(section, paragraph_id, content)`：写单段落 `P01/P02/...`。
-- `stage4_append_audit_row(section, audit_key, row_json)`：追加审计 CSV。`audit_key` 使用 `mcp_call_log`、`evidence_gap_register`、`supplement_candidate_register`、`fulltext_request_register`。
+- `stage4_append_audit_row(section, audit_key, row_json)`：追加审计 CSV。`audit_key` 使用 `mcp_call_log`、`evidence_gap_register`、`supplement_candidate_register`、`fulltext_request_register`、`online_todo_register`。
+- `stage4_upsert_audit_row(section, audit_key, row_json, key_fields_csv=...)`：按 key 更新/核销审计 CSV，尤其用于把 online todo、全文请求或证据缺口从 open 改为 resolved/failed。
+- `stage4_write_audit_markdown(section, audit_key, content, append=False)`：写回白名单审计 Markdown，例如 `local_ai_todo` 或 `step8_evidence_resolution_report`。
 - `stage4_append_action_log(...)`：记录关键行动。
 - `stage4_accept_supplement_for_draft(...)`：AI 决定采用补充文献时调用；它会登记 used_in_current_draft，并创建 Zotero 自动同步 queue plan。
 - `stage4_request_fulltext_for_draft(...)`：AI 决定需要全文时调用；它会创建 fulltext_fetch queue plan。
@@ -873,6 +1182,7 @@ def build_master_prompt(ctx: dict[str, Any]) -> str:
 4. 初始证据簇。
 5. 已执行或建议执行的 MCP 调用摘要。
 6. 明确列出：哪些全文/补文献被 AI 判定为 `adopted_by_ai/used_in_current_draft`，哪些被 `rejected/deferred`，哪些仍只是 `queued_for_watcher` 且不能作为正文证据。
+7. 如果你是线上无 MCP 模式，必须列出 `[ONLINE_SUPP:*]`、`needs_local_mcp_sync`、`online_todo_need_local_fulltext`，并写入 `05_audit/LOCAL_AI_TODO.md`。
 
 ### B 段落大纲输出（兼容文件名 08）
 
@@ -888,6 +1198,8 @@ def build_master_prompt(ctx: dict[str, Any]) -> str:
 
 ### C 逐段写作与 section 初稿输出（兼容文件名 09）
 
+C 是 Step 9，不能和 Step 8 证据闭环混在一起。写 C 之前必须确认 `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md` 或 `fulltext_request_register.csv` 显示该段关键全文/补文献已处理；若仍有 `ONLINE_SUPP`、`queued_for_watcher`、`failed_needs_manual_supply`，该段应 `pause_for_local_evidence` 或 `write_with_caveat`。
+
 逐段输出保存到：`03_outputs/09_paragraphs/Pxx.md`；如有 Stage4 MCP 文件工具，调用 `stage4_write_paragraph(section="{ctx['section']}", paragraph_id="Pxx", content=...)`。
 
 合并初稿保存到：`03_outputs/09_section_draft.md`；如有 Stage4 MCP 文件工具，调用 `stage4_write_output(section="{ctx['section']}", output_key="C_section_draft", content=...)`。
@@ -902,7 +1214,7 @@ def build_master_prompt(ctx: dict[str, Any]) -> str:
 
 ## 6. Begin now
 
-请先执行 A 文献分析。如果你能调用 MCP，请先检查 `status`，再调用 `stage4_read_context(section="{ctx['section']}")` 获取工作区上下文，然后按 ZoteroKey 获取 seed 文献。完成 A 后用 `stage4_write_output(..., output_key="A_literature_analysis")` 写回并调用 `stage4_refresh_progress(section="{ctx['section']}")`。如果不能调用 MCP，则基于 seed list 生成保守分析，并明确哪些地方需要 MCP 或全文补充。
+请先执行 A 文献分析。如果你能调用 MCP，请先检查 `status`，再调用 `stage4_read_context(section="{ctx['section']}")` 获取工作区上下文，然后按 ZoteroKey 获取 seed 文献。完成 A 后用 `stage4_write_output(..., output_key="A_literature_analysis")` 写回远端项目 root，并调用 `stage4_refresh_progress(section="{ctx['section']}")`。如果不能调用 MCP，不要在本机写项目副本；只输出只读分析草稿和需要远端 MCP/全文补充的 TODO，或改用线上往返包流程。
 """
 
 
@@ -913,12 +1225,17 @@ def build_step07_prompt(ctx: dict[str, Any]) -> str:
 
 你要完成的是子章节级文献分析，而不是正文写作。核心原则是：**寻找一切可能的关联，萃取可支撑当前 section 的论点、证据和局限，而非轻易排除文献**。
 
+{_remote_mcp_write_policy(ctx)}
+
+{_fulltext_route_policy(ctx)}
+
 ## Required workflow
 
 1. 定义当前 section 的核心科学问题与证据需求。
 2. 对每篇 seed 文献，先根据 Step06 信息判断潜在用途，再通过 Zotero MCP 获取更完整 metadata/notes/摘要。
-3. 如果信息不足，尝试获取 PDF text/fulltext 片段；仍不足则登记全文请求。
-4. 按证据类型聚类：机制、材料/方法、性能、应用、局限、争议、背景/对比。
+3. 如果信息不足，尝试获取 PDF text/fulltext 片段；ScienceDirect/Elsevier 必须先走 MCP/API，再考虑浏览器 fallback；仍不足则登记全文请求。
+4. 对拿不到的全文，登记 `status=failed_needs_manual_supply` 或 `queued_for_watcher`，写明人工补充方法，刷新后让 dashboard 显示。
+5. 按证据类型聚类：机制、材料/方法、性能、应用、局限、争议、背景/对比。
 5. 输出 `03_outputs/07_section_literature_analysis.md`；如可调用 Stage4 MCP 文件工具，用 `stage4_write_output(section="{ctx['section']}", output_key="A_literature_analysis", content=...)` 直接写回，并调用 `stage4_refresh_progress(section="{ctx['section']}")`。
 
 ## Required table columns
@@ -941,6 +1258,10 @@ def build_step08_prompt(ctx: dict[str, Any]) -> str:
 
 输入应优先使用 `03_outputs/07_section_literature_analysis.md`。你的任务是进行**论点萃取与段落聚类**，不是简单筛文献。
 
+{_remote_mcp_write_policy(ctx)}
+
+{_stage8_9_boundary_policy(ctx)}
+
 ## Method
 
 1. 定义本节“萃取过滤器”：只提取与 `{ctx['section']} {ctx['section_title']}` 直接相关的论点和证据。
@@ -948,7 +1269,7 @@ def build_step08_prompt(ctx: dict[str, Any]) -> str:
 3. 忽略文献编号，先看论点之间的机制、递进、对比、争议关系。
 4. 聚类成段落：小簇合并，大簇拆分，独特证据可独立成段。
 5. 每段判断证据是否足够；建议每段至少 {ctx['min_paragraph_refs']} 篇文献，除非该段是桥接/争议/独特案例段。
-6. 不足时调用 MCP Scopus 补候选，或登记补全文请求。
+6. 不足时调用 MCP Scopus 补候选，或登记补全文请求。B 阶段只决定每段需要哪些证据，不写 C 正文；需要全文的项目交给 Step 8 本地证据闭环。
 
 ## Required output structure
 
@@ -988,7 +1309,13 @@ def build_step09_prompt(ctx: dict[str, Any]) -> str:
 
 目标 section：`{ctx['section']} {ctx['section_title']}`
 
-每次只写一个段落。写作前先检查该段 evidence sufficiency；如果不足，必须先补文献/补全文或说明不能稳健写作。
+每次只写一个段落。写作前先检查该段 evidence sufficiency；如果不足，必须先回到 Step 8 补文献/补全文或说明不能稳健写作。
+
+{_remote_mcp_write_policy(ctx)}
+
+{_stage8_9_boundary_policy(ctx)}
+
+{_fulltext_route_policy(ctx)}
 
 ## Before writing each paragraph
 
@@ -1001,7 +1328,7 @@ def build_step09_prompt(ctx: dict[str, Any]) -> str:
 - evidence_sufficiency
 - action_before_writing
 
-然后对 supporting_refs 调用 Zotero MCP 获取摘要/notes/PDF text。摘要不足时用全文片段，不要编造。
+然后对 supporting_refs 调用 Zotero MCP 获取摘要/notes/PDF text。摘要不足时用全文片段，不要编造。若 Step 8 报告或 fulltext register 显示该段仍有待获取/失败全文，先 `pause_for_local_evidence`，不要写最终段落。
 
 ## Writing rules
 
@@ -1010,6 +1337,7 @@ def build_step09_prompt(ctx: dict[str, Any]) -> str:
 - 不要按文献逐篇罗列；要进行多文献编织。
 - 优势必须对应局限或代价，保留复杂性。
 - 所有具体事实、机制、数据、材料体系必须带 `[REXXX]` 或 `[SUPP:DOI]`。
+- C 正文中不得遗留 `[ONLINE_SUPP:*]`；Step 8 没有完成 Zotero/MCP 归一化的引用不能进入最终 C。
 - 量化声明必须直接来自文献；不得二次计算或创造。
 
 ## Required output for each paragraph
@@ -1023,7 +1351,7 @@ def build_step09_prompt(ctx: dict[str, Any]) -> str:
 - core_claim:
 - supporting_refs:
 - missing_refs_or_fulltexts:
-- decision: write / pause_for_evidence / write_with_caveat
+- decision: write / pause_for_evidence / pause_for_local_evidence / write_with_caveat
 
 ## Draft paragraph
 ...
@@ -1038,10 +1366,232 @@ def build_step09_prompt(ctx: dict[str, Any]) -> str:
 """
 
 
+def build_online_roundtrip_static_prompt(ctx: dict[str, Any]) -> str:
+    return f"""# Stage 4 online AI round-trip prompt — no MCP mode
+
+目标 section：`{ctx['section']} {ctx['section_title']}`
+
+此提示词用于**线上 AI 不能可靠调用 MCP / Zotero / 本地文件工具**的情况。线上 AI 的任务不是直接完成本地自动化，而是按 section 生成一个可合并的输出包；合并后由本地 UI 刷新进度，再由本地 AI/MCP 处理全文、补文献入库、标签和 `[REXXX]` 归一化。
+
+## Recommended route
+
+```text
+线上 AI：A 文献分析 + B 段落大纲 + C0 写作骨架/待办
+本地 AI：证据闭环 + PDF/全文 + Zotero 同步 + C 最终逐段初稿
+```
+
+原因：A/B 多数情况下可以基于摘要、Step06 信息和模型可访问的学术数据库完成；C 逐段初稿最容易涉及具体机制、材料体系、性能数据和全文细节，默认应该在本地读取 PDF/全文后完成。只有当段落所需证据已经完整上传或来自 seed 摘要时，线上 AI 才可写 C 段落草稿。线上 AI 可以提出并临时引用自己数据库中知道的文献，但必须标记为 `[ONLINE_SUPP:*]`，不得伪装成已同步到 Zotero 的 `[REXXX]`。
+
+## Input package
+
+请读取输入包中的：
+
+- `section_context/stage4_manifest.json`
+- `section_context/01_inputs/*_mcp_seed_context.md`
+- `section_context/01_inputs/*_outline_context.md`
+- `section_context/01_inputs/*_existing_dois.txt`
+- 如已存在：`section_context/03_outputs/07_section_literature_analysis.md`
+- 如已存在：`section_context/03_outputs/08_paragraph_outline.md`
+
+## Online / local boundary
+
+- 你没有 MCP 时，不要声称已经写入项目 root、Zotero、远端 Mac 或本地 section workspace。
+- 你的唯一交付物是 output package；真正写入项目由用户下载后在本地 UI 合并。
+- 你可以基于自身可访问数据库补充文献和提出引用建议，但这些文献在本项目内仍是 `needs_local_mcp_sync`，必须交给 Step 8 本地 AI/MCP 归一化。
+- 你认为需要全文时，不要直接让浏览器优先处理 ScienceDirect。请在 TODO 中指定：本地 Step 8 先走 Zotero，Elsevier/ScienceDirect DOI 再走 MCP/API `sciencedirect_fulltext_by_doi` 或 fulltext queue，失败后才人工/browser。
+
+## Citation rules in online mode
+
+1. 本地已有 seed 文献必须沿用 `[REXXX]`，不得改号。
+2. 你根据自身数据库或常识补充的文献必须用 `[ONLINE_SUPP:DOI]`；无 DOI 时用 `[ONLINE_SUPP:NO_DOI:短标题]`。
+3. `[ONLINE_SUPP:*]` 不能等同于已入 Zotero，也没有 `#section` / `stage4:section` 标签。本地合并后必须由本地 AI/MCP 检索、去重、同步到 Zotero，并生成 `AI章节分类记录`。
+4. 摘要中没有、且没有全文/PDF 片段支撑的信息，不得写成确定事实；写入 `fulltext_request_register.csv` 或 `online_todo_register.csv`。
+
+## Required output package structure
+
+请把结果整理成可下载的输出包，目录尽量如下：
+
+```text
+03_outputs/07_section_literature_analysis.md
+03_outputs/08_paragraph_outline.md
+03_outputs/09_paragraphs/P01.md
+03_outputs/09_section_draft.md
+03_outputs/09_section_completion_report.md
+05_audit/evidence_gap_register.csv
+05_audit/supplement_candidate_register.csv
+05_audit/fulltext_request_register.csv
+05_audit/online_todo_register.csv
+05_audit/LOCAL_AI_TODO.md
+06_zotero_writeback/zotero_stage4_writeback_plan.jsonl
+ONLINE_AI_OUTPUT_MANIFEST.json
+```
+
+## A 文献分析要求
+
+保存到 `03_outputs/07_section_literature_analysis.md`。必须包含：
+
+| ref_id | ZoteroKey | relation_type | evidence_for_section | usable_claim_or_data | evidence_type | sufficiency | action_needed | notes |
+|---|---|---|---|---|---|---|---|---|
+
+`sufficiency` 只能用：`摘要足够`, `需PDF片段`, `需全文`, `不适合本节`, `需补文献验证`。
+
+## B 段落大纲要求
+
+保存到 `03_outputs/08_paragraph_outline.md`。每段必须包含：
+
+```markdown
+### Pxx: title
+- core_claim:
+- logic_relation_to_previous:
+- supporting_refs: [RE001], [RE008], [ONLINE_SUPP:10.xxxx/yyyy]
+- evidence_sufficiency: sufficient / needs_local_fulltext / needs_local_supplement / weak
+- action_before_writing:
+- local_ai_todo_id:
+```
+
+## C 写作边界
+
+线上 AI 默认只产出 C0，即：段落核心论点、证据编织方案、需要下载哪些 PDF/全文、需要本地同步哪些补文献。若要写正文段落，必须满足：该段所有具体事实均来自上传包已有摘要/notes/全文片段；否则 `decision=pause_for_local_evidence`。 C0 不是 Step 9 正式 C；正式 C 默认由本地 AI 在 Step 8 证据闭环后完成。
+
+## Audit status conventions
+
+`supplement_candidate_register.csv` 中线上补文献使用：
+
+```text
+decision=online_suggested
+status=needs_local_mcp_sync
+used_in_current_draft=no
+evidence_access=online_abstract_or_model_knowledge
+human_review=local_ai_required
+```
+
+`fulltext_request_register.csv` 中线上全文需求使用：
+
+```text
+status=online_todo_need_local_fulltext
+used_in_current_draft=no
+requested_tool=online_ai_todo
+sync_policy=local_ai_or_library_ops_required
+failure_reason=
+manual_supply_instruction=若 MCP/API 和 watcher 均失败，请用户把 PDF 人工加入远端 Mac 的 Zotero 条目或远端项目可读附件位置，然后让本地 AI 重新 zotero_fetch/include_pdf_text 并 stage4_mark_fulltext_used。
+```
+
+`online_todo_register.csv` 建议列：
+
+```text
+todo_id,paragraph_id,todo_type,target_ref_or_doi,title,reason,required_local_tool,blocking_level,status
+```
+
+## Begin
+
+请优先完成 A 和 B。若继续 C，请按“本地证据不足则暂停”的原则输出 C0 或段落草稿。最终不要只给聊天文字；请生成可下载、可合并的输出包。
+"""
+
+
+def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
+    return f"""# Stage 4 Step 8 local evidence resolver prompt — after online A/B
+
+目标 section：`{ctx['section']} {ctx['section_title']}`
+
+此提示词用于线上 AI 输出包合并后，由**本地 AI + 远端 MCP/Zotero**继续完成 Step 8 证据闭环。你的任务不是重写 A/B，也不是写 C 正式初稿；你的任务是把线上输出中的待办、`[ONLINE_SUPP:*]`、全文需求和段落证据缺口转化为本地可引用证据，并生成 Step 8 证据解析报告。Step 9 才写 C 逐段初稿。
+
+{_remote_mcp_write_policy(ctx)}
+
+{_stage8_9_boundary_policy(ctx)}
+
+{_fulltext_route_policy(ctx)}
+
+## Step 8 scope — allowed / not allowed
+
+Allowed in this step:
+
+1. 读取 A/B、online todo、补文献候选、全文请求、已有 DOI、Zotero 状态。
+2. 处理 `[ONLINE_SUPP:DOI]` / `[ONLINE_SUPP:NO_DOI:*]`：检索、去重、决定 adopt/reject/defer。
+3. 对 adopt 的补文献调用 `stage4_accept_supplement_for_draft(...)`，创建 Zotero 同步计划并补 `#section`、`stage4:section`、`AI补充`、`AI章节分类记录`。
+4. 对需要全文的文献先查 Zotero 附件；ScienceDirect/Elsevier DOI 必须先走 `sciencedirect_fulltext_by_doi` 或 fulltext MCP/API 队列；非 Elsevier 再按 direct/API/OA/browser fallback 顺序处理。
+5. 实际读到 PDF text / fulltext 后调用 `stage4_mark_fulltext_used(...)`。
+6. 对拿不到的全文，使用 `stage4_upsert_audit_row(...)` 把 `fulltext_request_register.csv` 标为 `failed_needs_manual_supply` 或 `queued_for_watcher`，写清 `failure_reason` 和 `manual_supply_instruction`。
+7. 使用 `stage4_upsert_audit_row(...)` 核销 `online_todo_register.csv` 中已解决的事项；必要时用 `stage4_write_audit_markdown(..., audit_key="local_ai_todo")` 更新 `LOCAL_AI_TODO.md`。
+8. 输出 `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`，并调用 `stage4_refresh_progress(section="{ctx['section']}")`。
+
+Not allowed in this step:
+
+- 不写 `03_outputs/09_paragraphs/Pxx.md`。
+- 不写 `03_outputs/09_section_draft.md`。
+- 不把 `[ONLINE_SUPP:*]` 直接留在 C 正文。
+- 不在本机文件系统写项目副本。
+
+## Required workflow
+
+1. 调用 `stage4_read_context(section="{ctx['section']}")` 读取本节工作区、A/B 输出和 audit 队列。
+2. 读取 `05_audit/LOCAL_AI_TODO.md`、`05_audit/online_todo_register.csv`、`supplement_candidate_register.csv`、`fulltext_request_register.csv`、`01_inputs/*_existing_dois.txt`。
+3. 对每条 `[ONLINE_SUPP:*]` 或线上建议文献：
+   - 先查 existing DOI，避免重复。
+   - 用 `zotero_search` / `scopus_search` / `find_supplemental_papers` 核实。
+   - 若决定本轮采用，调用 `stage4_accept_supplement_for_draft(...)`。
+   - 若不采用，调用 `stage4_upsert_audit_row(..., audit_key="supplement_candidate_register", key_fields_csv="doi,candidate_id,title")` 更新为 `rejected` / `duplicate` / `deferred`。
+4. 对每条 `online_todo_need_local_fulltext` 或 A/B 标记的 `needs_local_fulltext`：
+   - 先通过 ZoteroKey/DOI 定位文献。
+   - 如果已有 Zotero PDF/附件，读取 PDF text 并视情况 `stage4_mark_fulltext_used(...)`。
+   - 如果是 ScienceDirect/Elsevier DOI，先调用 `sciencedirect_fulltext_by_doi`；需要排队则调用 `stage4_request_fulltext_for_draft(...)`，不要先走浏览器。
+   - 如果 MCP/API/队列失败，再允许 browser/institutional fallback；仍失败则标 `failed_needs_manual_supply`，写人工补充方法。
+5. 逐段检查 B 大纲：每段是否至少有 {ctx['min_paragraph_refs']} 篇可引用证据，是否有全文已读支撑关键事实。
+6. 生成段落级 Step 8 结果：`confirmed_refs`、`adopted_supplements`、`fulltext_used`、`still_missing`、`step9_decision=evidence_closed/write_with_caveat/pause_for_local_evidence`。
+7. 写入 `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`；如可调用工具，使用：
+   `stage4_write_audit_markdown(section="{ctx['section']}", audit_key="step8_evidence_resolution_report", content=..., append=False)`。
+8. 最后调用 `stage4_refresh_progress(section="{ctx['section']}")`。刷新后如果仍有 `failed_needs_manual_supply` 或 pending fulltext，dashboard 必须显示阻塞项，供人工补充。
+
+## Step 8 report format
+
+```markdown
+# STEP8 Evidence resolution report — {ctx['section']} {ctx['section_title']}
+
+## Summary
+- online_supp_total:
+- online_supp_adopted:
+- online_supp_rejected_or_deferred:
+- fulltext_requested:
+- fulltext_used:
+- fulltext_failed_needs_manual_supply:
+- paragraphs_ready_for_step9:
+- paragraphs_paused:
+
+## Paragraph readiness
+| paragraph_id | confirmed_refs | adopted_supplements | fulltext_used | still_missing | step9_decision | notes |
+|---|---|---|---|---|---|---|
+
+## Manual fulltext supply needed
+| ref_or_doi | title | paragraph_id | failure_reason | manual_supply_instruction |
+|---|---|---|---|---|
+
+## Step 9 instructions
+- Pxx: evidence_closed / write_with_caveat / pause_for_local_evidence
+```
+
+## Manual fulltext supply instruction template
+
+当全文拿不到时，写入以下含义的说明：
+
+```text
+请用户在远端 Mac 的 Zotero 中找到或创建该 DOI 条目，把 PDF 作为附件加入该条目；或把 PDF 放到远端项目/MCP 可读的人工附件位置。然后让本地 AI 重新调用 zotero_fetch(include_pdf_text=true) 或等价工具读取，成功后调用 stage4_mark_fulltext_used，并刷新本节进度。
+```
+
+## Completion rule
+
+Step 8 完成时，不要输出 C 正文。只输出并写回证据闭环状态。接下来用户再复制 `09_PARAGRAPH_WRITING_PROMPT_TEMPLATE`，进入 Step 9。
+"""
+
+
 def build_protocol_prompt(ctx: dict[str, Any]) -> str:
     return f"""# MCP + Zotero protocol for Stage 4 section drafting
 
 目标 section：`{ctx['section']} {ctx['section_title']}`
+
+{_remote_mcp_write_policy(ctx)}
+
+{_fulltext_route_policy(ctx)}
+
+{_stage8_9_boundary_policy(ctx)}
 
 ## Recommended MCP tools
 
@@ -1060,7 +1610,9 @@ def build_protocol_prompt(ctx: dict[str, Any]) -> str:
 - `stage4_get_workspace`, `stage4_get_queue_summary`, `stage4_read_context`, `stage4_read_file`, `stage4_read_paragraph`：读取当前 section 工作区的 manifest、queue 状态、seed context、已完成输出和单段落草稿。
 - `stage4_write_output`：写回 A 文献分析、B 段落大纲、C section 初稿、C 完成报告。
 - `stage4_write_paragraph`：写回 `P01/P02/...` 单段落草稿。
-- `stage4_append_audit_row`：向证据缺口、补文献、全文请求、MCP 调用日志 CSV 追加记录。
+- `stage4_append_audit_row`：向证据缺口、补文献、全文请求、线上待办、MCP 调用日志 CSV 追加记录。
+- `stage4_upsert_audit_row`：按 key 更新/核销 audit CSV，避免同一个 TODO 同时显示 open 和 resolved。
+- `stage4_write_audit_markdown`：写回白名单审计 Markdown，例如 `LOCAL_AI_TODO.md` 或 `STEP8_EVIDENCE_RESOLUTION_REPORT.md`。
 - `stage4_append_action_log`：追加 `AI_ACTION_LOG.md`。
 - `stage4_accept_supplement_for_draft`：AI 采用补充文献时调用，自动创建 library-ops Zotero 同步 plan。
 - `stage4_request_fulltext_for_draft`：AI 判断需要全文时调用，自动创建 fulltext_fetch plan。
@@ -1085,7 +1637,7 @@ def build_protocol_prompt(ctx: dict[str, Any]) -> str:
 
 ## Stage4 file writeback policy
 
-优先用 Stage4 MCP 文件工具完成写回：
+项目 root 在远端 Mac；本地 AI 不得直接写本机副本。优先用 Stage4 MCP 文件工具完成写回：
 
 ```text
 stage4_write_output(section="{ctx['section']}", output_key="A_literature_analysis", content=...)
@@ -1096,7 +1648,7 @@ stage4_write_output(section="{ctx['section']}", output_key="C_completion_report"
 stage4_refresh_progress(section="{ctx['section']}")
 ```
 
-这些工具只允许读写当前 Stage4 section workspace 中的白名单文件；如果环境设置了 `REVIEWFLOW_STAGE4_WRITE_TOKEN`，写工具需要传入 `auth_token`。
+这些工具只允许读写当前 Stage4 section workspace 中的白名单文件；如果环境设置了 `REVIEWFLOW_STAGE4_WRITE_TOKEN`，写工具需要传入 `auth_token`。禁止绕过这些工具在本机或任意路径写项目文件。
 
 ## Audit file mapping
 
@@ -1104,6 +1656,9 @@ stage4_refresh_progress(section="{ctx['section']}")
 - 证据缺口：`05_audit/evidence_gap_register.csv`
 - 补文献候选：`05_audit/supplement_candidate_register.csv`
 - 全文请求：`05_audit/fulltext_request_register.csv`
+- 线上待本地处理：`05_audit/online_todo_register.csv`
+- Step 8 证据闭环报告：`05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`
+- 本地 AI 待办：`05_audit/LOCAL_AI_TODO.md`
 - 人工复核：`05_audit/human_review_checklist.md`
 
 ## Evidence-use status policy
@@ -1130,7 +1685,7 @@ def _write_dashboard(sec_dir: Path, section: str, title: str, topic: str, select
         "## Current section workflow",
         "",
         "```text",
-        "choose section → generate workspace → A 文献分析 → B 段落大纲 → C 逐段初稿 → refresh article index",
+        "choose section → generate workspace → local MCP autopilot OR online package round-trip → A/B → local evidence resolver → C final draft → refresh article index",
         "```",
         "",
         "## Counts",
@@ -1141,10 +1696,10 @@ def _write_dashboard(sec_dir: Path, section: str, title: str, topic: str, select
         "",
         "## Recommended next action",
         "",
-        f"1. Copy `02_ai_prompts/{prefix}_AI_MASTER_PROMPT.md` to the online/offline AI that can access MCP.",
-        "2. If the AI can see Stage4 MCP tools, let it call `stage4_read_context` first and then write outputs back with `stage4_write_output` / `stage4_write_paragraph`.",
-        "3. Let AI complete A 文献分析 first; save/write it to `03_outputs/07_section_literature_analysis.md`.",
-        "4. Continue B 段落大纲 and C 逐段初稿, updating audit files whenever MCP supplements literature or fulltext.",
+        f"1. Local AI route: copy `02_ai_prompts/{prefix}_AI_MASTER_PROMPT.md`; if remote MCP works, let AI call `stage4_read_context` and write only through MCP into the remote Stage4 root.",
+        f"2. Online AI route: create an online input pack and use `02_ai_prompts/{prefix}_ONLINE_ROUNDTRIP_PROMPT.md`; merge the returned output package into this workspace.",
+        "3. Recommended hybrid: online AI completes A/B and C0 writing brief; local AI/MCP completes Step 8 evidence closure before Step 9 C final paragraph drafting.",
+        "4. Watch `05_audit/LOCAL_AI_TODO.md`, `online_todo_register.csv`, `STEP8_EVIDENCE_RESOLUTION_REPORT.md`, supplement/fulltext registers after every merge.",
         "5. Run `reviewflow-step07 stage4-progress --workspace <this-dir>` or `stage4_refresh_progress` to refresh status.",
         "",
         "## Files to watch",
@@ -1155,6 +1710,9 @@ def _write_dashboard(sec_dir: Path, section: str, title: str, topic: str, select
         "- `05_audit/evidence_gap_register.csv`",
         "- `05_audit/supplement_candidate_register.csv`",
         "- `05_audit/fulltext_request_register.csv`",
+        "- `05_audit/online_todo_register.csv`",
+        "- `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`",
+        "- `05_audit/LOCAL_AI_TODO.md`",
         "- `06_zotero_writeback/zotero_stage4_writeback_plan.jsonl`",
     ]
     (sec_dir / "00_overview" / "STAGE4_DASHBOARD.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1167,11 +1725,25 @@ def _write_progress_markdown(sec_dir: Path, progress: dict[str, Any]) -> None:
         f"Overall: **{progress.get('overall_status')}**",
         f"Updated: {progress.get('updated_at')}",
         "",
+        "## Parsed dashboard",
+        "",
+    ]
+    dashboard = progress.get("dashboard") or {}
+    if dashboard:
+        lines.extend([
+            f"- Output completion: `{dashboard.get('output_completion_bar', '')}` {dashboard.get('output_completion_percent', 0)}%",
+            f"- Attention level: **{dashboard.get('attention_level', 'unknown')}**",
+            f"- Pending queue items: {dashboard.get('pending_total', 0)}",
+        ])
+        for item in dashboard.get("next_actions") or []:
+            lines.append(f"- Next: {item}")
+        lines.append("")
+    lines.extend([
         "## Outputs",
         "",
         "| output | status | file |",
         "|---|---|---|",
-    ]
+    ])
     for name, rel in OUTPUT_TARGETS.items():
         label = OUTPUT_DISPLAY_NAMES.get(name, name)
         lines.append(f"| {label} | {progress.get('outputs', {}).get(name, '')} | `{rel}` |")
@@ -1184,22 +1756,179 @@ def _write_progress_markdown(sec_dir: Path, progress: dict[str, Any]) -> None:
         "",
         "> 规则：AI 在 A/B/C 中决定是否采用补文献。只有 `accepted_for_draft`、`used_in_current_draft` 或 `synced/applied` 可以作为正文证据；`proposed/pending/queued_for_watcher` 只是候选、请求或同步队列状态，不能被当作已读取证据。",
         "",
-        "| queue | total | open/proposed/queued | used/resolved/synced | file |",
-        "|---|---:|---:|---:|---|",
+        "| queue | total | open/proposed/queued | used/resolved/synced | failed/deferred | file |",
+        "|---|---:|---:|---:|---:|---|",
     ])
     ev = queues.get("evidence_gaps") or {}
     sup = queues.get("supplement_candidates") or {}
     ft = queues.get("fulltext_requests") or {}
+    ot = queues.get("online_local_todos") or {}
     zw = queues.get("zotero_writeback") or {}
-    lines.append(f"| 证据缺口 | {ev.get('total', 0)} | {ev.get('open', 0)} | {ev.get('resolved', 0)} | `{ev.get('file', '05_audit/evidence_gap_register.csv')}` |")
-    lines.append(f"| 补文献候选 | {sup.get('total', 0)} | {sup.get('proposed', 0)} | {sup.get('used_in_current_draft_pending_zotero', 0)} used / {sup.get('synced', 0)} synced | `{sup.get('file', '05_audit/supplement_candidate_register.csv')}` |")
-    lines.append(f"| 全文请求 | {ft.get('total', 0)} | {ft.get('pending_or_plan_created', 0)} | {ft.get('used_in_current_draft', 0)} used | `{ft.get('file', '05_audit/fulltext_request_register.csv')}` |")
-    lines.append(f"| Zotero 写回计划 | {zw.get('total', 0)} | {zw.get('pending', 0)} | {zw.get('synced_or_applied', 0)} | `{zw.get('file', '06_zotero_writeback/zotero_stage4_writeback_plan.jsonl')}` |")
+    lines.append(f"| 证据缺口 | {ev.get('total', 0)} | {ev.get('open', 0)} | {ev.get('resolved', 0)} | {ev.get('rejected_or_deferred', 0)} | `{ev.get('file', '05_audit/evidence_gap_register.csv')}` |")
+    lines.append(f"| 补文献候选 | {sup.get('total', 0)} | {sup.get('proposed', 0)} | {sup.get('used_in_current_draft_pending_zotero', 0)} used / {sup.get('synced', 0)} synced | {sup.get('rejected_or_duplicate', 0)} | `{sup.get('file', '05_audit/supplement_candidate_register.csv')}` |")
+    lines.append(f"| 全文请求 | {ft.get('total', 0)} | {ft.get('pending_or_plan_created', 0)} pending / {ft.get('fetched_not_marked_used', 0)} fetched | {ft.get('used_in_current_draft', 0)} used | {ft.get('failed_or_deferred', 0)} | `{ft.get('file', '05_audit/fulltext_request_register.csv')}` |")
+    lines.append(f"| 线上待本地处理 | {ot.get('total', 0)} | {ot.get('open', 0)} | {ot.get('resolved', 0)} resolved | {ot.get('rejected_or_deferred', 0)} | `{ot.get('file', '05_audit/online_todo_register.csv')}` / `{ot.get('markdown_file', '05_audit/LOCAL_AI_TODO.md')}` |")
+    lines.append(f"| Zotero 写回计划 | {zw.get('total', 0)} | {zw.get('pending', 0)} | {zw.get('synced_or_applied', 0)} | {zw.get('rejected_or_deferred', 0)} | `{zw.get('file', '06_zotero_writeback/zotero_stage4_writeback_plan.jsonl')}` |")
+
+    failed_details = (ft.get("failed_details") or [])[:10]
+    if failed_details:
+        lines.extend(["", "## Fulltexts needing manual supply", "", "| request | paragraph | DOI/ref | reason | manual supply instruction |", "|---|---|---|---|---|"])
+        for row in failed_details:
+            lines.append(
+                f"| {_dashboard_cell(row.get('request_id', ''))} | {_dashboard_cell(row.get('paragraph_id', ''))} | "
+                f"{_dashboard_cell(row.get('ref_or_doi', ''))} | {_dashboard_cell(row.get('failure_reason', ''))} | "
+                f"{_dashboard_cell(row.get('manual_supply_instruction', ''))} |"
+            )
+    elif int(ft.get('failed_or_deferred', 0) or 0):
+        lines.extend([
+            "",
+            "## Fulltexts needing manual supply",
+            "",
+            "有全文获取失败或延期项。请打开 `05_audit/fulltext_request_register.csv` 查看 `failure_reason` 和 `manual_supply_instruction`。人工补充时，把 PDF 加入远端 Mac 的 Zotero 条目，或放入远端项目/MCP 可读附件位置；随后让本地 AI 重新读取 PDF text，调用 `stage4_mark_fulltext_used`，再刷新本节进度。",
+        ])
 
     lines.extend(["", "## Audit files", "", "| audit | status | file |", "|---|---|---|"])
     for name, rel in AUDIT_TARGETS.items():
         lines.append(f"| {name} | {progress.get('audit', {}).get(name, '')} | `{rel}` |")
     (sec_dir / "00_overview" / "STAGE4_PROGRESS.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_stage4_dashboard_markdown(sec_dir: Path, progress: dict[str, Any]) -> None:
+    dashboard = progress.get("dashboard") or {}
+    queues = progress.get("queues") or {}
+    manifest = _read_json_object(sec_dir / "stage4_manifest.json")
+    lines = [
+        f"# Stage4 dashboard — {progress.get('section', '')} {progress.get('section_title', '')}",
+        "",
+        f"Updated: {progress.get('updated_at', '')}",
+        f"Workspace: `{sec_dir}`",
+        "",
+        "## At a glance",
+        "",
+        "| signal | value |",
+        "|---|---|",
+        f"| Overall status | **{progress.get('overall_status', '')}** |",
+        f"| Output completion | `{dashboard.get('output_completion_bar', '')}` {dashboard.get('output_completion_percent', 0)}% |",
+        f"| Attention level | **{dashboard.get('attention_level', 'unknown')}** |",
+        f"| Pending queue items | {dashboard.get('pending_total', 0)} |",
+        f"| Seed papers | {manifest.get('selected_count', 0)} selected / {manifest.get('candidate_count', 0)} candidate / {manifest.get('omitted_count', 0)} omitted |",
+        f"| Queue note | {queues.get('attention_text', 'No queue summary available.')} |",
+        "",
+        "## A/B/C board",
+        "",
+        "| phase | status | parsed signal | attention | file |",
+        "|---|---|---|---:|---|",
+    ]
+    for card in dashboard.get("phase_cards") or []:
+        lines.append(
+            f"| {card.get('label', '')} | {card.get('status', '')} | {card.get('summary', '')} | "
+            f"{card.get('attention_count', 0)} | `{card.get('file', '')}` |"
+        )
+
+    lines.extend([
+        "",
+        "## Evidence closure",
+        "",
+        "> Proposed, pending, queued, or online-only evidence is not safe for final draft claims until it is fetched/adopted/used or synced.",
+        "",
+        "| queue | total | open / pending | resolved / used / synced | failed / manual | file |",
+        "|---|---:|---:|---:|---:|---|",
+    ])
+    ev = queues.get("evidence_gaps") or {}
+    sup = queues.get("supplement_candidates") or {}
+    ft = queues.get("fulltext_requests") or {}
+    ot = queues.get("online_local_todos") or {}
+    zw = queues.get("zotero_writeback") or {}
+    lines.append(f"| 证据缺口 | {ev.get('total', 0)} | {ev.get('open', 0)} | {ev.get('resolved', 0)} | {ev.get('rejected_or_deferred', 0)} | `{ev.get('file', '05_audit/evidence_gap_register.csv')}` |")
+    lines.append(f"| 补文献候选 | {sup.get('total', 0)} | {sup.get('proposed', 0)} proposed / {sup.get('accepted_pending_zotero', 0) + sup.get('used_in_current_draft_pending_zotero', 0)} pending sync | {sup.get('synced', 0)} synced | {sup.get('rejected_or_duplicate', 0)} | `{sup.get('file', '05_audit/supplement_candidate_register.csv')}` |")
+    lines.append(f"| 全文请求 | {ft.get('total', 0)} | {ft.get('pending_or_plan_created', 0)} pending / {ft.get('fetched_not_marked_used', 0)} fetched | {ft.get('used_in_current_draft', 0)} used | {ft.get('failed_or_deferred', 0)} | `{ft.get('file', '05_audit/fulltext_request_register.csv')}` |")
+    lines.append(f"| 线上待本地处理 | {ot.get('total', 0)} | {ot.get('open', 0)} | {ot.get('resolved', 0)} | {ot.get('rejected_or_deferred', 0)} | `{ot.get('file', '05_audit/online_todo_register.csv')}` / `{ot.get('markdown_file', '05_audit/LOCAL_AI_TODO.md')}` |")
+    lines.append(f"| Zotero 写回计划 | {zw.get('total', 0)} | {zw.get('pending', 0)} | {zw.get('synced_or_applied', 0)} | {zw.get('rejected_or_deferred', 0)} | `{zw.get('file', '06_zotero_writeback/zotero_stage4_writeback_plan.jsonl')}` |")
+
+    failed_details = (ft.get("failed_details") or [])[:10]
+    if failed_details:
+        lines.extend(["", "## Fulltexts needing manual supply", "", "| request | paragraph | DOI/ref | reason | manual supply instruction |", "|---|---|---|---|---|"])
+        for row in failed_details:
+            lines.append(
+                f"| {_dashboard_cell(row.get('request_id', ''))} | {_dashboard_cell(row.get('paragraph_id', ''))} | "
+                f"{_dashboard_cell(row.get('ref_or_doi', ''))} | {_dashboard_cell(row.get('failure_reason', ''))} | "
+                f"{_dashboard_cell(row.get('manual_supply_instruction', ''))} |"
+            )
+    elif int(ft.get('failed_or_deferred', 0) or 0):
+        lines.extend([
+            "",
+            "## Fulltexts needing manual supply",
+            "",
+            "- 打开 `05_audit/fulltext_request_register.csv`，找到 `status=failed_needs_manual_supply` / `failed` 的行。",
+            "- 优先确认该 DOI 是否为 ScienceDirect/Elsevier；如果是，先让本地 AI/MCP 复查 `sciencedirect_fulltext_by_doi` 或 fulltext queue 是否确实失败。",
+            "- 人工把 PDF 加入远端 Mac 的 Zotero 条目，或放入远端项目/MCP 可读附件位置。不要只放在本地 AI 所在 Mac 的副本目录。",
+            "- 让本地 AI 重新调用 Zotero/PDF text 读取工具，成功后调用 `stage4_mark_fulltext_used` 并 `stage4_refresh_progress`。",
+        ])
+
+    outline = dashboard.get("paragraph_outline") or {}
+    draft = dashboard.get("section_draft") or {}
+    lines.extend([
+        "",
+        "## Paragraph board",
+        "",
+        f"Planned paragraphs: {outline.get('paragraph_count', 0)}; paragraph files: {draft.get('paragraph_files', 0)}; blocked/caveat paragraphs: {draft.get('blocked_paragraphs', 0)} / {draft.get('caveat_paragraphs', 0)}.",
+        "",
+        "| paragraph | title | refs | decision/status | flags | file |",
+        "|---|---|---:|---|---|---|",
+    ])
+    paragraph_rows = _merge_paragraph_dashboard_rows(outline.get("paragraphs") or [], draft.get("paragraphs") or [])
+    if paragraph_rows:
+        for row in paragraph_rows[:40]:
+            lines.append(
+                f"| {_dashboard_cell(row.get('paragraph_id', ''))} | {_dashboard_cell(row.get('title', ''))} | {row.get('ref_count', 0)} | "
+                f"{_dashboard_cell(row.get('status', ''))} | {_dashboard_cell(row.get('flags', ''))} | `{_dashboard_cell(row.get('file', ''))}` |"
+            )
+        if len(paragraph_rows) > 40:
+            lines.append(f"| ... | {len(paragraph_rows) - 40} more paragraphs omitted from dashboard |  |  |  |  |")
+    else:
+        lines.append("| - | No paragraph headings or paragraph files parsed yet. | 0 | - | - | - |")
+
+    checklist = dashboard.get("human_review_checklist") or {}
+    local_todo = dashboard.get("local_todo") or {}
+    action_log = dashboard.get("action_log") or {}
+    lines.extend([
+        "",
+        "## Human review",
+        "",
+        "| item | value |",
+        "|---|---|",
+        f"| Checklist | {checklist.get('checked', 0)} checked / {checklist.get('open', 0)} open / {checklist.get('total', 0)} total |",
+        f"| LOCAL_AI_TODO | {local_todo.get('open', 0)} open / {local_todo.get('done', 0)} done |",
+        f"| AI action log | {action_log.get('rows', 0)} records |",
+        f"| C draft citations | {draft.get('draft_citations', {}).get('re_refs', 0)} RE / {draft.get('draft_citations', {}).get('supp_refs', 0)} SUPP / {draft.get('draft_citations', {}).get('online_supp_refs', 0)} ONLINE_SUPP |",
+        f"| C unresolved markers | {draft.get('unresolved_marker_count', 0)} |",
+    ])
+
+    risk_flags = dashboard.get("risk_flags") or []
+    lines.extend(["", "## Risk flags", ""])
+    if risk_flags:
+        for flag in risk_flags:
+            lines.append(f"- **{flag.get('level', 'review')}**: {flag.get('message', '')}")
+    else:
+        lines.append("- No parsed dashboard risk flags.")
+
+    lines.extend(["", "## Recommended next actions", ""])
+    for i, item in enumerate(dashboard.get("next_actions") or ["Refresh progress after writing A/B/C outputs."], start=1):
+        lines.append(f"{i}. {item}")
+
+    lines.extend([
+        "",
+        "## Source files",
+        "",
+        "- `03_outputs/07_section_literature_analysis.md`",
+        "- `03_outputs/08_paragraph_outline.md`",
+        "- `03_outputs/09_paragraphs/Pxx.md`",
+        "- `03_outputs/09_section_draft.md`",
+        "- `03_outputs/09_section_completion_report.md`",
+        "- `05_audit/human_review_checklist.md`",
+        "- `05_audit/LOCAL_AI_TODO.md`",
+    ])
+    (sec_dir / "00_overview" / "STAGE4_DASHBOARD.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def format_seed_paper(p: dict[str, Any]) -> str:
@@ -1263,8 +1992,563 @@ def _read_jsonl_objects(path: Path) -> list[dict[str, Any]]:
     return out
 
 
+def _read_json_object(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
+def _read_text_if_exists(path: Path) -> str:
+    if not path.exists():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return ""
+
+
+def _is_placeholder_markdown(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return True
+    return PLACEHOLDER_MARKER in stripped and len(stripped) < 500
+
+
+def _analyze_literature_analysis_md(path: Path) -> dict[str, Any]:
+    text = _read_text_if_exists(path)
+    citations = _citation_counts(text)
+    if _is_placeholder_markdown(text):
+        return {
+            "exists": path.exists(),
+            "ref_count": 0,
+            "table_rows": 0,
+            "abstract_sufficient": 0,
+            "needs_pdf": 0,
+            "needs_fulltext": 0,
+            "needs_fulltext_or_pdf": 0,
+            "needs_supplement": 0,
+            "not_suitable": 0,
+            "citation_counts": citations,
+        }
+
+    table_rows = [
+        row for row in _markdown_table_rows(text)
+        if _row_has_any(row, ["ref_id", "编号", "zoterokey", "sufficiency", "action_needed", "evidence_for_section"])
+    ]
+    row_texts = [" ".join(row.values()).lower() for row in table_rows]
+    if row_texts:
+        abstract_sufficient = sum(1 for s in row_texts if "摘要足够" in s or ("abstract" in s and ("sufficient" in s or "enough" in s)))
+        needs_pdf = sum(1 for s in row_texts if "需pdf" in s or "pdf片段" in s or "pdf text" in s or "pdf" in s)
+        needs_fulltext = sum(1 for s in row_texts if "需全文" in s or "需要全文" in s or "fulltext" in s or "full text" in s)
+        needs_fulltext_or_pdf = sum(1 for s in row_texts if "需pdf" in s or "pdf片段" in s or "pdf text" in s or "pdf" in s or "需全文" in s or "需要全文" in s or "fulltext" in s or "full text" in s)
+        needs_supplement = sum(1 for s in row_texts if "需补文献" in s or "补文献" in s or "supplement" in s)
+        not_suitable = sum(1 for s in row_texts if "不适合" in s or "not suitable" in s or "irrelevant" in s)
+    else:
+        abstract_sufficient = len(re.findall(r"摘要足够|abstract\s+(?:is\s+)?(?:sufficient|enough)", text, flags=re.I))
+        needs_pdf = len(re.findall(r"需\s*PDF|PDF\s*片段|pdf\s*text", text, flags=re.I))
+        needs_fulltext = len(re.findall(r"需\s*全文|需要全文|full\s*text|fulltext", text, flags=re.I))
+        needs_fulltext_or_pdf = needs_pdf + needs_fulltext
+        needs_supplement = len(re.findall(r"需\s*补文献|补文献|supplement", text, flags=re.I))
+        not_suitable = len(re.findall(r"不适合|not\s+suitable|irrelevant", text, flags=re.I))
+
+    table_ref_ids = {clean_text(row.get("ref_id") or row.get("编号") or row.get("Ref ID") or "") for row in table_rows}
+    table_ref_ids.discard("")
+    ref_count = max(citations["re_refs"], len(table_ref_ids), len(table_rows))
+    return {
+        "exists": path.exists(),
+        "ref_count": ref_count,
+        "table_rows": len(table_rows),
+        "abstract_sufficient": abstract_sufficient,
+        "needs_pdf": needs_pdf,
+        "needs_fulltext": needs_fulltext,
+        "needs_fulltext_or_pdf": needs_fulltext_or_pdf,
+        "needs_supplement": needs_supplement,
+        "not_suitable": not_suitable,
+        "citation_counts": citations,
+    }
+
+
+def _analyze_paragraph_outline_md(path: Path) -> dict[str, Any]:
+    text = _read_text_if_exists(path)
+    if _is_placeholder_markdown(text):
+        return {
+            "exists": path.exists(),
+            "paragraph_count": 0,
+            "ready_paragraphs": 0,
+            "needs_attention_paragraphs": 0,
+            "paragraphs": [],
+            "citation_counts": _citation_counts(text),
+        }
+
+    paragraphs: list[dict[str, Any]] = []
+    for block in _extract_paragraph_blocks(text):
+        fields = {
+            "core_claim": _extract_bullet_field(block["text"], ["core_claim", "核心主张", "Core claim"]),
+            "supporting_refs": _extract_bullet_field(block["text"], ["supporting_refs", "支撑文献", "Supporting refs"]),
+            "evidence_sufficiency": _extract_bullet_field(block["text"], ["evidence_sufficiency", "证据充分性", "Evidence sufficiency"]),
+            "action_before_writing": _extract_bullet_field(block["text"], ["action_before_writing", "gap_plan", "Action before writing"]),
+            "local_ai_todo_id": _extract_bullet_field(block["text"], ["local_ai_todo_id", "todo_id", "TODO"]),
+        }
+        refs = _citation_counts(block["text"])
+        status = _paragraph_attention_status(" ".join(v for v in fields.values() if v))
+        paragraphs.append(
+            {
+                "paragraph_id": block["paragraph_id"],
+                "title": block["title"],
+                "status": status,
+                "ref_count": refs["total_unique"],
+                "re_refs": refs["re_refs"],
+                "supp_refs": refs["supp_refs"],
+                "online_supp_refs": refs["online_supp_refs"],
+                "core_claim": fields["core_claim"],
+                "evidence_sufficiency": fields["evidence_sufficiency"],
+                "action_before_writing": fields["action_before_writing"],
+                "local_ai_todo_id": fields["local_ai_todo_id"],
+            }
+        )
+    needs_attention = sum(1 for p in paragraphs if p["status"] == "needs_attention")
+    return {
+        "exists": path.exists(),
+        "paragraph_count": len(paragraphs),
+        "ready_paragraphs": sum(1 for p in paragraphs if p["status"] == "ready"),
+        "needs_attention_paragraphs": needs_attention,
+        "paragraphs": paragraphs,
+        "citation_counts": _citation_counts(text),
+    }
+
+
+def _analyze_section_draft_md(sec_dir: Path) -> dict[str, Any]:
+    draft_path = sec_dir / OUTPUT_TARGETS["09_section_draft"]
+    draft_text = _read_text_if_exists(draft_path)
+    draft_citations = _citation_counts("" if _is_placeholder_markdown(draft_text) else draft_text)
+    draft_unresolved = 0 if _is_placeholder_markdown(draft_text) else _count_unresolved_markers(draft_text)
+    paragraphs: list[dict[str, Any]] = []
+    paragraph_dir = sec_dir / "03_outputs" / "09_paragraphs"
+    if paragraph_dir.exists():
+        for path in sorted(paragraph_dir.glob("P*.md")):
+            pid = path.stem.upper()
+            if not _is_real_paragraph_id(pid):
+                continue
+            text = _read_text_if_exists(path)
+            if _is_placeholder_markdown(text):
+                continue
+            decision = _extract_bullet_field(text, ["decision", "Decision", "写作决定"])
+            citations = _citation_counts(text)
+            unresolved = _count_unresolved_markers(text)
+            status = _paragraph_file_status(text, decision)
+            title = _first_markdown_heading(text) or pid
+            flags: list[str] = []
+            if citations["online_supp_refs"]:
+                flags.append("ONLINE_SUPP")
+            if unresolved:
+                flags.append(f"{unresolved} unresolved")
+            if status in {"blocked", "caveat"}:
+                flags.append(status)
+            paragraphs.append(
+                {
+                    "paragraph_id": pid,
+                    "title": title,
+                    "status": status,
+                    "decision": decision,
+                    "ref_count": citations["total_unique"],
+                    "re_refs": citations["re_refs"],
+                    "supp_refs": citations["supp_refs"],
+                    "online_supp_refs": citations["online_supp_refs"],
+                    "unresolved_marker_count": unresolved,
+                    "flags": ", ".join(flags),
+                    "file": str(path.relative_to(sec_dir)),
+                }
+            )
+    return {
+        "exists": draft_path.exists(),
+        "paragraph_files": len(paragraphs),
+        "blocked_paragraphs": sum(1 for p in paragraphs if p["status"] == "blocked"),
+        "caveat_paragraphs": sum(1 for p in paragraphs if p["status"] == "caveat"),
+        "written_paragraphs": sum(1 for p in paragraphs if p["status"] in {"written", "caveat"}),
+        "draft_citations": draft_citations,
+        "unresolved_marker_count": draft_unresolved + sum(int(p["unresolved_marker_count"]) for p in paragraphs),
+        "paragraphs": paragraphs,
+    }
+
+
+def _analyze_completion_report_md(path: Path) -> dict[str, Any]:
+    text = _read_text_if_exists(path)
+    if _is_placeholder_markdown(text):
+        text = ""
+    return {
+        "exists": path.exists(),
+        "citation_counts": _citation_counts(text),
+        "human_review_mentions": len(re.findall(r"人工核查|人工审查|human\s+review|needs_review|需核查|待核查", text, flags=re.I)),
+        "unresolved_marker_count": _count_unresolved_markers(text),
+    }
+
+
+def _analyze_checklist_md(path: Path) -> dict[str, Any]:
+    text = _read_text_if_exists(path)
+    matches = list(re.finditer(r"(?im)^\s*[-*]\s*\[([ xX])\]\s*(.+?)\s*$", text))
+    open_items = [clean_text(m.group(2)) for m in matches if m.group(1).strip().lower() != "x"]
+    checked = sum(1 for m in matches if m.group(1).strip().lower() == "x")
+    return {
+        "exists": path.exists(),
+        "total": len(matches),
+        "checked": checked,
+        "open": len(open_items),
+        "open_items": open_items[:8],
+    }
+
+
+def _analyze_local_todo_md(path: Path) -> dict[str, Any]:
+    text = _read_text_if_exists(path)
+    if not text.strip():
+        return {"exists": path.exists(), "total": 0, "open": 0, "done": 0, "open_items": []}
+    imported = re.split(r"(?im)^##\s+Imported TODOs\s*$", text, maxsplit=1)
+    body = imported[1] if len(imported) > 1 else text
+    checkbox_matches = list(re.finditer(r"(?im)^\s*[-*]\s*\[([ xX])\]\s*(.+?)\s*$", body))
+    if checkbox_matches:
+        open_items = [clean_text(m.group(2)) for m in checkbox_matches if m.group(1).strip().lower() != "x"]
+        done = sum(1 for m in checkbox_matches if m.group(1).strip().lower() == "x")
+        return {"exists": path.exists(), "total": len(checkbox_matches), "open": len(open_items), "done": done, "open_items": open_items[:8]}
+    bullets = [
+        clean_text(re.sub(r"^\s*[-*]\s+", "", line))
+        for line in body.splitlines()
+        if re.match(r"^\s*[-*]\s+\S", line)
+    ]
+    bullets = [b for b in bullets if b and "等待线上输出包" not in b and "Typical TODO" not in b]
+    waiting_only = "等待线上输出包" in body and not bullets
+    return {
+        "exists": path.exists(),
+        "total": 0 if waiting_only else len(bullets),
+        "open": 0 if waiting_only else len(bullets),
+        "done": 0,
+        "open_items": bullets[:8],
+    }
+
+
+def _analyze_action_log_md(path: Path) -> dict[str, Any]:
+    text = _read_text_if_exists(path)
+    return {"exists": path.exists(), "rows": len(_markdown_table_rows(text))}
+
+
+def _markdown_table_rows(text: str) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines) - 1:
+        if "|" not in lines[i] or "|" not in lines[i + 1] or not _is_markdown_separator_row(lines[i + 1]):
+            i += 1
+            continue
+        headers = _split_markdown_table_line(lines[i])
+        j = i + 2
+        while j < len(lines) and "|" in lines[j] and lines[j].strip():
+            if not _is_markdown_separator_row(lines[j]):
+                cells = _split_markdown_table_line(lines[j])
+                row = {headers[k]: cells[k] if k < len(cells) else "" for k in range(len(headers))}
+                rows.append(row)
+            j += 1
+        i = j
+    return rows
+
+
+def _split_markdown_table_line(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [clean_text(cell) for cell in stripped.split("|")]
+
+
+def _is_markdown_separator_row(line: str) -> bool:
+    stripped = line.strip().strip("|").strip()
+    return bool(stripped) and all(ch in "-:| " for ch in stripped)
+
+
+def _row_has_any(row: dict[str, str], keys: list[str]) -> bool:
+    lower_keys = {clean_text(k).lower().replace(" ", "_") for k in row}
+    return any(key.lower().replace(" ", "_") in lower_keys for key in keys)
+
+
+def _extract_paragraph_blocks(text: str) -> list[dict[str, str]]:
+    pattern = re.compile(r"(?im)^\s*#{1,6}\s*(P\d{1,3})\b\s*[:：\-—]?\s*(.*?)\s*$")
+    matches = list(pattern.finditer(text))
+    blocks: list[dict[str, str]] = []
+    for idx, match in enumerate(matches):
+        pid = match.group(1).upper()
+        if not _is_real_paragraph_id(pid):
+            continue
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        blocks.append({"paragraph_id": pid, "title": clean_text(match.group(2)) or pid, "text": text[match.start():end]})
+    return blocks
+
+
+def _extract_bullet_field(text: str, names: list[str]) -> str:
+    for name in names:
+        match = re.search(rf"(?im)^\s*[-*]\s*{re.escape(name)}\s*[:：]\s*(.+?)\s*$", text)
+        if match:
+            return clean_text(match.group(1))
+    return ""
+
+
+def _paragraph_attention_status(signal: str) -> str:
+    s = clean_text(signal).lower()
+    if not s:
+        return "planned"
+    attention_tokens = [
+        "needs",
+        "weak",
+        "insufficient",
+        "pause",
+        "todo",
+        "gap",
+        "missing",
+        "fulltext",
+        "supplement",
+        "缺口",
+        "不足",
+        "待",
+        "需全文",
+        "需补",
+        "需本地",
+    ]
+    if any(token in s for token in attention_tokens):
+        if "sufficient" in s and not any(token in s for token in ["needs", "weak", "insufficient", "pause", "gap", "missing"]):
+            return "ready"
+        return "needs_attention"
+    if any(token in s for token in ["sufficient", "ready", "write", "充足", "摘要足够"]):
+        return "ready"
+    return "planned"
+
+
+def _paragraph_file_status(text: str, decision: str) -> str:
+    s = f"{decision}\n{text[:1200]}".lower()
+    if any(token in s for token in ["pause_for_evidence", "pause_for_local_evidence", "blocked", "不能写", "暂停"]):
+        return "blocked"
+    if "write_with_caveat" in s or "caveat" in s or "带保留" in s:
+        return "caveat"
+    if "## draft paragraph" in s or "draft paragraph" in s or "正文" in s:
+        return "written"
+    return "written" if len(text.strip()) > 200 else "in_progress"
+
+
+def _first_markdown_heading(text: str) -> str:
+    match = re.search(r"(?m)^\s*#{1,6}\s+(.+?)\s*$", text)
+    return clean_text(match.group(1)) if match else ""
+
+
+def _citation_counts(text: str) -> dict[str, int]:
+    re_refs = {m.group(0).upper() for m in re.finditer(r"\bRE\d{3,}\b", text, flags=re.I)}
+    supp_refs = {m.group(0) for m in re.finditer(r"\[SUPP:[^\]]+\]", text, flags=re.I)}
+    online_supp_refs = {m.group(0) for m in re.finditer(r"\[ONLINE_SUPP:[^\]]+\]", text, flags=re.I)}
+    return {
+        "re_refs": len(re_refs),
+        "supp_refs": len(supp_refs),
+        "online_supp_refs": len(online_supp_refs),
+        "total_unique": len(re_refs) + len(supp_refs) + len(online_supp_refs),
+    }
+
+
+def _count_unresolved_markers(text: str) -> int:
+    markers = [
+        r"\[ONLINE_SUPP:[^\]]+\]",
+        r"\bTODO\b",
+        r"\bTBD\b",
+        r"\bFIXME\b",
+        r"\?\?\?",
+        r"pause_for_[a-z_]+",
+        r"needs_local_[a-z_]+",
+        r"待核查",
+        r"未核实",
+        r"待处理",
+        r"需本地",
+        r"需全文",
+    ]
+    return sum(len(re.findall(pattern, text, flags=re.I)) for pattern in markers)
+
+
+def _output_completion_percent(output_status: dict[str, str]) -> int:
+    weights = {"done": 1.0, "in_progress": 0.5, "not_started": 0.0, "missing": 0.0}
+    if not OUTPUT_TARGETS:
+        return 0
+    score = sum(weights.get(output_status.get(name, ""), 0.0) for name in OUTPUT_TARGETS)
+    return int(round(score / len(OUTPUT_TARGETS) * 100))
+
+
+def _ascii_progress_bar(percent: int, width: int = 12) -> str:
+    bounded = max(0, min(100, int(percent)))
+    filled = int(round(width * bounded / 100))
+    return "[" + ("#" * filled) + ("-" * (width - filled)) + "]"
+
+
+def _stage4_dashboard_risk_flags(
+    *,
+    output_status: dict[str, str],
+    queue_summary: dict[str, Any],
+    a_review: dict[str, Any],
+    b_review: dict[str, Any],
+    c_review: dict[str, Any],
+    checklist: dict[str, Any],
+    local_todo: dict[str, Any],
+) -> list[dict[str, str]]:
+    flags: list[dict[str, str]] = []
+    pending = queue_summary.get("pending_work") or {}
+    if any(int(v or 0) for v in pending.values()):
+        flags.append({"level": "blocked", "message": queue_summary.get("attention_text", "仍有证据/全文/Zotero 队列待处理。")})
+    if int(pending.get("failed_fulltext_manual_supply", 0) or 0):
+        flags.append({"level": "blocked", "message": f"{pending.get('failed_fulltext_manual_supply', 0)} 个全文自动获取失败，需要人工在远端 Zotero/MCP 可读位置补 PDF。"})
+    failed_ft = int((queue_summary.get("fulltext_requests") or {}).get("failed_or_deferred", 0) or 0)
+    if failed_ft:
+        flags.append({"level": "blocked", "message": f"有 {failed_ft} 个全文获取失败/需人工补充；请查看 fulltext_request_register.csv 的 failure_reason 和 manual_supply_instruction。"})
+    if a_review.get("needs_fulltext_or_pdf", 0):
+        flags.append({"level": "review", "message": f"A 文献分析中有 {a_review['needs_fulltext_or_pdf']} 个全文/PDF 需求。"})
+    if a_review.get("needs_supplement", 0):
+        flags.append({"level": "review", "message": f"A 文献分析中有 {a_review['needs_supplement']} 个补文献需求。"})
+    if b_review.get("needs_attention_paragraphs", 0):
+        flags.append({"level": "review", "message": f"B 段落大纲中有 {b_review['needs_attention_paragraphs']} 个段落仍需证据处理。"})
+    online_refs = (c_review.get("draft_citations") or {}).get("online_supp_refs", 0)
+    if online_refs:
+        flags.append({"level": "blocked", "message": f"C 初稿仍含 {online_refs} 个 ONLINE_SUPP 引用，需要本地 MCP/Zotero 闭环。"})
+    if c_review.get("blocked_paragraphs", 0):
+        flags.append({"level": "blocked", "message": f"{c_review['blocked_paragraphs']} 个段落文件处于 pause/blocked 状态。"})
+    if c_review.get("unresolved_marker_count", 0):
+        flags.append({"level": "review", "message": f"C 输出中解析到 {c_review['unresolved_marker_count']} 个 TODO/待核查/需本地 等未闭环标记。"})
+    if output_status.get("09_section_draft") == "done" and (c_review.get("draft_citations") or {}).get("total_unique", 0) == 0:
+        flags.append({"level": "blocked", "message": "C 初稿已标记 done，但没有解析到 [REXXX] / [SUPP:*] 引用。"})
+    if local_todo.get("open", 0):
+        flags.append({"level": "blocked", "message": f"LOCAL_AI_TODO.md 中还有 {local_todo['open']} 个待办。"})
+    if checklist.get("open", 0) and output_status.get("09_section_draft") == "done":
+        flags.append({"level": "review", "message": f"人工审查 checklist 还有 {checklist['open']} 项未勾选。"})
+    return flags
+
+
+def _stage4_dashboard_next_actions(
+    output_status: dict[str, str],
+    queue_summary: dict[str, Any],
+    a_review: dict[str, Any],
+    b_review: dict[str, Any],
+    c_review: dict[str, Any],
+    checklist: dict[str, Any],
+    local_todo: dict[str, Any],
+) -> list[str]:
+    actions: list[str] = []
+    pending = queue_summary.get("pending_work") or {}
+    if output_status.get("07_section_literature_analysis") != "done":
+        actions.append("完成或写回 A 文献分析，并刷新本节进度。")
+    if output_status.get("08_paragraph_outline") != "done":
+        actions.append("基于 A 输出生成 B 段落大纲，明确每段 supporting_refs 和 evidence_sufficiency。")
+    if int(pending.get("pending_online_local_todos", 0) or 0) or local_todo.get("open", 0):
+        actions.append("先处理 LOCAL_AI_TODO / online_todo_register 中的线上待本地事项。")
+    if int(pending.get("failed_fulltext_manual_supply", pending.get("failed_fulltext_requests", 0)) or 0):
+        actions.append("处理全文获取失败项：按 fulltext_request_register.csv 的 manual_supply_instruction 人工补充远端 Zotero/PDF，然后标记 used_in_current_draft。")
+    if int(pending.get("pending_fulltext_requests", 0) or 0) or a_review.get("needs_fulltext_or_pdf", 0):
+        actions.append("执行或核销全文/PDF 请求；ScienceDirect 先走 MCP/API，实际读到后标记 used_in_current_draft。")
+    if int(pending.get("proposed_supplements", 0) or 0) or a_review.get("needs_supplement", 0):
+        actions.append("对补文献候选做 adopt/reject/defer 判断，采用的候选进入 Zotero 同步队列。")
+    if b_review.get("needs_attention_paragraphs", 0) or c_review.get("blocked_paragraphs", 0):
+        actions.append("回到段落级证据检查，解除 weak/pause/blocked 段落后再写 C。")
+    if output_status.get("09_section_draft") != "done":
+        actions.append("逐段写入 Pxx.md，合并为 09_section_draft.md。")
+    if output_status.get("09_completion_report") != "done":
+        actions.append("补 09_section_completion_report.md，列出每段文献、待核查事实、全文请求和 Zotero 写回计划。")
+    if output_status.get("09_section_draft") == "done" and checklist.get("open", 0):
+        actions.append("按 human_review_checklist.md 完成人工终审并勾选。")
+    if not actions:
+        actions.append("本节 dashboard 已无解析出的阻塞项，可进入人工终审归档或下一节。")
+    return actions[:6]
+
+
+def _merge_paragraph_dashboard_rows(outline_rows: list[dict[str, Any]], draft_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for row in outline_rows:
+        pid = clean_text(row.get("paragraph_id", "")).upper()
+        if not pid:
+            continue
+        merged[pid] = {
+            "paragraph_id": pid,
+            "title": row.get("title", ""),
+            "ref_count": row.get("ref_count", 0),
+            "status": row.get("status", "planned"),
+            "flags": row.get("action_before_writing", ""),
+            "file": "",
+        }
+    for row in draft_rows:
+        pid = clean_text(row.get("paragraph_id", "")).upper()
+        if not pid:
+            continue
+        base = merged.setdefault(pid, {"paragraph_id": pid, "title": "", "ref_count": 0, "status": "", "flags": "", "file": ""})
+        base["title"] = row.get("title") or base.get("title", "")
+        base["ref_count"] = max(int(base.get("ref_count") or 0), int(row.get("ref_count") or 0))
+        base["status"] = row.get("status") or base.get("status", "")
+        base["flags"] = row.get("flags") or base.get("flags", "")
+        base["file"] = row.get("file") or base.get("file", "")
+    return [merged[key] for key in sorted(merged, key=_paragraph_sort_key)]
+
+
+def _paragraph_sort_key(pid: str) -> tuple[int, str]:
+    match = re.search(r"\d+", pid)
+    return (int(match.group(0)) if match else 9999, pid)
+
+
+def _is_real_paragraph_id(pid: str) -> bool:
+    return bool(re.fullmatch(r"P\d{1,3}", clean_text(pid).upper()))
+
+
+def _dashboard_cell(value: Any, max_len: int = 120) -> str:
+    text = clean_text(value).replace("|", " / ")
+    if len(text) > max_len:
+        text = text[: max_len - 3].rstrip() + "..."
+    return text
+
+
 def _library_ops_root_for_status() -> Path:
     return Path(os.environ.get("REVIEWFLOW_PLAN_QUEUE_DIR") or "runs/library_ops_queue").expanduser().resolve()
+
+
+def _library_ops_status_payload(plan_id: Any) -> dict[str, Any]:
+    """Return library-ops status JSON for dashboard diagnostics, if present."""
+    pid = clean_text(plan_id)
+    if not pid:
+        return {}
+    root = _library_ops_root_for_status()
+    candidates = [
+        root / "processed" / f"{pid}.json.status.json",
+        root / "failed" / f"{pid}.json.status.json",
+        root / "in_progress" / f"{pid}.json.status.json",
+        root / "plans" / f"{pid}.json.status.json",
+    ]
+    for path in candidates:
+        if path.exists():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                return {}
+            return payload if isinstance(payload, dict) else {}
+    return {}
+
+
+def _library_ops_execution_report(plan_id: Any) -> dict[str, Any]:
+    """Return library-ops execution report/error JSON for dashboard diagnostics."""
+    pid = clean_text(plan_id)
+    if not pid:
+        return {}
+    root = _library_ops_root_for_status()
+    candidates = [
+        root / "executions" / pid / "execution_report.json",
+        root / "executions" / pid / "execution_error.json",
+        root / "executions" / f"{pid}.json" / "execution_report.json",
+        root / "executions" / f"{pid}.json" / "execution_error.json",
+    ]
+    for path in candidates:
+        if path.exists():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                return {}
+            return payload if isinstance(payload, dict) else {}
+    return {}
 
 
 def _library_ops_effective_status(plan_id: Any) -> str:
