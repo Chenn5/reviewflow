@@ -476,6 +476,7 @@ final class ReviewFlowModel: ObservableObject {
         appendLog("ReviewFlow Mac 已启动。项目目录：\(root)")
         appendLog("机器级环境文件：\(Self.sharedEnvLocalPath())；浏览器 profile 默认：\(FulltextBrowserSettings.defaultBrowserProfileDir())。")
         appendLog("Research MCP 默认：local=\(mcp.localHost):\(mcp.localPort)，remote=\(mcp.remoteHost):\(mcp.remotePort)，ssh-reverse=\(mcp.remoteSSHTunnelHost) \(mcp.remoteSSHTunnelBindHost):\(mcp.remoteSSHTunnelBindPort)")
+        syncSharedEnvLocalForAppSettings(workspaceRoot: root, showLog: false)
         if migratedRemoteMCP {
             appendLog("已将远程 MCP 默认网络从 WireGuard 迁移为 SSH 反向隧道。")
             savePersistedSettings(showLog: false)
@@ -512,6 +513,7 @@ final class ReviewFlowModel: ObservableObject {
         do {
             let data = try JSONEncoder().encode(payload)
             UserDefaults.standard.set(data, forKey: settingsDefaultsKey)
+            syncSharedEnvLocalForAppSettings(showLog: false)
             if showLog {
                 appendLog("设置已保存。")
             }
@@ -863,9 +865,13 @@ STEP06_FULL_RESULT.csv
 
 
     func stage4WorkspaceDir() -> String {
-        let root = material.stage4OutDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "runs/stage4_sections" : material.stage4OutDir
+        let root = stage4RootForMCP(workspaceRoot: section.projectRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : section.projectRoot)
         let section = material.targetSection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "2.1" : material.targetSection
         return pathJoin(root, stage4SectionSlug(section))
+    }
+
+    func stage4RootDir() -> String {
+        stage4RootForMCP(workspaceRoot: section.projectRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : section.projectRoot)
     }
 
     func makeStage4Workspace(allSections: Bool = false) {
@@ -1423,7 +1429,7 @@ STEP06_FULL_RESULT.csv
         }
         let section = material.targetSection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "2.1" : material.targetSection.trimmingCharacters(in: .whitespacesAndNewlines)
         let workspace = stage4WorkspaceDir()
-        let root = material.stage4OutDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "runs/stage4_sections" : material.stage4OutDir
+        let root = stage4RootDir()
         let stepLabel = marker.contains("LOCAL_EVIDENCE") ? "Step 8 evidence closure" : marker.contains("09_PARAGRAPH") ? "Step 9 paragraph writing" : "Stage4 collaboration"
         let override = """
         # ReviewFlow app route override — \(route)
@@ -1541,6 +1547,7 @@ STEP06_FULL_RESULT.csv
     }
 
     func copyLocalMCPCommand() {
+        syncSharedEnvLocalForAppSettings(showLog: false)
         let text = mcpShellCommand(profile: "local", transport: mcp.localTransport, host: mcp.localHost, port: mcp.localPort)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -1548,6 +1555,7 @@ STEP06_FULL_RESULT.csv
     }
 
     func copyRemoteMCPCommand() {
+        syncSharedEnvLocalForAppSettings(showLog: false)
         var parts = [
             mcpShellCommand(profile: "public", transport: mcp.remoteTransport, host: mcp.remoteHost, port: mcp.remotePort, includeWriteTokenHint: true)
         ]
@@ -1908,6 +1916,7 @@ STEP06_FULL_RESULT.csv
         let label = isRemote ? "远程 MCP" : "本地 MCP"
         let stage4Root = stage4RootForMCP(workspaceRoot: root)
         let queueRoot = libraryOpsQueueRoot(workspaceRoot: root)
+        syncSharedEnvLocalForAppSettings(workspaceRoot: root, showLog: false)
         let sectionCode = material.targetSection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "2.1" : material.targetSection
         let currentStage4Manifest = pathJoin(pathJoin(stage4Root, stage4SectionSlug(sectionCode)), "stage4_manifest.json")
         let command = mcpShellCommand(profile: profile, transport: transport, host: host, port: port, includeWriteTokenHint: isRemote)
@@ -2605,6 +2614,7 @@ STEP06_FULL_RESULT.csv
         }
         let root = inferProjectRoot()
         section.projectRoot = root
+        syncSharedEnvLocalForAppSettings(workspaceRoot: root, showLog: false)
         let backend = backendRoot(forWorkspaceRoot: root)
         let python = pythonExecutable(workspaceRoot: root, backendRoot: backend)
         let env = reviewFlowEnvironment(workspaceRoot: root, backendRoot: backend, extraEnvironment: extraEnvironment)
@@ -2929,9 +2939,65 @@ STEP06_FULL_RESULT.csv
             .path
     }
 
+    private func syncSharedEnvLocalForAppSettings(workspaceRoot: String? = nil, showLog: Bool = false) {
+        let root = workspaceRoot ?? inferProjectRoot()
+        let updates = [
+            "REVIEWFLOW_STAGE4_ROOT": stage4RootForMCP(workspaceRoot: root),
+            "REVIEWFLOW_PLAN_QUEUE_DIR": libraryOpsQueueRoot(workspaceRoot: root)
+        ]
+        do {
+            try upsertSharedEnvLocal(updates)
+            if showLog {
+                appendLog("已同步 app 设置到 \(Self.sharedEnvLocalPath())：REVIEWFLOW_STAGE4_ROOT=\(updates["REVIEWFLOW_STAGE4_ROOT"] ?? "")")
+            }
+        } catch {
+            appendLog("WARNING: 无法同步 app 设置到 \(Self.sharedEnvLocalPath())：\(error.localizedDescription)")
+        }
+    }
+
+    private func upsertSharedEnvLocal(_ updates: [String: String]) throws {
+        let url = URL(fileURLWithPath: Self.sharedEnvLocalPath())
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        var lines = existing.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if lines.last == "" {
+            lines.removeLast()
+        }
+        var seen = Set<String>()
+        for index in lines.indices {
+            guard let key = dotenvAssignmentKey(lines[index]), let value = updates[key] else { continue }
+            lines[index] = sharedEnvAssignmentLine(key: key, value: value)
+            seen.insert(key)
+        }
+        for key in ["REVIEWFLOW_STAGE4_ROOT", "REVIEWFLOW_PLAN_QUEUE_DIR"] {
+            guard let value = updates[key], !seen.contains(key) else { continue }
+            lines.append(sharedEnvAssignmentLine(key: key, value: value))
+        }
+        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func dotenvAssignmentKey(_ rawLine: String) -> String? {
+        var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line.isEmpty || line.hasPrefix("#") { return nil }
+        if line.hasPrefix("export ") {
+            line.removeFirst("export ".count)
+            line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let equal = line.firstIndex(of: "=") else { return nil }
+        let key = String(line[..<equal]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard key.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil else { return nil }
+        return key
+    }
+
+    private func sharedEnvAssignmentLine(key: String, value: String) -> String {
+        "export \(key)=\(shellQuote(value))"
+    }
+
     private func reviewFlowEnvironment(workspaceRoot: String, backendRoot: String, extraEnvironment: [String: String]) -> [String: String] {
         var env = dotenvEnvironment(path: Self.sharedEnvLocalPath())
         for (key, value) in extraEnvironment { env[key] = value }
+        env["REVIEWFLOW_STAGE4_ROOT"] = stage4RootForMCP(workspaceRoot: workspaceRoot)
+        env["REVIEWFLOW_PLAN_QUEUE_DIR"] = libraryOpsQueueRoot(workspaceRoot: workspaceRoot)
         let srcPath = URL(fileURLWithPath: backendRoot).appendingPathComponent("src").standardizedFileURL.path
         if let existing = env["PYTHONPATH"], !existing.isEmpty {
             env["PYTHONPATH"] = "\(srcPath):\(existing)"

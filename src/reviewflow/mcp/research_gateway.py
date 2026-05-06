@@ -204,7 +204,7 @@ def _stage4_error_payload(tool: str, exc: Exception, *, section: str = "") -> di
         "next_steps": [
             "Check status().stage4_workspace.stage4_root and stage4_root_exists.",
             "Call stage4_list_sections() and pass exactly the returned section value, such as section=\"2.1\".",
-            "If stage4_root_exists is false, restart the MCP server with REVIEWFLOW_STAGE4_ROOT pointing to the remote runs/stage4_sections directory.",
+            "If stage4_root_exists is false, verify the macOS app's 章节初稿根目录 and restart the MCP server; terminal users can set REVIEWFLOW_STAGE4_ROOT directly.",
             "If a section workspace is missing, generate it first with reviewflow-step07 make-stage4-workspace.",
         ],
     }
@@ -607,7 +607,7 @@ def create_server(profile: str = "local"):
 
     @mcp.tool()
     async def stage4_list_sections() -> dict[str, Any]:
-        """List Stage4 section workspaces under REVIEWFLOW_STAGE4_ROOT (default: runs/stage4_sections)."""
+        """List Stage4 section workspaces under the app-synced/REVIEWFLOW_STAGE4_ROOT Stage4 root."""
         return _mcp_ok({"stage4": stage4_status_summary(), "sections": _safe_stage4_sections_for_error(limit=200)})
 
     @mcp.tool()

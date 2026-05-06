@@ -1242,7 +1242,7 @@ struct Stage4WorkspacePane: View {
                         Button("刷新本节") { model.refreshStage4Progress() }
                         Button("刷新整篇") { model.refreshStage4Index() }
                         Button("打开工作区") { model.openURLFromPath(model.stage4WorkspaceDir()) }
-                        Button("打开整篇进度表") { model.openURLFromPath(model.material.stage4OutDir + "/stage4_sections_index.csv") }
+                        Button("打开整篇进度表") { model.openURLFromPath(model.stage4RootDir() + "/stage4_sections_index.csv") }
                     }
                 }
             }
@@ -1380,7 +1380,7 @@ struct Stage4ReviewPane: View {
                     Button("刷新本节进度") { model.refreshStage4Progress() }
                     Button("打开 Dashboard") { model.openURLFromPath(model.stage4WorkspaceDir() + "/00_overview/STAGE4_DASHBOARD.md") }
                     Button("打开 Progress") { model.openURLFromPath(model.stage4WorkspaceDir() + "/00_overview/STAGE4_PROGRESS.md") }
-                    Button("打开整篇进度表") { model.openURLFromPath(model.material.stage4OutDir + "/stage4_sections_index.csv") }
+                    Button("打开整篇进度表") { model.openURLFromPath(model.stage4RootDir() + "/stage4_sections_index.csv") }
                 }
                 Text(model.stage4DashboardStatus)
                     .font(.system(.callout, design: .monospaced))

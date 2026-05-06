@@ -26,6 +26,8 @@ from reviewflow.step07.stage4_mcp_io import (
     read_stage4_context,
     read_stage4_paragraph,
     refresh_stage4_section_progress,
+    stage4_root,
+    stage4_status_summary,
     write_stage4_output,
     write_stage4_paragraph,
 )
@@ -66,6 +68,33 @@ class Stage4McpIoTest(unittest.TestCase):
         os.environ["REVIEWFLOW_STAGE4_ROOT"] = str(out)
         result = make_stage4_workspace(outline, library, classification, out, section="2.1", target_collection="Demo Collection")
         return result.section_dir
+
+    def test_stage4_root_reads_shared_env_when_process_env_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            old_home = os.environ.get("HOME")
+            old_stage4_root = os.environ.pop("REVIEWFLOW_STAGE4_ROOT", None)
+            try:
+                home = Path(td) / "home"
+                env_dir = home / ".reviewflow"
+                env_dir.mkdir(parents=True)
+                expected = Path(td) / "app_selected_stage4_sections"
+                (env_dir / ".env.local").write_text(f"export REVIEWFLOW_STAGE4_ROOT='{expected}'\n", encoding="utf-8")
+                os.environ["HOME"] = str(home)
+
+                summary = stage4_status_summary()
+                self.assertEqual(stage4_root(), expected.resolve())
+                self.assertEqual(summary["stage4_root"], str(expected.resolve()))
+                self.assertEqual(summary["stage4_root_raw"], str(expected))
+                self.assertIn("shared_env:", summary["stage4_root_source"])
+            finally:
+                if old_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old_home
+                if old_stage4_root is None:
+                    os.environ.pop("REVIEWFLOW_STAGE4_ROOT", None)
+                else:
+                    os.environ["REVIEWFLOW_STAGE4_ROOT"] = old_stage4_root
 
     def test_stage4_mcp_io_writes_only_whitelisted_workspace_files(self) -> None:
         with tempfile.TemporaryDirectory() as td:

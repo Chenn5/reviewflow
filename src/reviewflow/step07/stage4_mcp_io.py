@@ -84,16 +84,57 @@ ZOTERO_WRITEBACK_TARGETS = {
 }
 
 
+def _shared_env_local() -> Path:
+    return Path.home() / ".reviewflow" / ".env.local"
+
+
+def _shared_env_value(key: str) -> str:
+    shared_env = _shared_env_local()
+    try:
+        text = shared_env.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        found, value = line.split("=", 1)
+        if found.strip() != key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        return value.strip()
+    return ""
+
+
+def _stage4_root_setting() -> tuple[str, str]:
+    raw = (os.environ.get("REVIEWFLOW_STAGE4_ROOT") or "").strip()
+    if raw:
+        return raw, "process_env:REVIEWFLOW_STAGE4_ROOT"
+    raw = _shared_env_value("REVIEWFLOW_STAGE4_ROOT")
+    if raw:
+        return raw, f"shared_env:{_shared_env_local()}"
+    return DEFAULT_STAGE4_ROOT, "default"
+
+
 def stage4_root() -> Path:
-    raw = os.environ.get("REVIEWFLOW_STAGE4_ROOT") or DEFAULT_STAGE4_ROOT
+    raw, _source = _stage4_root_setting()
     return Path(raw).expanduser().resolve()
 
 
 def stage4_status_summary() -> dict[str, Any]:
     root = stage4_root()
+    raw_root, root_source = _stage4_root_setting()
     token_configured = bool(os.environ.get("REVIEWFLOW_STAGE4_WRITE_TOKEN"))
     return {
         "stage4_root": str(root),
+        "stage4_root_raw": raw_root,
+        "stage4_root_source": root_source,
         "stage4_root_exists": root.exists(),
         "write_tools_available": True,
         "write_token_configured": token_configured,
