@@ -714,7 +714,7 @@ def _build_evidence_closure_todo_rows(
 
     for obj in writeback_rows:
         plan_id = clean_text(obj.get("library_ops_plan_id") or obj.get("plan_id") or obj.get("zotero_plan_id") or "")
-        plan_status = _library_ops_effective_status(plan_id) if plan_id else ""
+        plan_status = _writeback_effective_status(obj, supplement_rows, fulltext_rows)
         qstatus = _queue_status(obj.get("status", ""))
         status = "resolved" if plan_status in {"synced", "applied"} or qstatus == "resolved" else ("closed_rejected_or_deferred" if plan_status == "failed" or qstatus == "rejected" else "open")
         add(
@@ -728,7 +728,7 @@ def _build_evidence_closure_todo_rows(
             required_path="library_ops_watcher_or_manual_zotero_writeback",
             blocking_level=clean_text(obj.get("blocking_level", "")),
             status=status,
-            resolved_by="watcher" if plan_status in {"synced", "applied"} else "",
+            resolved_by="watcher_or_verified_register" if plan_status in {"synced", "applied"} else "",
             related_plan_id=plan_id,
             evidence_state=plan_status or clean_text(obj.get("status", "")),
             next_action="等待 watcher 自动写回 Zotero；若失败则人工在远端 Zotero 应用标签/笔记后登记。",
@@ -822,7 +822,7 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
     writeback_synced: list[dict[str, Any]] = []
     writeback_rejected: list[dict[str, Any]] = []
     for obj in writeback_rows:
-        plan_status = _library_ops_effective_status(obj.get("library_ops_plan_id") or obj.get("plan_id") or obj.get("zotero_plan_id") or "")
+        plan_status = _writeback_effective_status(obj, supplement_rows, fulltext_rows)
         status = _queue_status(obj.get("status", ""))
         if plan_status in {"synced", "applied"} or status == "resolved":
             writeback_synced.append(obj)
@@ -3483,6 +3483,88 @@ def _library_ops_execution_report(plan_id: Any) -> dict[str, Any]:
                 return {}
             return payload if isinstance(payload, dict) else {}
     return {}
+
+
+def _normalize_stage4_match_value(value: Any) -> str:
+    text = clean_text(value).lower()
+    text = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _writeback_target_fields(obj: dict[str, Any]) -> dict[str, str]:
+    target = obj.get("target")
+    target_obj = target if isinstance(target, dict) else {}
+    return {
+        "doi": clean_text(obj.get("doi") or target_obj.get("doi") or ""),
+        "zotero_key": clean_text(obj.get("zotero_key") or target_obj.get("zotero_key") or ""),
+        "title": clean_text(obj.get("title") or target_obj.get("title") or ""),
+    }
+
+
+def _writeback_matches_register_row(obj: dict[str, Any], row: dict[str, str]) -> bool:
+    fields = _writeback_target_fields(obj)
+    obj_doi = _normalize_stage4_match_value(fields.get("doi", ""))
+    row_doi = _normalize_stage4_match_value(row.get("doi") or row.get("ref_or_doi") or row.get("target_ref_or_doi") or "")
+    if obj_doi and row_doi and obj_doi == row_doi:
+        return True
+    obj_key = _normalize_stage4_match_value(fields.get("zotero_key", ""))
+    row_key = _normalize_stage4_match_value(row.get("zotero_key", ""))
+    if obj_key and row_key and obj_key == row_key:
+        return True
+    obj_title = _normalize_stage4_match_value(fields.get("title", ""))
+    row_title = _normalize_stage4_match_value(row.get("title", ""))
+    return bool(obj_title and row_title and obj_title == row_title)
+
+
+def _writeback_library_ops_ids(obj: dict[str, Any]) -> list[str]:
+    ids: list[str] = []
+    for key in (
+        "library_ops_plan_id",
+        "plan_id",
+        "zotero_plan_id",
+        "library_ops_ingest_plan_id",
+        "library_ops_fulltext_plan_id",
+    ):
+        value = clean_text(obj.get(key))
+        if value and value not in ids:
+            ids.append(value)
+    return ids
+
+
+def _writeback_effective_status(
+    obj: dict[str, Any],
+    supplement_rows: list[dict[str, str]] | None = None,
+    fulltext_rows: list[dict[str, str]] | None = None,
+) -> str:
+    """Return the effective sync status for a Stage4 Zotero writeback ledger row.
+
+    Older online-output rows used section-local IDs such as ``ZP-2.1-OS01`` that
+    never existed in ``runs/library_ops_queue``. Once a matching supplement row
+    has been verified in Zotero, or a matching fulltext row has been fetched/read
+    from Zotero, the writeback ledger should no longer keep a stale open TODO.
+    """
+    op_statuses = [_library_ops_effective_status(pid) for pid in _writeback_library_ops_ids(obj)]
+    if any(status in {"synced", "applied"} for status in op_statuses):
+        return "synced"
+
+    qstatus = _queue_status(obj.get("status", ""))
+    if qstatus == "resolved":
+        return "synced"
+    if qstatus == "rejected":
+        return "failed"
+
+    for row in supplement_rows or []:
+        if _writeback_matches_register_row(obj, row) and _supplement_category(row) == "synced":
+            return "synced"
+    for row in fulltext_rows or []:
+        if _writeback_matches_register_row(obj, row) and _fulltext_category(row) in {"fetched", "used"}:
+            return "synced"
+
+    if any(status == "failed" for status in op_statuses):
+        return "failed"
+    if any(status in {"queued", "in_progress", "processed_not_applied"} for status in op_statuses):
+        return next(status for status in op_statuses if status in {"queued", "in_progress", "processed_not_applied"})
+    return ""
 
 
 def _library_ops_effective_status(plan_id: Any) -> str:

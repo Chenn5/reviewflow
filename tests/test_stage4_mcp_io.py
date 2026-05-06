@@ -351,6 +351,43 @@ class Stage4McpIoTest(unittest.TestCase):
             self.assertIn("resolved", todo_csv)
             self.assertIn("manual", todo_csv)
 
+    def test_zotero_writeback_ledger_closes_when_matching_supplement_is_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            section_dir = self._workspace(root)
+            append_stage4_zotero_writeback_plan(
+                "2.1",
+                {
+                    "plan_id": "ZP-2.1-OS01",
+                    "status": "needs_local_step8_mcp_zotero_sync",
+                    "target": {
+                        "doi": "10.1021/acs.chemmater.3c02841",
+                        "title": "High-Throughput Screening of Li Solid-State Electrolytes with Bond Valence Methods and Machine Learning",
+                    },
+                },
+            )
+            upsert_stage4_audit_row(
+                "2.1",
+                "supplement_candidate_register",
+                {
+                    "candidate_id": "OS01",
+                    "doi": "10.1021/acs.chemmater.3c02841",
+                    "title": "High-throughput screening of Li solid-state electrolytes with bond valence methods and machine learning",
+                    "status": "manual_zotero_synced",
+                    "zotero_sync_status": "manual_synced",
+                    "zotero_key": "JTVJ3C6M",
+                    "publication_type": "original_research_article",
+                },
+                key_fields_csv="candidate_id,doi,title",
+            )
+
+            summary = get_stage4_queue_summary("2.1")
+            self.assertEqual(summary["zotero_writeback"]["pending"], 0)
+            self.assertEqual(summary["zotero_writeback"]["synced_or_applied"], 1)
+            todo_csv = (section_dir / "05_audit" / "evidence_closure_todo_register.csv").read_text(encoding="utf-8-sig")
+            self.assertIn("ZWB:ZP-2.1-OS01", todo_csv)
+            self.assertIn("watcher_or_verified_register", todo_csv)
+
     def test_write_token_blocks_writes_when_configured(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
