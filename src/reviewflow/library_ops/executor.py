@@ -27,6 +27,7 @@ from reviewflow.fulltext.resolver import sort_download_candidates
 from reviewflow.fulltext.resolver import ResolverConfig, download_candidate
 from reviewflow.library_ops.queue import archive_plan, claim_plan, executions_dir, failed_dir, load_plan, list_plans, processed_dir
 from reviewflow.zotero.local_js_library_ops import build_library_ops_apply_script, build_library_ops_instructions
+from reviewflow.zotero.connector_bridge import apply_bundle_via_zotero_connector
 from reviewflow.zotero.macos_auto_apply import auto_apply_js_in_zotero
 
 
@@ -109,10 +110,18 @@ def _zotero_auto_apply_lock() -> Iterator[None]:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
-def _auto_apply_js_and_wait_for_report(js_path: Path, report_path: Path) -> tuple[bool, str]:
+def _auto_apply_js_and_wait_for_report(js_path: Path, report_path: Path, bundle_path: Path | None = None) -> tuple[bool, str]:
     # Zotero exposes one shared Run JavaScript window. Keep trigger + report
     # confirmation serialized across watcher, MCP, and manual repair commands.
     with _zotero_auto_apply_lock():
+        if bundle_path:
+            bridge_res = apply_bundle_via_zotero_connector(bundle_path)
+            if bridge_res.ok:
+                report_ok, report_message = _wait_for_apply_report(report_path)
+                return report_ok, f"{bridge_res.message} {report_message}"
+            if bridge_res.available:
+                return False, bridge_res.message
+
         auto_res = auto_apply_js_in_zotero(js_path)
         auto_apply_ok = auto_res.ok
         auto_apply_message = auto_res.message
@@ -779,7 +788,7 @@ def execute_plan(
         auto_apply_ok = False
         auto_apply_message = f"Skipped Zotero auto-apply because fulltext_fetch did not produce a valid PDF: {failure_reason or 'no_valid_pdf_downloaded'}"
     elif auto_apply_zotero and js_path.exists():
-        auto_apply_ok, auto_apply_message = _auto_apply_js_and_wait_for_report(js_path, exec_dir / "local_apply_report.json")
+        auto_apply_ok, auto_apply_message = _auto_apply_js_and_wait_for_report(js_path, exec_dir / "local_apply_report.json", bundle_path)
 
     report = {
         "schema_version": "reviewflow.library_ops_report.v1",
@@ -861,7 +870,7 @@ def apply_existing_execution(
         report_path.unlink()
     except FileNotFoundError:
         pass
-    auto_apply_ok, auto_apply_message = _auto_apply_js_and_wait_for_report(js_path, report_path)
+    auto_apply_ok, auto_apply_message = _auto_apply_js_and_wait_for_report(js_path, report_path, bundle_path)
 
     updates = {
         "auto_apply_ok": auto_apply_ok,
@@ -967,7 +976,7 @@ def attach_manual_pdf_to_zotero(
         js_path = build_library_ops_apply_script(bundle_path, exec_dir / "local_apply_bundle.js", dry_run=dry_run_js)
         md_path = build_library_ops_instructions(bundle_path, js_path, exec_dir / "RUN_IN_ZOTERO.md")
         if auto_apply_zotero:
-            auto_apply_ok, auto_apply_message = _auto_apply_js_and_wait_for_report(js_path, exec_dir / "local_apply_report.json")
+            auto_apply_ok, auto_apply_message = _auto_apply_js_and_wait_for_report(js_path, exec_dir / "local_apply_report.json", bundle_path)
     else:
         auto_apply_ok = False if auto_apply_zotero else None
         auto_apply_message = f"Skipped Zotero attach because the supplied PDF failed validation: {validation.error}"

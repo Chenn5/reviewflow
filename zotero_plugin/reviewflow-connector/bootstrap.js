@@ -24,11 +24,13 @@ var ReviewFlowConnector = {
 
   startup(data, reason) {
     this.log(`startup version=${this.version}`);
+    this.registerLibraryOpsEndpoint();
     this.addToExistingWindows();
   },
 
   shutdown(data, reason) {
     this.log("shutdown");
+    this.unregisterLibraryOpsEndpoint();
     this.removeMenuItems();
   },
 
@@ -147,6 +149,323 @@ var ReviewFlowConnector = {
     } catch (_err) {
       try { return win.confirm(`${title}\n\n${message}`); } catch (__err) { return false; }
     }
+  },
+
+  registerLibraryOpsEndpoint() {
+    try {
+      const self = this;
+      const endpointPath = "/reviewflow/library-ops/apply";
+      const endpoint = Zotero.Server.Endpoints[endpointPath] = function() {};
+      endpoint.prototype = {
+        supportedMethods: ["POST"],
+        supportedDataTypes: ["application/json", "text/plain"],
+        async init(postData, sendResponseCallback) {
+          try {
+            const request = typeof postData === "string"
+              ? JSON.parse(postData || "{}")
+              : (postData || {});
+            const result = await self.applyLibraryOpsBundleRequest(request || {});
+            sendResponseCallback(200, "application/json", JSON.stringify(result));
+          } catch (err) {
+            const message = err && err.message ? err.message : String(err);
+            self.log(`library ops endpoint failed: ${message}`);
+            const code = message === "forbidden" ? 403 : 500;
+            sendResponseCallback(code, "application/json", JSON.stringify({ ok: false, error: message }));
+          }
+        }
+      };
+      this.log(`Library ops endpoint registered at ${endpointPath}`);
+    } catch (err) {
+      this.log(`registerLibraryOpsEndpoint failed: ${err && err.message ? err.message : err}`);
+    }
+  },
+
+  unregisterLibraryOpsEndpoint() {
+    try {
+      delete Zotero.Server.Endpoints["/reviewflow/library-ops/apply"];
+    } catch (_err) {}
+  },
+
+  async bridgeToken() {
+    const homeDir = (typeof PathUtils !== "undefined" && PathUtils.homeDir)
+      ? PathUtils.homeDir
+      : OS.Constants.Path.homeDir;
+    const path = (typeof PathUtils !== "undefined" && PathUtils.join)
+      ? PathUtils.join(homeDir, ".reviewflow", "zotero_bridge_token")
+      : OS.Path.join(homeDir, ".reviewflow", "zotero_bridge_token");
+    try {
+      const token = await IOUtils.readUTF8(path);
+      return (token || "").trim();
+    } catch (_err) {
+      return "";
+    }
+  },
+
+  async applyLibraryOpsBundleRequest(request) {
+    const expected = await this.bridgeToken();
+    if (!expected || request.token !== expected) throw new Error("forbidden");
+    const bundlePath = (request.bundle_path || "").trim();
+    if (!bundlePath || !/local_apply_bundle\.json$/i.test(bundlePath)) {
+      throw new Error("invalid_bundle_path");
+    }
+    const reportPath = bundlePath.replace(/local_apply_bundle\.json$/i, "local_apply_report.json");
+    const result = await this.applyLibraryOpsBundle(bundlePath, reportPath, !!request.dry_run);
+    return Object.assign({ ok: result.summary && result.summary.errors === 0 }, result);
+  },
+
+  async readJSON(path) {
+    let text;
+    if (Zotero.File && Zotero.File.getContentsAsync) {
+      text = await Zotero.File.getContentsAsync(path);
+    } else {
+      text = await IOUtils.readUTF8(path);
+    }
+    return JSON.parse(text);
+  },
+
+  stringValue(value) {
+    return value === null || value === undefined ? "" : String(value).trim();
+  },
+
+  async findLibraryOpsItem(libraryID, op) {
+    const key = this.stringValue(op.item_key);
+    if (key) {
+      try {
+        const item = Zotero.Items.getByLibraryAndKey(libraryID, key);
+        if (item) return item;
+      } catch (_err) {}
+    }
+    const doi = this.stringValue(op.doi);
+    if (doi) {
+      const search = new Zotero.Search();
+      search.libraryID = libraryID;
+      search.addCondition("DOI", "is", doi);
+      const ids = await search.search();
+      if (ids && ids.length) return Zotero.Items.get(ids[0]);
+    }
+    throw new Error(`item_not_found:${key || doi || op.title || "unknown"}`);
+  },
+
+  cacheLibraryOpsItem(cache, op, item) {
+    for (const key of [item && item.key, op.item_key, op.doi, op.title]) {
+      const value = this.stringValue(key);
+      if (value) cache.set(value, item);
+    }
+  },
+
+  async ensureLibraryOpsItem(libraryID, op, dryRun) {
+    try {
+      return await this.findLibraryOpsItem(libraryID, op);
+    } catch (err) {
+      if (op.action !== "ensure_item") throw err;
+    }
+    const desired = op.desired || {};
+    const item = new Zotero.Item(desired.itemType || "journalArticle");
+    item.libraryID = libraryID;
+    for (const [field, value] of Object.entries(desired.fields || {})) {
+      const text = this.stringValue(value);
+      if (text) {
+        try { item.setField(field, text); } catch (_err) {}
+      }
+    }
+    if (Array.isArray(desired.creators) && desired.creators.length) {
+      try { item.setCreators(desired.creators); } catch (_err) {}
+    }
+    if (!dryRun) await item.saveTx();
+    return item;
+  },
+
+  tagNames(item) {
+    const tags = item.getTags ? item.getTags() : [];
+    return (tags || []).map((tag) => typeof tag === "string" ? tag : (tag && tag.tag ? tag.tag : "")).filter(Boolean);
+  },
+
+  async addLibraryOpsTags(item, tags, dryRun) {
+    const existing = new Set(this.tagNames(item));
+    const added = [];
+    for (const tag of tags || []) {
+      const text = this.stringValue(tag);
+      if (text && !existing.has(text)) {
+        added.push(text);
+        if (!dryRun) item.addTag(text);
+        existing.add(text);
+      }
+    }
+    if (added.length && !dryRun) await item.saveTx();
+    return added;
+  },
+
+  collectionPath(collection) {
+    const names = [];
+    let current = collection;
+    while (current) {
+      names.unshift(this.stringValue(current.name));
+      current = current.parentID ? Zotero.Collections.get(current.parentID) : null;
+    }
+    return names.filter(Boolean).join("/");
+  },
+
+  async resolveLibraryOpsCollection(libraryID, collectionRef) {
+    const ref = this.stringValue(collectionRef);
+    if (!ref) return null;
+    const library = Zotero.Libraries.get(libraryID);
+    if (library && library.waitForDataLoad) await library.waitForDataLoad("collection");
+    const keyRef = ref.startsWith("key:") ? ref.slice(4).trim() : "";
+    const collections = Zotero.Collections.getByLibrary(libraryID, true, false) || [];
+    for (const collection of collections) {
+      if (this.stringValue(collection.key) === ref || (keyRef && this.stringValue(collection.key) === keyRef)) return collection;
+    }
+    const wantedPath = ref.split("/").map((x) => x.trim()).filter(Boolean).join("/");
+    const matches = collections.filter((collection) => {
+      if (this.stringValue(collection.name) === ref) return true;
+      return wantedPath && this.collectionPath(collection) === wantedPath;
+    });
+    if (matches.length === 1) return matches[0];
+    if (!matches.length) throw new Error(`target_collection_not_found:${ref}`);
+    throw new Error(`target_collection_ambiguous:${ref}`);
+  },
+
+  async addLibraryOpsToCollection(item, collectionRef, dryRun) {
+    const collection = await this.resolveLibraryOpsCollection(item.libraryID, collectionRef);
+    if (!collection) return { status: "skipped", details: "" };
+    const current = item.getCollections ? item.getCollections(true) : [];
+    if (current.includes(collection.id)) {
+      return { status: "already_present", details: `${this.collectionPath(collection)} (${collection.key})` };
+    }
+    if (!dryRun) {
+      item.addToCollection(collection.id);
+      await item.saveTx();
+    }
+    return { status: dryRun ? "dry_run" : "added_to_collection", details: `${this.collectionPath(collection)} (${collection.key})` };
+  },
+
+  async upsertLibraryOpsNote(parentItem, noteCfg, dryRun) {
+    const marker = this.stringValue(noteCfg.marker);
+    const desired = this.stringValue(noteCfg.html);
+    if (!marker || !desired) return { status: "skipped", key: "" };
+    for (const noteID of parentItem.getNotes ? parentItem.getNotes() : []) {
+      const note = Zotero.Items.get(noteID);
+      if (!note) continue;
+      const html = note.getNote ? note.getNote() : "";
+      if (html && html.includes(marker)) {
+        if (!dryRun) {
+          note.setNote(desired);
+          await note.saveTx();
+        }
+        return { status: "updated", key: note.key || "" };
+      }
+    }
+    if (dryRun) return { status: "dry-run", key: "" };
+    const noteItem = new Zotero.Item("note");
+    noteItem.libraryID = parentItem.libraryID;
+    noteItem.parentID = parentItem.id;
+    noteItem.setNote(desired);
+    await noteItem.saveTx();
+    return { status: "created", key: noteItem.key || "" };
+  },
+
+  basename(path) {
+    const value = this.stringValue(path);
+    if (!value) return "";
+    try {
+      if (typeof PathUtils !== "undefined" && PathUtils.filename) return PathUtils.filename(value);
+    } catch (_err) {}
+    const parts = value.split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : value;
+  },
+
+  compactDoi(doi) {
+    return this.stringValue(doi).toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//, "").replace(/^doi:\s*/, "").replace(/[^a-z0-9]+/g, "");
+  },
+
+  async attachLibraryOpsFile(parentItem, op, dryRun) {
+    const filePath = this.stringValue(op.file_path);
+    if (!filePath) return { status: "skipped", key: "" };
+    const hashTag = this.stringValue(op.sha256) ? `reviewflow:sha256:${this.stringValue(op.sha256)}` : "";
+    const doiCompact = this.compactDoi(op.doi);
+    const doiTag = doiCompact ? `reviewflow:doi:${doiCompact}` : "";
+    for (const childID of parentItem.getAttachments ? parentItem.getAttachments() : []) {
+      const child = Zotero.Items.get(childID);
+      if (!child) continue;
+      const childTags = new Set(this.tagNames(child));
+      const childPath = this.stringValue(child.getField && child.getField("path"));
+      const childTitle = this.stringValue(child.getField && child.getField("title"));
+      if (hashTag && childTags.has(hashTag)) return { status: "already_present", key: child.key || "", warning: "duplicate_sha256" };
+      if (doiTag && childTags.has(doiTag)) return { status: "already_present", key: child.key || "", warning: "duplicate_doi" };
+      if (childPath.endsWith(this.basename(filePath)) || (op.title && childTitle === this.stringValue(op.title))) {
+        return { status: "already_present", key: child.key || "" };
+      }
+    }
+    if (dryRun) return { status: "dry-run", key: "" };
+    const file = Zotero.File.pathToFile(filePath);
+    const attachment = await Zotero.Attachments.importFromFile({
+      file,
+      libraryID: parentItem.libraryID,
+      parentItemID: parentItem.id,
+      title: this.stringValue(op.title_override || op.title) || this.basename(filePath)
+    });
+    if (attachment && (hashTag || doiTag)) {
+      if (hashTag) attachment.addTag(hashTag);
+      if (doiTag) attachment.addTag(doiTag);
+      await attachment.saveTx();
+    }
+    return { status: "attached", key: attachment && attachment.key ? attachment.key : "" };
+  },
+
+  async applyLibraryOpsBundle(bundlePath, reportPath, dryRun) {
+    const bundle = await this.readJSON(bundlePath);
+    if (!bundle || bundle.schema_version !== "reviewflow.library_ops_bundle.v1") throw new Error("invalid_library_ops_bundle");
+    const libraryID = Zotero.Libraries.userLibraryID;
+    const rows = [];
+    const cache = new Map();
+    for (const op of bundle.operations || []) {
+      const row = { action: op.action, item_key: this.stringValue(op.item_key), doi: this.stringValue(op.doi), status: "", details: "" };
+      try {
+        let item;
+        if (op.action === "ensure_item") {
+          item = await this.ensureLibraryOpsItem(libraryID, op, dryRun);
+          row.item_key = item.key || row.item_key;
+          row.status = dryRun ? "dry_run" : "ensured";
+        } else {
+          item = cache.get(op.item_key || op.doi || op.title) || await this.ensureLibraryOpsItem(libraryID, op, dryRun);
+          row.item_key = item.key || row.item_key;
+          if (op.action === "add_tags") {
+            row.details = (await this.addLibraryOpsTags(item, op.add_tags || [], dryRun)).join(";");
+            row.status = dryRun ? "dry_run" : "tagged";
+          } else if (op.action === "add_to_collection") {
+            const res = await this.addLibraryOpsToCollection(item, op.target_collection || "", dryRun);
+            row.status = res.status;
+            row.details = res.details || "";
+          } else if (op.action === "upsert_note") {
+            const res = await this.upsertLibraryOpsNote(item, op.note || {}, dryRun);
+            row.status = res.status;
+            row.details = res.key || "";
+          } else if (op.action === "attach_pdf") {
+            const res = await this.attachLibraryOpsFile(item, op, dryRun);
+            row.status = res.status;
+            row.details = [res.key || "", res.warning || ""].filter(Boolean).join(";");
+          } else {
+            row.status = "skipped";
+          }
+        }
+        this.cacheLibraryOpsItem(cache, op, item);
+      } catch (err) {
+        row.status = "error";
+        row.details = err && err.message ? err.message : String(err);
+      }
+      rows.push(row);
+    }
+    const result = {
+      summary: {
+        total: rows.length,
+        ok: rows.filter((row) => row.status !== "error").length,
+        errors: rows.filter((row) => row.status === "error").length,
+        dry_run: !!dryRun
+      },
+      report: rows
+    };
+    await Zotero.File.putContentsAsync(reportPath, JSON.stringify(result, null, 2));
+    return result;
   },
 
   async choosePlanPath(win) {

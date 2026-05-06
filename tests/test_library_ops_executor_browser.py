@@ -39,8 +39,10 @@ class ExecutorBrowserTests(unittest.TestCase):
             root = Path(tmp)
             lock_path = root / "locks" / "zotero.lock"
             js = root / "local_apply_bundle.js"
+            bundle = root / "local_apply_bundle.json"
             report = root / "local_apply_report.json"
             js.write_text("return true;", encoding="utf-8")
+            bundle.write_text(json.dumps({"schema_version": "reviewflow.library_ops_bundle.v1", "operations": []}), encoding="utf-8")
             saw_existing_lock: list[bool] = []
 
             def fake_auto_apply(js_path):
@@ -57,13 +59,41 @@ class ExecutorBrowserTests(unittest.TestCase):
                     "REVIEWFLOW_ZOTERO_AUTO_APPLY_LOCK": str(lock_path),
                     "REVIEWFLOW_AUTO_APPLY_REPORT_TIMEOUT_MS": "0",
                 },
-            ), patch("reviewflow.library_ops.executor.auto_apply_js_in_zotero", side_effect=fake_auto_apply):
-                ok, message = executor_mod._auto_apply_js_and_wait_for_report(js, report)
+            ), patch("reviewflow.library_ops.executor.apply_bundle_via_zotero_connector", return_value=type("BridgeUnavailable", (), {"ok": False, "available": False, "message": "unavailable"})()), \
+                patch("reviewflow.library_ops.executor.auto_apply_js_in_zotero", side_effect=fake_auto_apply):
+                ok, message = executor_mod._auto_apply_js_and_wait_for_report(js, report, bundle)
 
             self.assertTrue(ok)
             self.assertTrue(lock_path.exists())
             self.assertEqual(saw_existing_lock, [True])
             self.assertIn("apply report confirmed", message)
+
+    def test_auto_apply_prefers_zotero_connector_bridge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            js = root / "local_apply_bundle.js"
+            bundle = root / "local_apply_bundle.json"
+            report = root / "local_apply_report.json"
+            js.write_text("return true;", encoding="utf-8")
+            bundle.write_text(json.dumps({"schema_version": "reviewflow.library_ops_bundle.v1", "operations": []}), encoding="utf-8")
+
+            class BridgeResult:
+                ok = True
+                available = True
+                message = "bridge applied"
+
+            def fake_bridge(_bundle_path):
+                report.write_text(json.dumps({"summary": {"total": 0, "ok": 0, "errors": 0}, "report": []}), encoding="utf-8")
+                return BridgeResult()
+
+            with patch.dict(os.environ, {"REVIEWFLOW_AUTO_APPLY_REPORT_TIMEOUT_MS": "0"}), \
+                patch("reviewflow.library_ops.executor.apply_bundle_via_zotero_connector", side_effect=fake_bridge), \
+                patch("reviewflow.library_ops.executor.auto_apply_js_in_zotero") as auto_mock:
+                ok, message = executor_mod._auto_apply_js_and_wait_for_report(js, report, bundle)
+
+            self.assertTrue(ok)
+            self.assertIn("bridge applied", message)
+            auto_mock.assert_not_called()
 
     def test_auto_apply_requires_local_apply_report(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
