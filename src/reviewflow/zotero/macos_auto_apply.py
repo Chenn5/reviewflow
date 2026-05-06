@@ -303,6 +303,44 @@ on _openRunJavaScriptViaHelpSearch(procName)
     return ""
 end _openRunJavaScriptViaHelpSearch
 
+on _openRunJavaScriptViaToolsDeveloper(procName)
+    -- Zotero 7 commonly exposes the runner as
+    -- Tools/工具 > Developer/开发者 > Run JavaScript. Enumerating nested
+    -- menus recursively is flaky on some localized macOS/Zotero builds, so
+    -- try this exact path before the broader scans.
+    repeat with toolsName in {"Tools", "工具"}
+        try
+            tell application "System Events"
+                tell process procName
+                    if exists menu bar item (contents of toolsName) of menu bar 1 then
+                        click menu bar item (contents of toolsName) of menu bar 1
+                        delay 0.25
+                        set toolsMenu to menu 1 of menu bar item (contents of toolsName) of menu bar 1
+                        repeat with devName in {"Developer", "开发者", "开发人员"}
+                            try
+                                if exists menu item (contents of devName) of toolsMenu then
+                                    click menu item (contents of devName) of toolsMenu
+                                    delay 0.25
+                                    set devMenu to menu 1 of menu item (contents of devName) of toolsMenu
+                                    repeat with runName in {"Run JavaScript", "Run JavaScript…", "运行 JavaScript", "执行 JavaScript", "執行 JavaScript"}
+                                        try
+                                            if exists menu item (contents of runName) of devMenu then
+                                                click menu item (contents of runName) of devMenu
+                                                return (toolsName as text) & ">" & (devName as text) & ">" & (runName as text)
+                                            end if
+                                        end try
+                                    end repeat
+                                end if
+                            end try
+                        end repeat
+                    end if
+                end tell
+            end tell
+        end try
+    end repeat
+    return ""
+end _openRunJavaScriptViaToolsDeveloper
+
 on _openRunJavaScript()
     set procName to my _procName()
     tell application "System Events"
@@ -316,6 +354,12 @@ on _openRunJavaScript()
     -- window is frontmost and the full Zotero menu bar is unavailable.
     if my _raiseExistingRunJavaScriptWindow(procName) then return "existing-window"
     my _raiseLibraryWindow(procName)
+
+    -- Strategy 0: exact Zotero 7 nested path. This is the most reliable route
+    -- on Chinese-localized Zotero where the parent menu is "工具" but the child
+    -- command remains "Run JavaScript".
+    set exactPathFound to my _openRunJavaScriptViaToolsDeveloper(procName)
+    if exactPathFound is not "" then return exactPathFound
 
     -- Strategy 1: search inside Tools/工具 regardless of the exact Developer
     -- submenu title or localization.
@@ -483,6 +527,8 @@ def auto_apply_js_in_zotero(js_path: str | Path) -> AutoApplyResult:
         msg += f" AppleScript error: {stderr}"
     if "run_js_menu_not_found" in stderr:
         msg += " Tip: open Zotero's Tools -> Developer -> Run JavaScript window once manually and rerun `reviewflow-library-ops apply-execution --plan-id <plan_id>`; the auto-applier can now reuse an already-open runner window."
+    if "不允许发送按键" in stderr or "not allowed to send keystrokes" in stderr:
+        msg += " Tip: grant macOS Privacy & Security permissions for the process that runs the watcher. Add ReviewFlow.app and, if the watcher is launched from SSH/CLI, /usr/bin/osascript (or the terminal app) to Accessibility/Input Monitoring, then restart the watcher."
     return AutoApplyResult(False, "osascript", msg, exit_code, stdout, stderr)
 
 
