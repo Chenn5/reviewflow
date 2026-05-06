@@ -412,7 +412,7 @@ sync_policy=local_step8_required
 priority=blocking/high/normal
 blocking_level=blocks_step9 / recommended_before_step9 / optional
 route_policy=zotero_existing_attachment_then_resolver_oa_crossref_queue_then_browser
-manual_supply_instruction=若 Step 8 的 Zotero、DOI resolver、Unpaywall/Crossref/direct、queue、browser/institutional fallback 均失败，请在远端 Mac 的 Zotero 对应条目手动添加 PDF，或放到远端 MCP 可读位置后重跑 Step 8；不要放在本机 AI 的项目副本。
+	manual_supply_instruction=若 Step 8 的 Zotero、DOI resolver、Unpaywall/Crossref/direct、queue、browser/institutional fallback 均失败，请在当前项目 Zotero 对应条目手动添加 PDF，或放到当前 MCP/本地目录可读位置后重跑 Step 8；remote_mcp 模式不要放在 AI 客户端的影子副本。
 ```
 
 `online_todo_register.csv` 建议列：
@@ -544,7 +544,7 @@ def _write_online_output_template(template_dir: Path, manifest: dict[str, Any], 
 
 注意：`evidence_closure_todo_register.csv` 由本地合并/刷新后自动汇总生成，线上 AI 可读模板但不应把它当作已完成证据。
 
-对 core/direct 采用文献，请明确写：必须在 Step 8 下载/读取全文并挂到远端 Mac 的 Zotero 条目；自动获取失败时，人工应在远端 Mac 的 Zotero 条目手动添加 PDF，或放入远端 MCP 可读位置，不要放到本机 AI 的项目副本。
+	对 core/direct 采用文献，请明确写：必须在 Step 8 下载/读取全文并挂到当前项目 Zotero 条目；自动获取失败时，人工应在当前项目 Zotero 条目手动添加 PDF，或放入当前 MCP/本地目录可读位置。remote_mcp 模式不要放到 AI 客户端的影子副本。
 """.strip()
         + "\n",
         encoding="utf-8",
@@ -884,7 +884,7 @@ def _ensure_post_merge_online_supplement_guards(ws: Path, *, source_name: str) -
                 "used_in_current_draft": "no",
                 "resolved_file_or_note": "",
                 "failure_reason": "",
-                "manual_supply_instruction": "若 Step 8 自动获取失败，请在远端 Mac 的 Zotero 对应条目手动添加 PDF，或放到远端 MCP 可读位置后重跑 Step 8；不要放在本机 AI 的项目副本。",
+                "manual_supply_instruction": "若 Step 8 自动获取失败，请在当前项目 Zotero 对应条目手动添加 PDF，或放到当前 MCP/本地目录可读位置后重跑 Step 8；remote_mcp 模式不要放在 AI 客户端的影子副本。",
                 "sync_policy": "local_step8_required",
                 "used_marked_at": "",
                 "source_package": source_name,
@@ -1052,7 +1052,7 @@ def _append_a_online_supplement_guard(path: Path, rows: list[dict[str, str]], *,
         lines.append(
             f"| {_escape_md_cell(online_ref)} | {_escape_md_cell(row.get('title') or identifier)} | {_escape_md_cell(row.get('paragraph_id') or '')} | "
             f"{_escape_md_cell((row.get('decision') or '') + '/' + (row.get('status') or ''))} | "
-            f"{_escape_md_cell(row.get('fulltext_requirement') or '')} | Verify via remote MCP/Zotero; if adopted, sync tags/AI章节分类记录; core/direct requires fulltext before Step 9. |"
+            f"{_escape_md_cell(row.get('fulltext_requirement') or '')} | Verify via Step 8 MCP/Zotero or local_directory source registers; if adopted, sync tags/AI章节分类记录; core/direct requires fulltext before Step 9. |"
         )
     _backup_if_needed(path)
     path.write_text((old.rstrip() + "\n" + "\n".join(lines)).strip() + "\n", encoding="utf-8")
@@ -1070,7 +1070,7 @@ def _append_post_merge_guard_todo(path: Path, lines: list[str], *, source_name: 
         "",
         f"Source package: `{source_name}`",
         "",
-        "这些事项由本地合并审计自动生成，用于兜底线上 AI 漏写 A 分析或漏建全文请求的情况。所有写回/全文/Zotero 操作必须在 Step 8 通过远端 MCP 完成。",
+        "这些事项由本地合并审计自动生成，用于兜底线上 AI 漏写 A 分析或漏建全文请求的情况。所有写回/全文/Zotero 操作必须在 Step 8 通过 remote_mcp、local_mcp 或 local_directory 路线完成。",
         "",
         *lines,
     ])

@@ -37,7 +37,7 @@ export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow/.reviewflow-playwright"
 
 ## 环境变量
 
-使用 portable `ReviewFlow.app` 时，Playwright Chromium 默认已经打进 app bundle。源码/CLI 模式下先安装浏览器可选依赖：
+本机 `/Applications/ReviewFlow.app` 默认不再内置 Playwright Chromium，浏览器 fallback 优先使用本机 Chrome。源码/CLI 模式如果想使用 Playwright 自带 Chromium，可先安装浏览器可选依赖：
 
 ```bash
 pip install -r requirements-mcp.txt
@@ -53,7 +53,7 @@ export REVIEWFLOW_BROWSER_CDP_PORT="9224"
 export REVIEWFLOW_BROWSER_CDP_URL="http://127.0.0.1:9224"
 ```
 
-`REVIEWFLOW_BROWSER_CHANNEL` 可为 `chrome`、`msedge`，留空时使用 Playwright Chromium。
+`REVIEWFLOW_BROWSER_CHANNEL` 可为 `chrome`、`msedge`；本机 app 默认走 `chrome`。只有安装/内置了 Playwright Chromium 时，才建议留空使用 Playwright Chromium。
 
 ## ReviewFlow 浏览器会话开关
 

@@ -2,24 +2,36 @@
 
 ## 核心结论
 
-Stage4 现在按 section 支持两条路线并行：
+Stage4 现在按 section 支持四条路线并行：
 
 ```text
-路线 1：本地 AI + MCP/Zotero
+路线 1：远程 MCP
   UI 生成 section workspace
-  → 本地 AI 复制总控提示词
-  → AI 调用 MCP 读取 Zotero / PDF / Scopus / ScienceDirect
+  → AI 复制总控提示词
+  → AI 调用远端 MCP 读取 Zotero / PDF / Scopus / ScienceDirect
   → 直接写回 A/B/C 输出、audit、Zotero queue
   → 刷新本节和整篇进度
 
-路线 2：线上 AI 无 MCP 往返包
+路线 2：本地 MCP
+  UI 生成 section workspace
+  → 本地 AI 复制 LOCAL_MCP_EXECUTION_PROMPT
+  → AI 通过本地 stage4_* MCP 白名单工具写回
+  → Step 8 证据闭环后再 Step 9 C 初稿
+
+路线 3：本地目录执行
+  UI 生成 section workspace
+  → 本地 AI 复制 LOCAL_DIRECTORY_EXECUTION_PROMPT
+  → AI 直接编辑真实 workspace 白名单文件
+  → reviewflow-step07 stage4-progress 刷新核销
+
+路线 4：线上 AI 无 MCP 往返包
   UI 生成 section workspace
   → 一键生成线上输入包
   → 上传给线上 AI
   → 线上 AI 返回完整输出包
   → 本地合并到同一 section workspace
   → UI 刷新进度
-  → 本地 AI/MCP 处理全文、补文献入 Zotero、[ONLINE_SUPP] 归一化和 C 最终写作
+  → 本地 AI/MCP 或本地目录执行处理全文、补文献入 Zotero、[ONLINE_SUPP] 归一化和 C 最终写作
 ```
 
 两条路线最后都落到同一个目录：
@@ -36,7 +48,7 @@ runs/stage4_sections/<section>/
 
 ```text
 线上 AI：A 文献分析 + B 段落大纲 + C0 写作骨架/待办
-本地 AI：证据闭环 + PDF/全文 + Zotero 同步 + C 最终逐段初稿
+本地 AI：证据闭环 + PDF/全文 + Zotero 同步 + C 最终逐段初稿，可走 remote_mcp、local_mcp 或 local_directory
 ```
 
 理由：
@@ -125,7 +137,7 @@ Step 8 是“本地证据闭环”，只做证据建设，不写 C 正式段落�
 
 ```text
 处理 [ONLINE_SUPP]
-补文献入远端 Zotero
+补文献入 Zotero（远程或本地，以当前路线为准）
 下载/读取全文并挂 Zotero
 补章节标签和 AI章节分类记录
 归一化引用准备
@@ -141,7 +153,7 @@ Step 9 才写：
 03_outputs/09_section_completion_report.md
 ```
 
-如果 Step 8 自动拿不到 required/core/direct 全文，必须把对应行标成 `failed_needs_manual_supply`，并写明：用户应在远端 Mac 的 Zotero 对应条目手动添加 PDF，或把 PDF 放到远端 MCP 可读位置后重跑 Step 8；不要放到本地 AI 所在 Mac 的项目副本。
+如果 Step 8 自动拿不到 required/core/direct 全文，必须把对应行标成 `failed_needs_manual_supply`，并写明：用户应在当前项目 Zotero 对应条目手动添加 PDF，或把 PDF 放到当前 MCP/本地目录可读位置后重跑 Step 8；remote_mcp 模式不要放到 AI 客户端的影子副本。
 
 ## 线上待办文件
 
@@ -188,7 +200,8 @@ UI 刷新进度后，会把这些事项计入“线上待本地处理”，并�
 
 ```text
 本地 AI/MCP：检索、去重、读取全文、调用 stage4_mark_fulltext_used / stage4_upsert_audit_row。
-人工：把 PDF 补到远端 Mac Zotero，或手动同步补文献并登记。
+本地目录执行：直接更新真实 workspace 的 source registers / Step 8 报告，再运行 stage4-progress 刷新。
+人工：把 PDF 补到当前项目 Zotero，或手动同步补文献并登记。
 watcher：自动执行 library-ops plan，完成后刷新本节进度自动核销。
 ```
 
@@ -203,7 +216,7 @@ ui_copy_ai_enabled
 
 因此“本节进度/审查”页签可以直接把这张表渲染出来：选中全文任务可点“人工补PDF并登记”；选中补文献/Zotero 同步任务可点“登记文献已同步Zotero”；任意任务可复制给本地 AI 或打开源表。完成后必须刷新本节进度；刷新时系统会根据 source registers、人工登记和 watcher 状态重建并核销 `evidence_closure_todo_register.csv`。
 
-复制 Step 8 闭环提示词或复制单条待办给本地 AI 时，提示词会内置 `task_type` 操作手册：每类任务先读哪些文件、用哪些 MCP 工具、何时算完成、何时只能进入人工/watcher pending。尤其要注意，总待办表是自动合成视图，AI 不应直接修改它；`fulltext_fetch_or_read` 必须先查 Zotero，再用 `resolve_fulltext_path` 检查 DOI resolver、Unpaywall、Crossref links、direct candidates、browser landing 和 plan；ScienceDirect/Elsevier 仍必须 API/direct/queue 优先。该任务只有在本地 AI 实际读取正文 PDF/fulltext 并调用 `stage4_mark_fulltext_used` 后才算关闭；`supplement_zotero_sync_or_decision` 只有在文献已同步/人工同步并带章节标签和 `AI章节分类记录` 后才算证据闭环完成。
+复制 Step 8 闭环提示词或复制单条待办给本地 AI 时，提示词会内置 `task_type` 操作手册：每类任务先读哪些文件、用哪些 MCP 工具或本地目录等价操作、何时算完成、何时只能进入人工/watcher pending。尤其要注意，总待办表是自动合成视图，AI 不应直接修改它；`fulltext_fetch_or_read` 必须先查 Zotero，再用 `resolve_fulltext_path` 检查 DOI resolver、Unpaywall、Crossref links、direct candidates、browser landing 和 plan；ScienceDirect/Elsevier 仍必须 API/direct/queue 优先。该任务只有在本地 AI 实际读取正文 PDF/fulltext 并调用 `stage4_mark_fulltext_used` 或在 local_directory 路线写入等价的已读 source register 状态后才算关闭；`supplement_zotero_sync_or_decision` 只有在文献已同步/人工同步并带章节标签和 `AI章节分类记录` 后才算证据闭环完成。
 
 ## CLI 使用
 

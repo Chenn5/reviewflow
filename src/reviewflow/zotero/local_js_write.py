@@ -10,11 +10,10 @@ def build_apply_script(
     dry_run: bool = False,
     note_title_default: str = "AI章节分类记录",
 ) -> Path:
-    """Generate a Zotero Run-JavaScript script that applies a ReviewFlow update plan locally.
+    """Generate a legacy Zotero-local script that applies a ReviewFlow update plan locally.
 
-    The generated script runs *inside* Zotero 7 via Tools → Developer → Run JavaScript.
-    It uses Zotero's local JavaScript API to update tags and notes without going
-    through zotero.org. This is the default local-first write-back path.
+    Automatic writeback now uses the ReviewFlow Zotero Connector bridge. This
+    helper is retained for legacy diagnostic artifacts.
     """
     plan_path = Path(plan_json).expanduser().resolve()
     out_path = Path(out_js).expanduser().resolve()
@@ -22,7 +21,7 @@ def build_apply_script(
     plan_path_posix = str(plan_path).replace("\\", "/")
     apply_report_path_posix = str(out_path.with_name(out_path.stem + "_report.json")).replace("\\", "/")
     script = f'''// ReviewFlow Zotero local apply script
-// Generated automatically. Run inside Zotero 7: Tools -> Developer -> Run JavaScript
+// Legacy diagnostic artifact. Automatic writeback uses the ReviewFlow Zotero Connector bridge.
 
 const REVIEWFLOW_PLAN_PATH = "{plan_path_posix}";
 const REVIEWFLOW_APPLY_REPORT_PATH = "{apply_report_path_posix}";
@@ -188,11 +187,11 @@ def build_run_instructions(plan_json: str | Path, js_path: str | Path, out_md: s
     out.write_text(
         f"""# ReviewFlow 本地 Zotero 写回说明
 
-默认本地写回模式使用 **Zotero 7 Local JavaScript API**。
+默认本地写回模式使用 **ReviewFlow Zotero Connector bridge**。
 
-1. 确保 Zotero 7 正在运行。
-2. 在 Zotero 中打开 `Tools → Developer → Run JavaScript`。
-3. 打开下面这个脚本文件，复制全文并执行：
+1. 确保 Zotero 7 正在运行，并启用 ReviewFlow Zotero Connector。
+2. 让 watcher 或自动写回命令通过 connector bridge 写回。
+3. 旁路诊断脚本路径：
 
 ```text
 {js}

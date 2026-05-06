@@ -67,6 +67,9 @@ PROMPT_TARGETS = {
     "protocol": "02_ai_prompts/{prefix}_MCP_ZOTERO_PROTOCOL.md",
     "online_roundtrip": "02_ai_prompts/{prefix}_ONLINE_ROUNDTRIP_PROMPT.md",
     "local_evidence_resolver": "02_ai_prompts/{prefix}_LOCAL_EVIDENCE_RESOLVER_PROMPT.md",
+    "local_mcp_execution": "02_ai_prompts/{prefix}_LOCAL_MCP_EXECUTION_PROMPT.md",
+    "local_directory_execution": "02_ai_prompts/{prefix}_LOCAL_DIRECTORY_EXECUTION_PROMPT.md",
+    "collaboration_skill": "02_ai_prompts/{prefix}_STAGE4_COLLABORATION_SKILL.md",
 }
 
 
@@ -200,7 +203,8 @@ def make_stage4_workspace(
             "write_audit": ["stage4_append_audit_row", "stage4_upsert_audit_row", "stage4_write_audit_markdown", "stage4_append_action_log", "stage4_append_zotero_writeback_plan"],
             "ai_decision_and_auto_sync": ["stage4_accept_supplement_for_draft", "stage4_request_fulltext_for_draft", "stage4_mark_fulltext_used"],
             "refresh": "stage4_refresh_progress",
-            "security": "remote MCP writes only: restricted to REVIEWFLOW_STAGE4_ROOT and this section workspace; no arbitrary path writes; no local shadow copies",
+            "execution_routes": ["remote_mcp", "local_mcp", "local_directory"],
+            "security": "MCP writes are restricted to REVIEWFLOW_STAGE4_ROOT and this section workspace; local_directory mode may edit only this section workspace whitelist and must refresh with reviewflow-step07 stage4-progress.",
         },
     }
     manifest_file = sec_dir / "stage4_manifest.json"
@@ -660,7 +664,7 @@ def _build_evidence_closure_todo_rows(
         elif category == "failed":
             status = "open"
             required_path = "human_manual_fulltext_supply_then_local_ai_read"
-            next_action = "全文自动获取失败，需要人工补充正文 PDF：把 PDF 加到远端 Zotero 或远端 MCP 可读路径，然后登记/重跑 Step 8。"
+            next_action = "全文自动获取失败，需要人工补充正文 PDF：把 PDF 加到当前项目 Zotero 或当前 MCP/本地目录可读路径，然后登记/重跑 Step 8。"
         else:
             status = "open"
             required_path = "watcher_or_local_ai_mcp_fulltext_fetch"
@@ -883,7 +887,7 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
         manual_instruction = clean_text(
             row.get("manual_supply_instruction")
             or report_payload.get("recommended_next_step")
-            or "请在远端 Mac 的 Zotero 对应条目手动添加 PDF，或把 PDF 放到远端 MCP 可读位置后重跑 Step 8；不要放到本机 AI 的项目副本。"
+            or "请在当前项目 Zotero 对应条目手动添加 PDF，或把 PDF 放到当前 MCP/本地目录可读位置后重跑 Step 8；remote_mcp 模式不要放到 AI 客户端的影子副本。"
         )
         failed_fulltext_details.append(
             {
@@ -1476,7 +1480,7 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
 - online_supp_sync：把 `[ONLINE_SUPP:*]` 检索、去重、同步到 Zotero，并补本节真实相关性标签：直接相关 / core 用 `#{section}`，间接相关 / context 用 `##{section}`；可额外补 `stage4:{section}`、`AI补充`、`AI章节分类记录`；不要写入字面量 `#section`、`##section`、`stage4:section` 或裸 `{section}`。
 - fulltext_fetch：下载或读取 Zotero PDF / ScienceDirect 全文；ScienceDirect 必须先走 MCP/API，失败后才 browser/manual；实际使用后标记 `used_in_current_draft`。
 - citation_normalize：把线上临时引用改成 `[REXXX]` 或 `[SUPP:DOI]`。
-- manual_fulltext_supply：MCP/API 与 watcher 都拿不到全文时，由用户把 PDF 人工加入远端 Mac 的 Zotero 条目或远端项目可读位置，再让本地 AI 重新读取并核销。
+- manual_fulltext_supply：MCP/API 与 watcher 都拿不到全文时，由用户把 PDF 人工加入当前项目 Zotero 条目或当前 MCP/本地目录可读位置，再让本地 AI 重新读取并核销。
 - paragraph_rewrite：本地完成或重写 C 段落，确保具体事实有全文/摘要支撑。
 
 ## Imported TODOs
@@ -1573,6 +1577,9 @@ def _write_prompts(
         "protocol": build_protocol_prompt(common),
         "online_roundtrip": build_online_roundtrip_static_prompt(common),
         "local_evidence_resolver": build_local_evidence_resolver_prompt(common),
+        "local_mcp_execution": build_local_mcp_execution_prompt(common),
+        "local_directory_execution": build_local_directory_execution_prompt(common),
+        "collaboration_skill": build_stage4_collaboration_skill_prompt(common),
     }
     for key, text in prompt_payloads.items():
         path = sec_dir / PROMPT_TARGETS[key].format(prefix=prefix)
@@ -1619,15 +1626,37 @@ def _common_prompt_context(
 
 
 def _remote_mcp_write_policy(ctx: dict[str, Any]) -> str:
-    return f"""## Non-negotiable remote MCP write policy
+    return f"""## Execution route and write policy
 
-当前常见部署是：**本地 AI 运行在用户身边的 Mac；项目 root、Zotero、PDF/全文队列和 ReviewFlow MCP 运行在远端 Mac**。因此你必须遵守：
+兼容旧模板关键词：remote MCP write policy。当前主线不再把 remote_mcp 作为默认路线；本机 app 的 Step 8/9 主线默认是 `local_mcp`。
 
-1. 不要在你所在的本机文件系统创建、复制或修改任何项目副本；不要用本机 shell、Python、编辑器、Finder 路径或临时目录写 `03_outputs/05_audit/06_zotero_writeback`。
-2. 所有项目写入只能通过远端 ReviewFlow MCP 的白名单工具完成，目标必须是远端 `REVIEWFLOW_STAGE4_ROOT` 下的当前 section workspace。
-3. 开始前必须调用 `stage4_get_workspace(section="{ctx['section']}")` 或 `stage4_read_context(section="{ctx['section']}")`，核对返回的 `stage4_root` 和 `workspace`。预期 Stage4 root：`{ctx['stage4_root']}`；预期 section workspace：`{ctx['section_workspace']}`。
-4. 如果 MCP 不可用、返回的 root/workspace 不匹配，或你只有本机文件工具：停止项目写入，只在聊天中列出未执行的远端 MCP 调用计划；不要在本机生成“看起来像项目目录”的副本。
-5. 线上无 MCP 模式是例外：线上 AI 只能生成可下载 output package；该 package 由用户下载后通过本地 UI 合并，线上 AI 不得声称已经写入远端项目 root。
+开始前必须先声明并遵守当前执行路线。三条路线可以服务同一套 section workspace，但**同一轮任务只选一条**，不要混写：
+
+```text
+route=remote_mcp
+  AI 客户端不在项目 Mac 上，ReviewFlow MCP / Zotero / PDF 队列在远端项目 Mac。
+  所有项目写入只能通过远端 `stage4_*` MCP 白名单工具进入 `REVIEWFLOW_STAGE4_ROOT`。
+  不得在 AI 客户端本机创建、复制或修改项目副本。
+
+route=local_mcp
+  AI、ReviewFlow MCP、项目 root、Zotero 在同一台 Mac 或同一可信本地环境。
+  仍优先通过 `stage4_*` MCP 白名单工具写入；开始前核对 MCP 返回的 root/workspace。
+  不要绕过 MCP 直接改 Zotero 数据库；Zotero 写回仍走 library-ops / Local API / watcher。
+
+route=local_directory
+  AI 可以直接读写真实 section workspace 目录，且用户明确希望本地目录执行。
+  允许直接编辑当前 workspace 的白名单文件；每轮写入后必须运行/触发 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。
+  只允许写当前 section 下的 `03_outputs/`、`05_audit/`、`06_zotero_writeback/` 和必要的 `00_overview/` 刷新产物；不得写任意路径、不得改 `zotero.sqlite`、不得提交 `.env.local`/PDF/密钥。
+```
+
+共同校验：
+
+1. 预期 Stage4 root：`{ctx['stage4_root']}`。
+2. 预期 section workspace：`{ctx['section_workspace']}`。
+3. MCP 路线开始前必须调用 `stage4_get_workspace(section="{ctx['section']}")` 或 `stage4_read_context(section="{ctx['section']}")`，核对返回的 `stage4_root` 和 `workspace`。
+4. local_directory 路线开始前必须读取 `stage4_manifest.json`，确认 `section="{ctx['section']}"`，并确认当前目录就是上面的 section workspace。
+5. 如果 MCP 不可用且你也不能直接访问真实 workspace，只能输出待执行计划或改用线上往返包；不要生成“看起来像项目目录”的影子副本。
+6. 线上无 MCP 模式是例外：线上 AI 只能生成可下载 output package；该 package 由用户下载后通过本地 UI 合并，线上 AI 不得声称已经写入项目 root。
 """
 
 
@@ -1641,17 +1670,39 @@ def _stage8_9_boundary_policy(ctx: dict[str, Any]) -> str:
 """
 
 
+def _app_mainline_local_mcp_policy(ctx: dict[str, Any], *, step: str) -> str:
+    return f"""## App mainline execution route — fixed to local_mcp
+
+本提示词来自 `/Applications/ReviewFlow.app` 的主线 `{step}` 按钮。默认执行路线固定为：
+
+```text
+execution_route=local_mcp
+```
+
+含义：
+
+1. ReviewFlow app、本地 ReviewFlow MCP、项目 root、Zotero 和全文/library-ops 队列都在这台 Mac 或同一可信本地环境。
+2. 开始前先确认 app 的 `MCP -> 本地 MCP` 已启动，然后调用 `stage4_get_workspace(section="{ctx['section']}")` 或 `stage4_read_context(section="{ctx['section']}")`。
+3. 所有项目写入默认通过本地 MCP 的 `stage4_*` 白名单工具完成，目标必须是：
+   - Stage4 root: `{ctx['stage4_root']}`
+   - section workspace: `{ctx['section_workspace']}`
+4. 不要把下文中的 `remote_mcp` 说明理解成当前主线默认路线；只有用户明确要求远程协作时才切换到 `remote_mcp`。
+5. 不要切换到 `local_directory`，除非用户明确复制了 `LOCAL_DIRECTORY_EXECUTION_PROMPT` 或要求“本地目录执行”。
+6. 如果本地 MCP 不可用、返回的 root/workspace 不匹配，停止写入并提示用户启动/修正本地 MCP；不要创建影子项目目录。
+"""
+
+
 def _fulltext_route_policy(ctx: dict[str, Any]) -> str:
     return """## Fulltext route policy — DOI / Crossref / browser-aware route map
 
 全文获取必须按证据优先级执行，不能直接跳到浏览器下载。对每个 required/core/direct 全文任务，除非 Zotero 已有可读正文 PDF，否则应先跑 DOI resolver：
 
-1. **Zotero first**：先查远端 Zotero 是否已有附件、notes、PDF text 或可读全文片段。若已有正文 PDF，读取正文后再 `stage4_mark_fulltext_used`。
+1. **Zotero first**：先查当前项目 Zotero 是否已有附件、notes、PDF text 或可读全文片段。若已有正文 PDF，读取正文后再 `stage4_mark_fulltext_used` 或在 local_directory 路线写入等价已读状态。
 2. **DOI resolver second**：调用 `resolve_fulltext_path(doi, create_fetch_plan=true)` 或等价 MCP 工具，检查 `recommended_route`、`candidates`、`unpaywall`、`crossref.links`、`browser_landing_url` 和自动创建的 `plan_id`。Crossref 在这里主要用于 publisher metadata、DOI landing URL、license/link 候选；它不是“已读全文”的证明。
 3. **Elsevier / ScienceDirect special case**：对 Elsevier / ScienceDirect / `10.1016/*`，拿到 DOI 后必须优先通过 `sciencedirect_fulltext_by_doi`、`resolve_fulltext_path` 的 Elsevier direct/API candidates，或由 `stage4_request_fulltext_for_draft` 创建的 library-ops 计划。不要先走浏览器，也不要把浏览器下载当作 ScienceDirect 默认路径。
 4. **Non-Elsevier direct/OA/Crossref path**：对非 ScienceDirect 文献，先走 publisher/API/direct candidate、Unpaywall/OA、Crossref fulltext/link candidates，再执行或等待 fulltext_fetch plan。Crossref link 若只是 landing page 或 metadata，不得当成 PDF/fulltext。
-5. **Browser / institutional login fallback**：只有在 Zotero、publisher/API/direct、Unpaywall/Crossref、library-ops queue 均不可用或失败后，才进入 browser fallback。优先复用远端 Mac 的持久浏览器会话；必要时调用 `browser_session_start` / `browser_session_open_logins` / `browser_session_open_doi` / `browser_download_fulltext_for_plan`。若需要人工机构登录、验证码或付费访问，标记为 browser/manual pending 或 `failed_needs_manual_supply`，不要假装完成。
-6. **Manual supply**：仍失败时，要求用户把正文 PDF 加到远端 Mac 的 Zotero 条目，或放到远端 MCP 可读位置，然后重跑 Step 8；不要依赖本地 AI 客户端 Mac 的文件副本。
+5. **Browser / institutional login fallback**：只有在 Zotero、publisher/API/direct、Unpaywall/Crossref、library-ops queue 均不可用或失败后，才进入 browser fallback。优先复用当前项目环境的持久浏览器会话；必要时调用 `browser_session_start` / `browser_session_open_logins` / `browser_session_open_doi` / `browser_download_fulltext_for_plan`。若需要人工机构登录、验证码或付费访问，标记为 browser/manual pending 或 `failed_needs_manual_supply`，不要假装完成。
+6. **Manual supply**：仍失败时，要求用户把正文 PDF 加到当前项目 Zotero 条目，或放到当前 MCP/本地目录可读位置，然后重跑 Step 8；remote_mcp 模式不要依赖 AI 客户端 Mac 的文件副本。
 7. Supporting Information / Supplementary Material / ESI / MMC 不能替代正文全文；如果执行报告出现 `supplementary_pdf_rejected=true` 或 `failure_reason=supplementary_pdf:*` / `supplementary_candidate:*`，必须把该全文请求标为 `failed_needs_manual_supply` 或继续寻找正文 PDF，不能调用 `stage4_mark_fulltext_used`。
 8. `queued_for_watcher`、`pending`、`failed`、`browser_login_needed`、`waiting_for_human_browser_login`、`manual_pdf_attached_needs_ai_read`、`local_ai_read_required`、`online_todo_need_local_fulltext` 都不是可引用证据。只有实际读到正文 PDF text / fulltext 并调用 `stage4_mark_fulltext_used` 后，才能在 C 段落使用全文细节。
 """
@@ -1676,24 +1727,31 @@ def build_master_prompt(ctx: dict[str, Any]) -> str:
 
 你不应该要求用户反复上传/下载大量材料。你应优先使用 MCP + Zotero 文献库：已有文献通过 ZoteroKey/DOI 读取；摘要不足时请求 PDF/全文；段落证据不足时通过 Scopus MCP 补文献；补充文献需要生成入库、打标签、写 `AI章节分类记录` 的计划。
 
-如果 MCP 中存在 `stage4_*` 工具，你必须优先用这些工具把结果直接写回远端 MCP 所在 Mac 的 section 工作区，而不是只在聊天窗口输出大段 Markdown。`stage4_*` 工具是白名单文件工具，只能读写当前 Stage4 section workspace 里的输出、段落和 audit 文件；本地 AI 与远程 AI 都可以使用，但都不得在本机另写项目副本。若 `stage4_get_workspace(section="{ctx['section']}")` 找不到工作区，提示用户确认运行 MCP 的终端已设置 `REVIEWFLOW_STAGE4_ROOT={ctx['stage4_root']}`。
+	如果 MCP 中存在 `stage4_*` 工具，你必须优先用这些工具把结果直接写回 MCP 所绑定的 section 工作区，而不是只在聊天窗口输出大段 Markdown。`stage4_*` 工具是白名单文件工具，只能读写当前 Stage4 section workspace 里的输出、段落和 audit 文件；remote_mcp 和 local_mcp 都可以使用。若 `stage4_get_workspace(section="{ctx['section']}")` 找不到工作区，提示用户确认运行 MCP 的终端已设置 `REVIEWFLOW_STAGE4_ROOT={ctx['stage4_root']}`。只有在明确选择 local_directory 路线时，才允许直接编辑真实 workspace 白名单文件。
 
 ## 0.1 Local / online dual-route policy
 
-ReviewFlow 当前支持两条并行路线：
+	ReviewFlow 当前支持四条协作路线；它们最后都落回同一个 section workspace：
 
-```text
-路线 1：本地 AI + MCP/Zotero
-  在 UI 中一键进入本 section，AI 直接调用远端 MCP 读取 Zotero、补全文、补文献，并只通过 stage4_* 写回远端 03_outputs/05_audit/06_zotero_writeback。
+	```text
+	路线 1：远程 MCP
+	  AI 运行在另一端；项目 root/Zotero/PDF 队列在远端项目 Mac。AI 只能通过远端 stage4_* 写回。
 
-路线 2：线上 AI 无 MCP 往返包
-  UI 生成本 section 的 online input pack；线上 AI 只基于上传包和自身可访问数据库生成 output pack；下载后本地合并，进度统一刷新；所有补文献、全文、[ONLINE_SUPP] 归一化再交给本地 AI/MCP 处理。
-```
+	路线 2：本地 MCP
+	  AI、MCP、项目 root/Zotero 在同一台 Mac 或同一可信本地环境。AI 仍通过 stage4_* 写回，避免绕过白名单。
 
-你必须先判断自己是否能稳定调用 MCP：
+	路线 3：本地目录执行
+	  AI 直接读写真实 section workspace。只允许改白名单文件，写完用 reviewflow-step07 stage4-progress 刷新。
 
-- **能调用 MCP**：按本提示词执行 A/B → Step 8 证据闭环 → Step 9 C 写作，并用 `stage4_*` 写回远端项目 root。
-- **不能调用 MCP**：不要伪装成本地自动化；按 `ONLINE_ROUNDTRIP_PROMPT` 生成输出包。线上推荐完成 A 文献分析和 B 段落大纲；C 逐段最终写作默认留给本地 AI，除非该段证据已经在上传包中完整给出。
+	路线 4：线上 AI 无 MCP 往返包
+	  UI 生成本 section 的 online input pack；线上 AI 只基于上传包和自身可访问数据库生成 output pack；下载后本地合并，进度统一刷新；所有补文献、全文、[ONLINE_SUPP] 归一化再交给本地 AI/MCP 处理。
+	```
+
+	你必须先判断自己属于哪条路线：
+
+	- **remote_mcp / local_mcp**：按本提示词执行 A/B → Step 8 证据闭环 → Step 9 C 写作，并用 `stage4_*` 写回项目 root。
+	- **local_directory**：按 `LOCAL_DIRECTORY_EXECUTION_PROMPT` 的白名单目录写入规则执行，写完运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。
+	- **没有 MCP、也不能访问真实目录**：不要伪装成本地自动化；按 `ONLINE_ROUNDTRIP_PROMPT` 生成输出包。线上推荐完成 A 文献分析和 B 段落大纲；C 逐段最终写作默认留给本地 AI，除非该段证据已经在上传包中完整给出。
 
 线上 AI 补充的文献必须使用 `[ONLINE_SUPP:DOI]` 或 `[ONLINE_SUPP:NO_DOI:短标题]`，并写入 `supplement_candidate_register.csv`，`status=needs_local_mcp_sync`。如果线上 AI 确定采用补充文献，必须同时写回 `07_section_literature_analysis.md` 的 Online supplemental literature 表；若该文献是 core/direct 或用于段落核心 claim，必须写 `fulltext_requirement=required_before_step9` 并登记 `fulltext_request_register.csv`。线上 AI 认为需要全文时，写入 `fulltext_request_register.csv` 和 `LOCAL_AI_TODO.md`，不得把未读全文当作事实来源。
 
@@ -1760,7 +1818,7 @@ ReviewFlow 当前支持两条并行路线：
 
 ### 4.3 Stage4 workspace writeback protocol
 
-如果 MCP 提供以下工具，必须使用它们写回远端 MCP 所在 Mac 的 Stage4 白名单文件：
+	如果 MCP 提供以下工具，必须使用它们写回 MCP 所绑定的 Stage4 白名单文件：
 
 - `stage4_get_queue_summary(section)`：查看本节证据缺口、补文献、全文请求、Zotero 写回计划的待办状态。
 - `stage4_write_output(section, output_key, content)`：写 A/B/C 总输出。`output_key` 使用 `A_literature_analysis`、`B_paragraph_outline`、`C_section_draft`、`C_completion_report`。
@@ -1833,7 +1891,7 @@ C 是 Step 9，不能和 Step 8 证据闭环混在一起。写 C 之前必须确
 
 ## 6. Begin now
 
-请先执行 A 文献分析。如果你能调用 MCP，请先检查 `status`，再调用 `stage4_read_context(section="{ctx['section']}")` 获取工作区上下文，然后按 ZoteroKey 获取 seed 文献。完成 A 后用 `stage4_write_output(..., output_key="A_literature_analysis")` 写回远端项目 root，并调用 `stage4_refresh_progress(section="{ctx['section']}")`。如果不能调用 MCP，不要在本机写项目副本；只输出只读分析草稿和需要远端 MCP/全文补充的 TODO，或改用线上往返包流程。
+	请先执行 A 文献分析。如果你能调用 MCP，请先检查 `status`，再调用 `stage4_read_context(section="{ctx['section']}")` 获取工作区上下文，然后按 ZoteroKey 获取 seed 文献。完成 A 后用 `stage4_write_output(..., output_key="A_literature_analysis")` 写回项目 root，并调用 `stage4_refresh_progress(section="{ctx['section']}")`。如果你选择 local_directory 路线，读取真实 workspace 后直接写 `03_outputs/07_section_literature_analysis.md` 并运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。如果既不能调用 MCP，也不能访问真实目录，不要在本机写影子副本；只输出只读分析草稿和需要 MCP/全文补充的 TODO，或改用线上往返包流程。
 """
 
 
@@ -1919,8 +1977,8 @@ def build_step08_prompt(ctx: dict[str, Any]) -> str:
 ...
 ```
 
-同时把证据缺口复制到 `05_audit/evidence_gap_register.csv`；如可调用 Stage4 MCP 文件工具，对每条缺口调用 `stage4_append_audit_row(section="{ctx['section']}", audit_key="evidence_gap_register", row_json=...)`。补文献候选只能先标为 `status=proposed`；只有已读取并采用的文献才能标为 `used_in_current_draft`，并必须写 Zotero writeback plan。最后用 `stage4_write_output(section="{ctx['section']}", output_key="B_paragraph_outline", content=...)` 写回大纲。
-"""
+	同时把证据缺口复制到 `05_audit/evidence_gap_register.csv`；如可调用 Stage4 MCP 文件工具，对每条缺口调用 `stage4_append_audit_row(section="{ctx['section']}", audit_key="evidence_gap_register", row_json=...)`。如果你在 local_directory 路线，则直接更新真实 workspace 中的 `05_audit/evidence_gap_register.csv`，但不要直接编辑自动合成的 `evidence_closure_todo_register.csv`。补文献候选只能先标为 `status=proposed`；只有已读取并采用的文献才能标为 `used_in_current_draft`，并必须写 Zotero writeback plan。最后用 `stage4_write_output(section="{ctx['section']}", output_key="B_paragraph_outline", content=...)` 写回大纲；local_directory 路线则写入 `03_outputs/08_paragraph_outline.md` 后运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。
+	"""
 
 
 def build_step09_prompt(ctx: dict[str, Any]) -> str:
@@ -1929,6 +1987,8 @@ def build_step09_prompt(ctx: dict[str, Any]) -> str:
 目标 section：`{ctx['section']} {ctx['section_title']}`
 
 每次只写一个段落。写作前先检查该段 evidence sufficiency；如果不足，必须先回到 Step 8 补文献/补全文或说明不能稳健写作。
+
+{_app_mainline_local_mcp_policy(ctx, step="9 复制 C 提示")}
 
 {_remote_mcp_write_policy(ctx)}
 
@@ -1981,8 +2041,8 @@ def build_step09_prompt(ctx: dict[str, Any]) -> str:
 - human review points:
 ```
 
-完成每个段落后，如可调用 Stage4 MCP 文件工具，用 `stage4_write_paragraph(section="{ctx['section']}", paragraph_id="Pxx", content=...)` 写回。完成全部段落后，合并为 `03_outputs/09_section_draft.md`，并生成 `03_outputs/09_section_completion_report.md`；如可调用 Stage4 MCP 文件工具，分别用 `stage4_write_output(section="{ctx['section']}", output_key="C_section_draft", content=...)` 和 `stage4_write_output(section="{ctx['section']}", output_key="C_completion_report", content=...)` 写回，并刷新进度。
-"""
+	完成每个段落后，如可调用 Stage4 MCP 文件工具，用 `stage4_write_paragraph(section="{ctx['section']}", paragraph_id="Pxx", content=...)` 写回。local_directory 路线则写入真实 workspace 的 `03_outputs/09_paragraphs/Pxx.md`。完成全部段落后，合并为 `03_outputs/09_section_draft.md`，并生成 `03_outputs/09_section_completion_report.md`；如可调用 Stage4 MCP 文件工具，分别用 `stage4_write_output(section="{ctx['section']}", output_key="C_section_draft", content=...)` 和 `stage4_write_output(section="{ctx['section']}", output_key="C_completion_report", content=...)` 写回，并刷新进度。local_directory 路线必须在写完后运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。
+	"""
 
 
 def build_online_roundtrip_static_prompt(ctx: dict[str, Any]) -> str:
@@ -2096,7 +2156,7 @@ used_in_current_draft=no
 requested_tool=online_ai_todo
 sync_policy=local_ai_or_library_ops_required
 failure_reason=
-manual_supply_instruction=若 MCP/API 和 watcher 均失败，请用户把 PDF 人工加入远端 Mac 的 Zotero 条目或远端项目可读附件位置，然后让本地 AI 重新 zotero_fetch/include_pdf_text 并 stage4_mark_fulltext_used。
+manual_supply_instruction=若 MCP/API 和 watcher 均失败，请用户把 PDF 人工加入当前项目 Zotero 条目或当前 MCP/本地目录可读附件位置，然后让本地 AI 重新 zotero_fetch/include_pdf_text 并 stage4_mark_fulltext_used。
 ```
 
 `online_todo_register.csv` 建议列：
@@ -2115,19 +2175,35 @@ todo_id,paragraph_id,todo_type,target_ref_or_doi,title,reason,required_local_too
 def _stage8_task_type_playbook(ctx: dict[str, Any]) -> str:
     return f"""## Evidence-closure TODO execution playbook
 
-`05_audit/evidence_closure_todo_register.csv` 是 Step 8 的**总待办视图**。它由 evidence_gap / supplement / fulltext / online_todo / Zotero writeback 等源表在刷新进度时自动合成。**不要直接编辑这张表**来“改状态”；必须更新对应 source register，或调用专用 MCP 工具，然后调用 `stage4_refresh_progress(section="{ctx['section']}")` 让系统重新核销。
+`05_audit/evidence_closure_todo_register.csv` 是 Step 8 的**总待办视图**。它由 evidence_gap / supplement / fulltext / online_todo / Zotero writeback 等源表在刷新进度时自动合成。**不要直接编辑这张表**来“改状态”；必须更新对应 source register，或调用专用 MCP 工具，然后刷新进度。MCP 路线调用 `stage4_refresh_progress(section="{ctx['section']}")`，local_directory 路线运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。
 
-### 0. Driver loop — 本地 AI 必须按这个循环执行
+	### 0. Driver loop — 本地 AI 必须按这个循环执行
 
-1. **确认远端工作区**：调用 `stage4_get_workspace(section="{ctx['section']}")` 和 `stage4_read_context(section="{ctx['section']}")`，确认返回的 `stage4_root` 与 `workspace` 是远端项目路径，并与提示词中的预期路径匹配。
-2. **读取总待办**：调用 `stage4_read_file(section="{ctx['section']}", file_key="evidence_closure_todo_register")` 或 `stage4_get_queue_summary(section="{ctx['section']}")`。把这张表当作执行清单，不要直接改它。
+	0. **选择执行路线**：先明确本轮是 `remote_mcp`、`local_mcp` 还是 `local_directory`。MCP 路线用 `stage4_*` 白名单工具写回；local_directory 路线只允许直接编辑真实 workspace 的白名单文件。
+	1. **确认工作区**：MCP 路线调用 `stage4_get_workspace(section="{ctx['section']}")` 和 `stage4_read_context(section="{ctx['section']}")`，确认返回的 `stage4_root` 与 `workspace` 和预期路径匹配。local_directory 路线读取 `{ctx['section_workspace']}/stage4_manifest.json`，确认 `section="{ctx['section']}"`，并确认当前目录是真实项目目录。
+	2. **读取总待办**：MCP 路线调用 `stage4_read_file(section="{ctx['section']}", file_key="evidence_closure_todo_register")` 或 `stage4_get_queue_summary(section="{ctx['section']}")`；local_directory 路线读取 `05_audit/evidence_closure_todo_register.csv` 和 `stage4_progress.json`。把这张表当作执行清单，不要直接改它。
 3. **只处理未闭环状态**：`open`、`pending`、`queued`、`queued_for_watcher`、`waiting_for_watcher`、`manual_pdf_attached_needs_ai_read`、`local_ai_read_required`、`browser_login_needed`、`waiting_for_human_browser_login`、`failed_needs_manual_supply`、`manual_zotero_sync_needed`、`manual_zotero_synced_needs_verification`。`resolved`、`closed_rejected_or_deferred`、`duplicate`、`rejected`、`deferred` 只在报告中记录，不要重复处理。
 4. **排序处理**：先 `blocking_level=blocks_step9`，再 `required_before_step9`，最后 recommended/context。若同一对象同时有 supplement 与 fulltext 任务，先完成 Zotero 去重/同步/标签/`AI章节分类记录`，再处理全文读取。
 5. **失败项处理规则**：对 `failed_needs_manual_supply`，只有用户已人工补 PDF、人工登记 Zotero 同步，或 todo 中出现新的 MCP-readable path / Zotero key / manual supply evidence 时，才继续读取和核销；否则保留为人工待办，不要无意义地从头重试。
 6. **按 task_type 执行**：使用下面的 task_type 手册。能通过 MCP 完成的要主动完成；不能完成的转为 watcher/manual pending，写清下一步，不能假装 resolved。
-7. **工具可用性规则**：下表工具名是推荐工具。执行前以当前远端 MCP 实际暴露的工具为准；若某工具不存在，不要编造调用结果，改用等价 MCP 工具，或在 Step 8 报告中标为 `unavailable_tool` / `needs_manual_or_watcher`。
+	7. **工具可用性规则**：下表工具名是推荐 MCP 工具。执行前以当前 MCP 实际暴露的工具为准；若某工具不存在，不要编造调用结果，改用等价 MCP 工具。local_directory 路线没有 MCP 工具时，改为更新对应 source register / 输出文件并刷新进度；不能本地验证的 Zotero/PDF 操作标为 `needs_manual_or_watcher`。
 8. **plan 状态规则**：如果有 `related_plan_id`，先查 library-ops plan 状态（如 `get_library_ops_plan` / `library_ops_plan_status` / `fetch_library_ops_plan` / `list_library_ops_queue` 等等价工具）。已 applied/synced 则刷新核销；pending 且 MCP 支持时再执行 `execute_library_ops_plan(plan_id, auto_apply_zotero=true)`；failed 则写 failure_reason 与人工同步/补全文说明。不要重复执行已完成 plan，也不要直接改 JSONL 冒充 watcher 完成。
-9. **刷新—报告—再刷新**：完成一轮处理后，先调用 `stage4_refresh_progress(section="{ctx['section']}")`，读取刷新后的 `evidence_closure_todo_register.csv` / `evidence_closure`。基于刷新后的状态写 `STEP8_EVIDENCE_RESOLUTION_REPORT.md`，然后再次调用 `stage4_refresh_progress(section="{ctx['section']}")`，最终按最后一次 refresh 返回的 `evidence_closure` 汇报。
+	9. **刷新—报告—再刷新**：完成一轮处理后，MCP 路线先调用 `stage4_refresh_progress(section="{ctx['section']}")`；local_directory 路线运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。读取刷新后的 `evidence_closure_todo_register.csv` / `evidence_closure`，基于刷新后的状态写 `STEP8_EVIDENCE_RESOLUTION_REPORT.md`，然后再次刷新，最终按最后一次 refresh 返回的 `evidence_closure` 汇报。
+
+	### 0.1 local_directory write mapping
+
+	若本轮明确选择 `local_directory`，把常见 MCP 文件写操作映射为本地目录操作：
+
+	```text
+	stage4_read_file              -> 读取 <workspace>/<relative_file>
+	stage4_write_output           -> 写 03_outputs/07/08/09 对应 Markdown
+	stage4_write_paragraph        -> 写 03_outputs/09_paragraphs/Pxx.md
+	stage4_append/upsert_audit_row -> 追加或按 key 更新 05_audit 的 source CSV
+	stage4_write_audit_markdown   -> 写 05_audit/LOCAL_AI_TODO.md 或 STEP8_EVIDENCE_RESOLUTION_REPORT.md
+	stage4_refresh_progress       -> reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"
+	```
+
+	local_directory 路线也必须保留同样的完成标准：不要直接编辑 `evidence_closure_todo_register.csv`，不要伪造 watcher / Zotero / PDF 已完成状态，不要写 C 段落来代替 Step 8。
 
 ### 1. task_type → actions / tools / completion criteria
 
@@ -2139,20 +2215,20 @@ def _stage8_task_type_playbook(ctx: dict[str, Any]) -> str:
 | `evidence_gap_resolution` | 回看 A/B，判断缺的是 ref 数量、core/direct 证据、全文、引用归一化，还是段落本身应降级。段落证据数量以 workspace 配置的 `min_refs_per_paragraph`、B 大纲 supporting_refs 和人工标准为准；若无配置，可参考默认值，但不得为了凑数引入边界外文献。 | `stage4_read_file`, `zotero_search`, `zotero_fetch`, `stage4_accept_supplement_for_draft`, `stage4_request_fulltext_for_draft`, `stage4_upsert_audit_row` | 证据足够：upsert `evidence_gap_register` 为 `resolved`，写 confirmed refs/fulltexts。仍缺：创建 supplement/fulltext 任务并保持 open/waiting。无法解决：defer/reject 或 `write_with_caveat`，写理由。Step 8 不写 C 正文。 |
 | `online_todo_need_local_fulltext` 或含 fulltext 的 online todo | 当作全文任务处理，并把 online_todo 与 fulltext_request 关联。 | `stage4_request_fulltext_for_draft`, `stage4_mark_fulltext_used`, `stage4_upsert_audit_row`, `stage4_refresh_progress` | 全文已读并 mark used 后，才能把 `online_todo_register` 置为 resolved。只创建下载 plan 时只能标 `waiting_for_watcher` 或保持 open。 |
 | `online_todo_need_local_zotero_sync` 或含 supp/zotero 的 online todo | 当作补文献同步任务处理。若用户已手动同步 Zotero，先验证 Zotero key/DOI/标签/note。 | `zotero_search`, `zotero_fetch`, `stage4_accept_supplement_for_draft`, `stage4_mark_supplement_manually_synced`, `stage4_upsert_audit_row` | Zotero 已入库/去重，并完成章节标签、`AI章节分类记录`、段落用途后，才能核销 online todo。若只能创建 ingest/tag plan，则标 `waiting_for_watcher`。core/direct 文献同步后仍要检查是否另有全文任务。 |
-| `zotero_writeback_plan` | 先查 `related_plan_id` 的 library-ops 状态；已完成则只刷新核销，pending 才执行，failed 写人工说明。 | `get_library_ops_plan`, `library_ops_plan_status`, `fetch_library_ops_plan`, `list_library_ops_queue`, `execute_library_ops_plan`, `apply_library_ops_execution`, `stage4_mark_supplement_manually_synced`, `stage4_refresh_progress` | plan 已 applied/synced，或人工确认远端 Zotero 已完成并登记后，刷新进度核销。不要直接改 JSONL 冒充 watcher 完成，不要重复执行已完成 plan。 |
+| `zotero_writeback_plan` | 先查 `related_plan_id` 的 library-ops 状态；已完成则只刷新核销，pending 才执行，failed 写人工说明。 | `get_library_ops_plan`, `library_ops_plan_status`, `fetch_library_ops_plan`, `list_library_ops_queue`, `execute_library_ops_plan`, `apply_library_ops_execution`, `stage4_mark_supplement_manually_synced`, `stage4_refresh_progress` | plan 已 applied/synced，或人工确认当前项目 Zotero 已完成并登记后，刷新进度核销。不要直接改 JSONL 冒充 watcher 完成，不要重复执行已完成 plan。 |
 | 其他 `online_local_todo` | 根据 `next_action` / `required_path` 映射到 supplement、fulltext、evidence_gap 或人工审查。 | `stage4_upsert_audit_row` 与上述对应工具 | 处理真实源问题后，再把 `online_todo_register` upsert 为 `resolved` / `deferred` / `waiting_for_watcher` / `failed_needs_manual_supply`。不确定时保持 open，并写清用户、watcher 或本地 AI 下一步。 |
 
 ### 2. Fulltext subroutine — required/core/direct 全文必须走完
 
 对每个 required/core/direct 全文任务，按顺序尝试；不要直接跳到浏览器。
 
-1. **Zotero first**：`zotero_search` / `zotero_fetch(include_pdf_text=true)`。若远端 Zotero 已有或用户已人工补充正文 PDF，读取正文，确认不是 SI/ESI/MMC，再 `stage4_mark_fulltext_used`。
+1. **Zotero first**：`zotero_search` / `zotero_fetch(include_pdf_text=true)`。若当前项目 Zotero 已有或用户已人工补充正文 PDF，读取正文，确认不是 SI/ESI/MMC，再 `stage4_mark_fulltext_used` 或写入 local_directory 等价已读状态。
 2. **DOI resolver second**：无可读正文时调用 `resolve_fulltext_path(doi, title=..., publisher_hint=..., create_fetch_plan=true)`，检查 `recommended_route`、`plan_id`、`candidates`、`unpaywall`、`crossref.links`、`browser_landing_url`。Crossref 只是 metadata/link/candidate，不是全文已读证明。
 3. **Elsevier / ScienceDirect / `10.1016/*`**：必须优先 `sciencedirect_fulltext_by_doi`、Elsevier direct/API candidate 或 `stage4_request_fulltext_for_draft` / library-ops queue；不要先 browser，即使某处有 `prefer_browser=true`。
 4. **非 Elsevier**：按 resolver 返回顺序尝试 publisher/API/direct、Unpaywall/OA、Crossref fulltext/link candidates，再创建/执行 `fulltext_fetch` plan。
 5. **执行 plan**：若有 `related_plan_id` 或 resolver 新建 `plan_id`，先查 plan 状态；pending 且 MCP 暴露 `execute_library_ops_plan(plan_id, auto_apply_zotero=true)` 时执行一次；之后重新 `zotero_fetch(include_pdf_text=true)` 读取正文，再 mark used。
 6. **Browser fallback**：只有 Zotero、direct/API、OA/Crossref、queue 均失败后，才用 `browser_session_start` / `browser_session_open_logins` / `browser_session_open_doi` / `browser_download_fulltext_for_plan`。需要人工机构登录、验证码或付费权限时，标 `browser_login_needed`、`waiting_for_human_browser_login` 或 `failed_needs_manual_supply`。
-7. **Manual supply**：仍失败时，upsert `fulltext_request_register`：`status=failed_needs_manual_supply`，写 `failure_reason` 和 `manual_supply_instruction`：用户应在远端 Mac 的 Zotero 条目附加正文 PDF，或放到远端 MCP 可读位置；之后重跑 Step 8 读取并 mark used。没有新的人工补充线索时，保持人工待办，不要反复自动重试。
+7. **Manual supply**：仍失败时，upsert `fulltext_request_register`：`status=failed_needs_manual_supply`，写 `failure_reason` 和 `manual_supply_instruction`：用户应在当前项目 Zotero 条目附加正文 PDF，或放到当前 MCP/本地目录可读位置；之后重跑 Step 8 读取并 mark used。没有新的人工补充线索时，保持人工待办，不要反复自动重试。
 
 ### 3. Completion definitions — 不能提前核销
 
@@ -2167,7 +2243,9 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 
 目标 section：`{ctx['section']} {ctx['section_title']}`
 
-你的任务是执行 Step 8 证据闭环：把线上 A/B 输出中的 `[ONLINE_SUPP:*]`、全文请求、Zotero 同步、online todo 和段落证据缺口，转成远端项目中可追踪、可刷新、可核销的证据状态。**不要重写 A/B，不要写 C 正式初稿；Step 9 才写 `09_paragraphs/Pxx.md` 和 `09_section_draft.md`。**
+	你的任务是执行 Step 8 证据闭环：把线上 A/B 输出中的 `[ONLINE_SUPP:*]`、全文请求、Zotero 同步、online todo 和段落证据缺口，转成当前 section workspace 中可追踪、可刷新、可核销的证据状态。App 主线默认使用 `local_mcp`；只有用户明确指定时才改用 `remote_mcp` 或 `local_directory`。**不要重写 A/B，不要写 C 正式初稿；Step 9 才写 `09_paragraphs/Pxx.md` 和 `09_section_draft.md`。**
+
+{_app_mainline_local_mcp_policy(ctx, step="8 复制闭环提示")}
 
 {_remote_mcp_write_policy(ctx)}
 
@@ -2177,17 +2255,17 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 
 开始后按顺序读取：
 
-1. `stage4_get_workspace(section="{ctx['section']}")` 与 `stage4_read_context(section="{ctx['section']}")`。
-2. `05_audit/evidence_closure_todo_register.csv`。这是本次执行的主任务清单。
-3. 相关源表：`supplement_candidate_register.csv`、`fulltext_request_register.csv`、`online_todo_register.csv`、`evidence_gap_register.csv`、`LOCAL_AI_TODO.md`、`01_inputs/*_existing_dois.txt`、A 分析与 B 大纲。
+	1. MCP 路线：`stage4_get_workspace(section="{ctx['section']}")` 与 `stage4_read_context(section="{ctx['section']}")`。local_directory 路线：读取 `{ctx['section_workspace']}/stage4_manifest.json` 与 `stage4_progress.json`。
+	2. `05_audit/evidence_closure_todo_register.csv`。这是本次执行的主任务清单，local_directory 路线直接从真实 workspace 读取。
+	3. 相关源表：`supplement_candidate_register.csv`、`fulltext_request_register.csv`、`online_todo_register.csv`、`evidence_gap_register.csv`、`LOCAL_AI_TODO.md`、`01_inputs/*_existing_dois.txt`、A 分析与 B 大纲。
 
-如果 MCP 不可用或 workspace 不匹配，停止写入，只在聊天中列出待执行的远端 MCP 调用计划。
+	如果 MCP 不可用且你没有真实 workspace 的本地目录写权限，停止写入，只在聊天中列出待执行计划。不要写影子目录。
 
 {_stage8_task_type_playbook(ctx)}
 
 ## Step 8 allowed writes
 
-只允许通过远端 MCP 写这些 Step 8 结果：
+	只允许通过所选路线写这些 Step 8 结果：MCP 路线用 `stage4_*` 工具；local_directory 路线直接更新真实 workspace 中对应文件并刷新进度。
 
 - `supplement_candidate_register.csv`：补文献 duplicate/adopt/reject/defer/manual_zotero_synced 等状态。
 - `fulltext_request_register.csv`：全文 queued/used/failed/manual/browser pending 等状态。
@@ -2247,9 +2325,9 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 
 结束时必须按这个顺序收尾：
 
-1. 先调用 `stage4_refresh_progress(section="{ctx['section']}")`，读取刷新后的 `evidence_closure_todo_register.csv` 和 `evidence_closure`。
+	1. MCP 路线先调用 `stage4_refresh_progress(section="{ctx['section']}")`；local_directory 路线先运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`，然后读取刷新后的 `evidence_closure_todo_register.csv` 和 `evidence_closure`。
 2. 基于刷新后的状态写 `STEP8_EVIDENCE_RESOLUTION_REPORT.md`，不要把处理前的旧 open 任务写成最终状态。
-3. 再调用一次 `stage4_refresh_progress(section="{ctx['section']}")`，让 dashboard 记录 Step 8 报告已写入。
+	3. 再刷新一次，让 dashboard 记录 Step 8 报告已写入。
 4. 最终聊天回复不要输出 C 正文，只根据最后一次 refresh 返回的 `evidence_closure` 汇报：
 
 - `status`
@@ -2258,7 +2336,202 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 - `manual_fulltext_supply_needed`
 - 哪些任务应由本地 AI 继续、哪些等 watcher、哪些需要人工补 PDF/同步 Zotero
 
-只有当 `status=evidence_closed`，才说明可以进入 Step 9；否则先继续处理剩余证据闭环任务。
+	只有当 `status=evidence_closed`，才说明可以进入 Step 9；否则先继续处理剩余证据闭环任务。
+	"""
+
+
+def build_local_mcp_execution_prompt(ctx: dict[str, Any]) -> str:
+    return f"""# Stage 4 local MCP collaboration prompt
+
+目标 section：`{ctx['section']} {ctx['section_title']}`
+
+本提示词用于 **local_mcp 路线**：AI、ReviewFlow MCP、项目 root、Zotero、PDF/全文队列在同一台 Mac 或同一可信本地环境。你仍然通过 `stage4_*` 白名单工具写回，不直接改 Zotero 数据库，也不绕过 source register 规则。
+
+{_remote_mcp_write_policy(ctx)}
+
+{_stage8_9_boundary_policy(ctx)}
+
+{_fulltext_route_policy(ctx)}
+
+## Local MCP mainline
+
+```text
+1. 确认 MCP：调用 status，确认 profile、Zotero、Elsevier/ScienceDirect、library-ops queue 可用。
+2. 确认工作区：stage4_get_workspace(section="{ctx['section']}")，核对 stage4_root 和 workspace。
+3. 读取上下文：stage4_read_context(section="{ctx['section']}")，优先读 seed context、A/B、progress、evidence_closure_todo_register。
+4. A/B：若 A 或 B 未完成，可按 07/08 prompt 完成，并用 stage4_write_output 写回。
+5. Step 8：用 LOCAL_EVIDENCE_RESOLVER_PROMPT 执行证据闭环，只更新 source registers / LOCAL_AI_TODO / STEP8_EVIDENCE_RESOLUTION_REPORT，不写 C。
+6. Step 9：只有 Step 8 报告显示段落 evidence_closed 或 write_with_caveat，才用 09 prompt 写 Pxx、section draft 和 completion report。
+7. 每个阶段结束调用 stage4_refresh_progress(section="{ctx['section']}")；必要时刷新整篇 index。
+```
+
+## Local MCP Step 8 focus
+
+- `evidence_closure_todo_register.csv` 是执行清单，不是手工改状态的源表。
+- supplement 任务必须经历去重、研究型论文判断、Zotero 同步/人工同步验证、章节标签和 `AI章节分类记录`。
+- fulltext 任务必须实际读到正文 PDF/fulltext，并确认不是 SI/ESI/MMC，才能 `stage4_mark_fulltext_used`。
+- ScienceDirect / Elsevier / `10.1016/*` 必须 Zotero → API/direct/queue → browser/manual fallback。
+- 一轮处理后按“刷新 → 写 Step 8 报告 → 再刷新”收尾。
+
+## Local MCP Step 9 focus
+
+- 写作前读取 `08_paragraph_outline.md`、`STEP8_EVIDENCE_RESOLUTION_REPORT.md` 和最新 `stage4_progress.json`。
+- C 正文中不得遗留 `[ONLINE_SUPP:*]`、`queued_for_watcher`、`failed_needs_manual_supply` 当作证据。
+- 每段先写 Evidence check；若仍缺证据，写 `decision=pause_for_local_evidence` 并回到 Step 8，不要硬写。
+- 完成后用 `stage4_write_paragraph`、`stage4_write_output(..., C_section_draft)`、`stage4_write_output(..., C_completion_report)` 写回并刷新。
+"""
+
+
+def build_local_directory_execution_prompt(ctx: dict[str, Any]) -> str:
+    return f"""# Stage 4 local directory execution prompt
+
+目标 section：`{ctx['section']} {ctx['section_title']}`
+
+本提示词用于 **local_directory 路线**：你可以直接读写真实 section workspace 目录，而不是通过 MCP 文件工具写回。这个模式适合 Codex/本地 agent 与项目目录在同一台机器上协作。所有写入必须限制在当前 section workspace 白名单内。
+
+{_remote_mcp_write_policy(ctx)}
+
+{_stage8_9_boundary_policy(ctx)}
+
+{_fulltext_route_policy(ctx)}
+
+## Workspace contract
+
+- workspace: `{ctx['section_workspace']}`
+- Stage4 root: `{ctx['stage4_root']}`
+- section: `{ctx['section']} {ctx['section_title']}`
+
+开始前读取并核对：
+
+```text
+stage4_manifest.json
+stage4_progress.json
+01_inputs/*_mcp_seed_context.md
+01_inputs/*_outline_context.md
+03_outputs/07_section_literature_analysis.md
+03_outputs/08_paragraph_outline.md
+05_audit/evidence_closure_todo_register.csv
+```
+
+允许写入：
+
+```text
+03_outputs/07_section_literature_analysis.md
+03_outputs/08_paragraph_outline.md
+03_outputs/09_paragraphs/Pxx.md
+03_outputs/09_section_draft.md
+03_outputs/09_section_completion_report.md
+05_audit/evidence_gap_register.csv
+05_audit/supplement_candidate_register.csv
+05_audit/fulltext_request_register.csv
+05_audit/online_todo_register.csv
+05_audit/LOCAL_AI_TODO.md
+05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md
+06_zotero_writeback/zotero_stage4_writeback_plan.jsonl
+```
+
+禁止写入：
+
+```text
+zotero.sqlite
+.env.local / API keys / cookies / tokens
+下载的商业全文 PDF
+任意 workspace 外路径
+05_audit/evidence_closure_todo_register.csv 的状态伪改
+```
+
+## Local directory Step 8
+
+1. 读取 `evidence_closure_todo_register.csv` 作为总待办视图，但不要直接改它。
+2. 对每个 open 待办，更新对应 source register：`supplement_candidate_register.csv`、`fulltext_request_register.csv`、`online_todo_register.csv` 或 `evidence_gap_register.csv`。
+3. Zotero 同步、PDF 下载、Elsevier API、browser login 等不能靠本地文件伪造完成；只能记录 watcher/manual/local_ai_read_required 等真实状态。
+4. 已人工补 PDF 或 watcher 已获取 PDF 时，仍需实际读取正文后才能把 fulltext 标为 used。
+5. 写 `STEP8_EVIDENCE_RESOLUTION_REPORT.md` 前后都运行：
+
+```bash
+reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"
+```
+
+6. Step 8 不写 `03_outputs/09_paragraphs/*`、`09_section_draft.md` 或 `09_section_completion_report.md`。
+
+{_stage8_task_type_playbook(ctx)}
+
+## Local directory Step 9
+
+1. 读取最新 `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`、`stage4_progress.json`、`03_outputs/08_paragraph_outline.md`。
+2. 对每个 Pxx 判断：`evidence_closed` / `write_with_caveat` 才能写；`pause_for_local_evidence` 回 Step 8。
+3. 写 `03_outputs/09_paragraphs/Pxx.md`，每段必须包含 Evidence check、Draft paragraph、Audit notes。
+4. 合并 `03_outputs/09_section_draft.md`，再写 `03_outputs/09_section_completion_report.md`。
+5. 写完运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。
+
+最终回复只汇报文件路径、刷新状态、剩余证据待办和需要人工审查的点；不要把长篇 C 正文粘回聊天。
+"""
+
+
+def build_stage4_collaboration_skill_prompt(ctx: dict[str, Any]) -> str:
+    return f"""# ReviewFlow Stage4 section collaboration skill
+
+适用范围：不同章节的 Stage4 A/B → Step 8 证据闭环 → Step 9 C 初稿协作。
+
+当前 section：`{ctx['section']} {ctx['section_title']}`
+workspace：`{ctx['section_workspace']}`
+
+## Skill intent
+
+把线上/本地 AI、MCP、Zotero、PDF/全文、watcher 和人工补充动作收敛到同一个 section workspace。AI 负责判断、检索、证据闭环和写作；本地代码负责文件同步、校验、进度刷新和 Zotero 写回计划；人工负责最终学术判断和授权。
+
+## Execution routes
+
+1. `remote_mcp`：远端 MCP 是主执行面。AI 只能通过 `stage4_*` 写远端 workspace。
+2. `local_mcp`：本地 MCP 是主执行面。AI 仍通过 `stage4_*` 写 workspace。
+3. `local_directory`：本地真实目录是主执行面。AI 只改当前 section 白名单文件，并用 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"` 刷新。
+4. `online_roundtrip`：没有 MCP/目录写权限时，只产出 output package，合并后交给 Step 8。
+
+## Always use this order
+
+```text
+1. 选择执行路线并核对 workspace
+2. 读取 A/B、seed context、progress、evidence_closure_todo_register
+3. 若 A/B 缺失，先补 A/B
+4. Step 8 只做证据闭环
+5. 刷新 → 写 STEP8_EVIDENCE_RESOLUTION_REPORT.md → 再刷新
+6. Step 9 只写已闭环或明确 write_with_caveat 的段落
+7. 写 Pxx → section draft → completion report → 刷新
+```
+
+## Step 8 hard boundary
+
+Step 8 不写 C 正文。它只处理：
+
+- `[ONLINE_SUPP:*]` 去重、采用/拒绝/延期、Zotero 同步或人工同步验证。
+- required/core/direct 全文下载、读取、`stage4_mark_fulltext_used` 或本地目录等价 source register 状态。
+- evidence gap 关闭、延期、替换文献或写作 caveat。
+- `LOCAL_AI_TODO.md`、source registers、`STEP8_EVIDENCE_RESOLUTION_REPORT.md`。
+
+## Step 9 hard boundary
+
+Step 9 写 C，但不得把未闭环待办当作证据：
+
+- 不引用未归一化的 `[ONLINE_SUPP:*]`。
+- 不引用只 queued / pending / failed / browser_login_needed 的全文。
+- 不写摘要或全文中没有的信息。
+- 每段先做 Evidence check；不满足则 `pause_for_local_evidence`。
+
+## Reusable prompts in this workspace
+
+- Master: `02_ai_prompts/*_AI_MASTER_PROMPT.md`
+- Step 8: `02_ai_prompts/*_LOCAL_EVIDENCE_RESOLVER_PROMPT.md`
+- Step 9: `02_ai_prompts/*_09_PARAGRAPH_WRITING_PROMPT_TEMPLATE.md`
+- Local MCP route: `02_ai_prompts/*_LOCAL_MCP_EXECUTION_PROMPT.md`
+- Local directory route: `02_ai_prompts/*_LOCAL_DIRECTORY_EXECUTION_PROMPT.md`
+
+## Never do
+
+- 不直接写 `zotero.sqlite`。
+- 不提交 `.env.local`、API key、cookie、token、商业全文 PDF。
+- 不把 `evidence_closure_todo_register.csv` 当 source of truth 直接改状态。
+- 不伪造 MCP、watcher、Zotero、PDF 已完成结果。
+- 不让 local_directory 路线写 workspace 外路径。
 """
 
 def build_protocol_prompt(ctx: dict[str, Any]) -> str:
@@ -2319,7 +2592,7 @@ def build_protocol_prompt(ctx: dict[str, Any]) -> str:
 
 ## Stage4 file writeback policy
 
-项目 root 在远端 Mac；本地 AI 不得直接写本机副本。优先用 Stage4 MCP 文件工具完成写回：
+	remote_mcp / local_mcp 路线优先用 Stage4 MCP 文件工具完成写回；local_directory 路线只在真实 workspace 中直接写白名单文件：
 
 ```text
 stage4_write_output(section="{ctx['section']}", output_key="A_literature_analysis", content=...)
@@ -2330,7 +2603,7 @@ stage4_write_output(section="{ctx['section']}", output_key="C_completion_report"
 stage4_refresh_progress(section="{ctx['section']}")
 ```
 
-这些工具只允许读写当前 Stage4 section workspace 中的白名单文件；如果环境设置了 `REVIEWFLOW_STAGE4_WRITE_TOKEN`，写工具需要传入 `auth_token`。禁止绕过这些工具在本机或任意路径写项目文件。
+	这些工具只允许读写当前 Stage4 section workspace 中的白名单文件；如果环境设置了 `REVIEWFLOW_STAGE4_WRITE_TOKEN`，写工具需要传入 `auth_token`。禁止绕过所选路线在任意路径写项目文件；local_directory 路线写完必须运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。
 
 ## Audit file mapping
 
@@ -2367,7 +2640,7 @@ def _write_dashboard(sec_dir: Path, section: str, title: str, topic: str, select
         "## Current section workflow",
         "",
         "```text",
-        "choose section → generate workspace → local MCP autopilot OR online package round-trip → A/B → local evidence resolver → C final draft → refresh article index",
+        "choose section → generate workspace → remote MCP OR local MCP OR local directory OR online package round-trip → A/B → Step 8 evidence resolver → Step 9 C final draft → refresh article index",
         "```",
         "",
         "## Counts",
@@ -2378,11 +2651,12 @@ def _write_dashboard(sec_dir: Path, section: str, title: str, topic: str, select
         "",
         "## Recommended next action",
         "",
-        f"1. Local AI route: copy `02_ai_prompts/{prefix}_AI_MASTER_PROMPT.md`; if remote MCP works, let AI call `stage4_read_context` and write only through MCP into the remote Stage4 root.",
-        f"2. Online AI route: create an online input pack and use `02_ai_prompts/{prefix}_ONLINE_ROUNDTRIP_PROMPT.md`; merge the returned output package into this workspace.",
-        "3. Recommended hybrid: online AI completes A/B and C0 writing brief; local AI/MCP completes Step 8 evidence closure before Step 9 C final paragraph drafting.",
-        "4. Watch `05_audit/LOCAL_AI_TODO.md`, `online_todo_register.csv`, `STEP8_EVIDENCE_RESOLUTION_REPORT.md`, supplement/fulltext registers after every merge.",
-        "5. Run `reviewflow-step07 stage4-progress --workspace <this-dir>` or `stage4_refresh_progress` to refresh status.",
+        f"1. MCP route: copy `02_ai_prompts/{prefix}_AI_MASTER_PROMPT.md`; if remote_mcp or local_mcp works, let AI call `stage4_read_context` and write only through `stage4_*` MCP tools.",
+        f"2. Local directory route: use `02_ai_prompts/{prefix}_LOCAL_DIRECTORY_EXECUTION_PROMPT.md`; edit only this workspace whitelist and refresh with `reviewflow-step07 stage4-progress --workspace <this-dir>`.",
+        f"3. Online AI route: create an online input pack and use `02_ai_prompts/{prefix}_ONLINE_ROUNDTRIP_PROMPT.md`; merge the returned output package into this workspace.",
+        "4. Recommended hybrid: online AI completes A/B and C0 writing brief; local AI/MCP or local_directory completes Step 8 evidence closure before Step 9 C final paragraph drafting.",
+        "5. Watch `05_audit/LOCAL_AI_TODO.md`, `online_todo_register.csv`, `STEP8_EVIDENCE_RESOLUTION_REPORT.md`, supplement/fulltext registers after every merge.",
+        "6. Run `reviewflow-step07 stage4-progress --workspace <this-dir>` or `stage4_refresh_progress` to refresh status.",
         "",
         "## Files to watch",
         "",
@@ -2501,7 +2775,7 @@ def _write_progress_markdown(sec_dir: Path, progress: dict[str, Any]) -> None:
             "",
             "## Fulltexts needing manual supply（全文自动获取失败）",
             "",
-            "有全文获取失败或延期项。请打开 `05_audit/fulltext_request_register.csv` 查看 `failure_reason` 和 `manual_supply_instruction`。人工补充时，把 PDF 加入远端 Mac 的 Zotero 条目，或放入远端项目/MCP 可读附件位置；随后让本地 AI 重新读取 PDF text，调用 `stage4_mark_fulltext_used`，再刷新本节进度。",
+            "有全文获取失败或延期项。请打开 `05_audit/fulltext_request_register.csv` 查看 `failure_reason` 和 `manual_supply_instruction`。人工补充时，把 PDF 加入当前项目 Zotero 条目，或放入当前 MCP/本地目录可读附件位置；随后让本地 AI 重新读取 PDF text，调用 `stage4_mark_fulltext_used` 或写入等价已读状态，再刷新本节进度。",
         ])
 
     lines.extend(["", "## Audit files", "", "| audit | status | file |", "|---|---|---|"])
@@ -2604,7 +2878,7 @@ def _write_stage4_dashboard_markdown(sec_dir: Path, progress: dict[str, Any]) ->
             "",
             "- 打开 `05_audit/fulltext_request_register.csv`，找到 `status=failed_needs_manual_supply` / `failed` 的行。",
             "- 优先确认该 DOI 是否为 ScienceDirect/Elsevier；如果是，先让本地 AI/MCP 复查 `sciencedirect_fulltext_by_doi` 或 fulltext queue 是否确实失败。",
-            "- 人工把 PDF 加入远端 Mac 的 Zotero 条目，或放入远端项目/MCP 可读附件位置。不要只放在本地 AI 所在 Mac 的副本目录。",
+            "- 人工把 PDF 加入当前项目 Zotero 条目，或放入当前 MCP/本地目录可读附件位置。remote_mcp 模式不要只放在 AI 客户端的影子副本目录。",
             "- 让本地 AI 重新调用 Zotero/PDF text 读取工具，成功后调用 `stage4_mark_fulltext_used` 并 `stage4_refresh_progress`。",
         ])
 
@@ -2751,7 +3025,7 @@ def _set_if_missing(row: dict[str, Any], key: str, value: Any) -> bool:
 
 
 def _default_manual_fulltext_instruction() -> str:
-    return "请在远端 Mac 的 Zotero 对应条目手动添加正文 PDF，或把 PDF 放到远端 MCP 可读位置后重跑 Step 8；不要放到本机 AI 的项目副本。"
+    return "请在当前项目 Zotero 对应条目手动添加正文 PDF，或把 PDF 放到当前 MCP/本地目录可读位置后重跑 Step 8；remote_mcp 模式不要放到 AI 客户端的影子副本。"
 
 
 def _row_probe_values(row: dict[str, Any], keys: list[str]) -> set[str]:

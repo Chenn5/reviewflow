@@ -115,11 +115,13 @@ reviewflow-step06 sync-zotero \
 Step 06 分类表 + 文献库 + outline
   → 生成 stage4_sections/x.x 工作区
   → 复制 02_ai_prompts/SECTION_x.x_AI_MASTER_PROMPT.md 给线上/线下 AI
-  → AI 通过 MCP + Zotero 在当前 section 内完成 A 文献分析、B 段落大纲、C 逐段初稿
+  → 按远程 MCP / 本地 MCP / 本地目录 / 线上包路线之一执行
+  → AI 在当前 section 内完成 A 文献分析、B 段落大纲、Step 8 证据闭环、Step 9 C 逐段初稿
   → AI 在工作过程中直接决定补文献 adopt/reject/defer
   → 被 AI 采用的补充文献通过 stage4_accept_supplement_for_draft 自动进入 Zotero 同步 queue
-  → 如果 MCP 暴露了 stage4_* 文件工具，AI 可直接写回 03_outputs/ 和 05_audit/
-  → 如果没有 stage4_* 文件工具，AI 输出 Markdown，由用户手动保存到对应文件
+  → 如果 MCP 暴露了 stage4_* 文件工具，AI 可通过白名单工具写回 03_outputs/ 和 05_audit/
+  → 如果选择本地目录执行，AI 只改真实 section workspace 的白名单文件并刷新进度
+  → 如果没有 MCP/目录写权限，线上 AI 输出 package，由用户合并回 workspace
   → MCP 调用、证据缺口、补文献采用记录、全文请求、Zotero 同步账本保存到 05_audit/ 与 06_zotero_writeback/
   → 本地 watcher 自动同步 Zotero；刷新进度，继续下一个 section
 ```
@@ -163,6 +165,9 @@ runs/stage4_sections/2.1/
   02_ai_prompts/SECTION_2.1_08_PARAGRAPH_OUTLINE_PROMPT.md
   02_ai_prompts/SECTION_2.1_09_PARAGRAPH_WRITING_PROMPT_TEMPLATE.md
   02_ai_prompts/SECTION_2.1_MCP_ZOTERO_PROTOCOL.md
+  02_ai_prompts/SECTION_2.1_LOCAL_MCP_EXECUTION_PROMPT.md
+  02_ai_prompts/SECTION_2.1_LOCAL_DIRECTORY_EXECUTION_PROMPT.md
+  02_ai_prompts/SECTION_2.1_STAGE4_COLLABORATION_SKILL.md
   03_outputs/07_section_literature_analysis.md
   03_outputs/08_paragraph_outline.md
   03_outputs/09_paragraphs/Pxx_TEMPLATE.md
@@ -207,7 +212,7 @@ runs/stage4_sections/stage4_sections_index.csv
 - 仍不足时调用 `propose_fulltext_fetch` 生成本地 queue plan，不能硬写具体事实。
 - 某段文献不足时，先登记 evidence gap，再用 `scopus_search` / `find_supplemental_papers` 补候选。
 - 接受补充文献时必须调用 `propose_ingest_candidate`，并沿用既有文献库标签规则：直接相关 / core 文献用 `#{section}`，间接相关 / context 文献用 `##{section}`；可额外准备 `AI补充`、`stage4:{section}` 标签和 `AI章节分类记录` note。不得把字面量 `#section`、`##section`、`stage4:section` 或裸章节号写入 Zotero。
-- 如果 Research MCP 中有 Stage4 文件工具，AI 应使用 `stage4_read_context` 读取当前 section，再用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_upsert_audit_row` / `stage4_append_audit_row`、`stage4_write_audit_markdown`、`stage4_append_zotero_writeback_plan` 直接写回远端 MCP 所在 Mac 的 section 工作区；不得在本机 Mac 写项目副本。
+- 如果 Research MCP 中有 Stage4 文件工具，AI 应使用 `stage4_read_context` 读取当前 section，再用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_upsert_audit_row` / `stage4_append_audit_row`、`stage4_write_audit_markdown`、`stage4_append_zotero_writeback_plan` 写回 MCP 所绑定的 section 工作区。remote_mcp 不得在 AI 客户端写项目副本；local_mcp 仍走白名单工具；local_directory 只能改真实 workspace 白名单文件并刷新进度。
 - Stage4 文件工具不允许任意路径读写，只能读写 `REVIEWFLOW_STAGE4_ROOT/<section>/` 里的白名单文件；覆盖写入前会自动备份到 `04_versions/`。
 - 如果设置了 `REVIEWFLOW_STAGE4_WRITE_TOKEN`，远程 AI 调用写工具时必须传入 `auth_token`。
 - 线上/本地协作时，Step 8 只做证据闭环（`[ONLINE_SUPP]`、Zotero、全文、标签和引用归一化），Step 9 才写 C 逐段初稿。

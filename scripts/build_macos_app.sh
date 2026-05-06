@@ -7,14 +7,14 @@ Usage:
   scripts/build_macos_app.sh [options]
 
 Options:
-  --portable                 Bundle Python backend source, a Python runtime, and Chromium into the app.
-  --with-playwright-browsers  Explicitly bundle Playwright Chromium. This is the portable default.
+  --portable                 Bundle Python backend source and a Python runtime into the app.
+  --with-playwright-browsers  Explicitly bundle Playwright Chromium for a fully self-contained app.
   --without-playwright-browsers
-                             Do not bundle Playwright Chromium. Creates a smaller app, but browser fallback
-                             will require a separate local Playwright browser install.
+                             Do not bundle Playwright Chromium. This is the portable default and is preferred
+                             for local /Applications updates. Browser fallback uses local Chrome/Playwright.
   --output PATH              Output .app path. Defaults:
                                 dev:      macos/ReviewFlowMac/.build/ReviewFlowMac.app
-                                portable: dist/ReviewFlow.app
+                                portable: /Applications/ReviewFlow.app
   --configuration debug|release
                              Swift build configuration. Default: debug.
   --python-runtime uv|venv   Runtime strategy for portable builds. Default: uv.
@@ -30,7 +30,8 @@ Options:
 Examples:
   scripts/build_macos_app.sh
   scripts/build_macos_app.sh --portable
-  scripts/build_macos_app.sh --portable --without-playwright-browsers --configuration release
+  scripts/build_macos_app.sh --portable --configuration release
+  scripts/build_macos_app.sh --portable --with-playwright-browsers --configuration release
 EOF
 }
 
@@ -38,7 +39,7 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SWIFT_PACKAGE_DIR="$PROJECT_ROOT/macos/ReviewFlowMac"
 CONFIGURATION="debug"
 PORTABLE=0
-WITH_PLAYWRIGHT_BROWSERS=1
+WITH_PLAYWRIGHT_BROWSERS=0
 OUTPUT_APP=""
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 PYTHON_RUNTIME="${PYTHON_RUNTIME:-uv}"
@@ -148,7 +149,7 @@ esac
 
 if [[ -z "$OUTPUT_APP" ]]; then
   if [[ "$PORTABLE" -eq 1 ]]; then
-    OUTPUT_APP="$PROJECT_ROOT/dist/ReviewFlow.app"
+    OUTPUT_APP="/Applications/ReviewFlow.app"
   else
     OUTPUT_APP="$SWIFT_PACKAGE_DIR/.build/ReviewFlowMac.app"
   fi
@@ -313,6 +314,7 @@ echo "==> Done"
 echo "$OUTPUT_APP"
 if [[ "$PORTABLE" -eq 1 && "$WITH_PLAYWRIGHT_BROWSERS" -eq 0 ]]; then
   echo "NOTE: Playwright browser binaries are not bundled. Browser fallback features may require:"
+  echo "      Google Chrome on this Mac, or:"
   echo "      PLAYWRIGHT_BROWSERS_PATH=~/Library/Caches/ms-playwright \"$OUTPUT_APP/Contents/Resources/reviewflow-backend/reviewflow-python/bin/python3\" -m playwright install chromium"
 elif [[ "$PORTABLE" -eq 1 && "$WITH_PLAYWRIGHT_BROWSERS" -eq 1 ]]; then
   echo "NOTE: Playwright Chromium is bundled at:"

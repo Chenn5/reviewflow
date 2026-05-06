@@ -24,7 +24,7 @@
 
 文件名保留 07/08/09，是为了兼容原 guidance、旧测试和已有用户习惯；UI 和文档则把它们展示为当前 section 内部的 A/B/C 子阶段。
 
-Research MCP 暴露 `stage4_*` 文件工具后，本地 AI 和远程 AI 都可以在白名单范围内直接写回远端 Mac 的这些 A/B/C 输出、单段落草稿和审计记录，不再必须让用户下载或复制 Markdown 文件。若本地 AI 运行在用户身边的 Mac，它仍不得在本机写项目副本；所有项目写回必须通过远端 MCP 进入 `REVIEWFLOW_STAGE4_ROOT`。没有这些工具时，只能把待写内容返回给用户或线上输出包，不能让本地 AI 自行另存工作区。
+Research MCP 暴露 `stage4_*` 文件工具后，本地 AI 和远程 AI 都可以在白名单范围内写回 MCP 所绑定的这些 A/B/C 输出、单段落草稿和审计记录，不再必须让用户下载或复制 Markdown 文件。remote_mcp 路线不得在 AI 客户端写项目副本；local_mcp 路线仍通过本地 `stage4_*` 白名单工具；local_directory 路线则只允许直接编辑真实 workspace 的白名单文件并刷新进度。没有 MCP/目录权限时，只能把待写内容返回给用户或线上输出包。
 
 ## 线上 AI 无 MCP 往返包
 
@@ -69,8 +69,8 @@ macOS 侧边栏同样只保留 `07-09 章节初稿写作 section_drafting`。内
 
 ### Step 8 copied prompt readability update — 2026-05-05
 
-“复制 Step 8 本地证据闭环提示词”和“复制选中待办给本地 AI”现在都使用更短的执行型说明：本地 AI 先核对远端 workspace，再以 `evidence_closure_todo_register.csv` 作为主任务清单；按阻塞优先级处理；每种 `task_type` 只保留必要的动作、MCP 工具和完成标准；最后必须 `stage4_refresh_progress` 并根据 `evidence_closure` 汇报剩余本地 AI / watcher / 人工任务。
+“复制 Step 8 本地证据闭环提示词”和“复制选中待办给本地 AI”现在都使用更短的执行型说明：本地 AI 先选择 remote_mcp、local_mcp 或 local_directory 并核对 workspace，再以 `evidence_closure_todo_register.csv` 作为主任务清单；按阻塞优先级处理；每种 `task_type` 保留必要动作、MCP 工具或本地目录等价操作和完成标准；最后必须刷新进度并根据 `evidence_closure` 汇报剩余本地 AI / watcher / 人工任务。
 
 ### Step 8 evidence TODO execution hardening — 2026-05-05
 
-UI 复制的 Step 8 总提示词和单条待办提示词现在都补齐了执行边界：本地 AI 会识别人工补 PDF 后的 `manual_pdf_attached_needs_ai_read` / `local_ai_read_required`，不会把“PDF 已补”直接当成全文已读；会把 `failed_needs_manual_supply` 保留为人工待办，除非用户已经登记了新的 PDF、Zotero key 或远端 MCP 可读路径；会先查 `related_plan_id` 的 watcher/library-ops 状态，再决定是否执行 plan。报告写入顺序改成先刷新、基于刷新后状态写 Step 8 报告、再刷新，保证“本节进度/审查”看到的是最新核销结果。
+UI 复制的 Step 8 总提示词和单条待办提示词现在都补齐了执行边界：本地 AI 会识别人工补 PDF 后的 `manual_pdf_attached_needs_ai_read` / `local_ai_read_required`，不会把“PDF 已补”直接当成全文已读；会把 `failed_needs_manual_supply` 保留为人工待办，除非用户已经登记了新的 PDF、Zotero key 或当前 MCP/本地目录可读路径；会先查 `related_plan_id` 的 watcher/library-ops 状态，再决定是否执行 plan。报告写入顺序改成先刷新、基于刷新后状态写 Step 8 报告、再刷新，保证“本节进度/审查”看到的是最新核销结果。

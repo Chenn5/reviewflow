@@ -57,7 +57,7 @@ def apply_bundle_via_zotero_connector(
     """Ask the ReviewFlow Zotero Connector to apply a library-ops bundle.
 
     This runs inside Zotero's own JavaScript context, so it avoids macOS GUI
-    keystroke automation and the fragile Run JavaScript window path.
+    keystroke automation.
     """
     if os.environ.get("REVIEWFLOW_ZOTERO_CONNECTOR_BRIDGE", "1").strip() in {"0", "false", "False", "no"}:
         return ConnectorApplyResult(False, False, "ReviewFlow Zotero Connector bridge disabled by environment.")
@@ -68,6 +68,7 @@ def apply_bundle_via_zotero_connector(
         {
             "bundle_path": str(bundle),
             "token": ensure_bridge_token(),
+            "token_path": str(bridge_token_path().expanduser().resolve()),
             "dry_run": bool(dry_run),
         }
     ).encode("utf-8")

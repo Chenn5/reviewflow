@@ -1401,15 +1401,48 @@ STEP06_FULL_RESULT.csv
 
     func copyStage4MasterPrompt() { copyStage4Prompt(marker: "AI_MASTER_PROMPT") }
 
-    func copyStage4Prompt(marker: String) {
+    func copyStage4Prompt(marker: String, preferredRoute: String? = nil) {
         let path = stage4PromptPath(marker: marker)
         guard let text = try? String(contentsOfFile: absolutePath(path), encoding: .utf8) else {
             appendLog("ERROR: 未找到当前章节提示词：\(path)")
             return
         }
+        let finalText = applyStage4PreferredRoute(to: text, marker: marker, preferredRoute: preferredRoute)
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        appendLog("已复制当前章节提示词：\(path)")
+        NSPasteboard.general.setString(finalText, forType: .string)
+        if let route = preferredRoute, !route.isEmpty {
+            appendLog("已复制当前章节提示词：\(path)；执行路线已固定为 \(route)。")
+        } else {
+            appendLog("已复制当前章节提示词：\(path)")
+        }
+    }
+
+    private func applyStage4PreferredRoute(to text: String, marker: String, preferredRoute: String?) -> String {
+        guard let route = preferredRoute?.trimmingCharacters(in: .whitespacesAndNewlines), !route.isEmpty else {
+            return text
+        }
+        let section = material.targetSection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "2.1" : material.targetSection.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspace = stage4WorkspaceDir()
+        let root = material.stage4OutDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "runs/stage4_sections" : material.stage4OutDir
+        let stepLabel = marker.contains("LOCAL_EVIDENCE") ? "Step 8 evidence closure" : marker.contains("09_PARAGRAPH") ? "Step 9 paragraph writing" : "Stage4 collaboration"
+        let override = """
+        # ReviewFlow app route override — \(route)
+
+        本提示词由 `/Applications/ReviewFlow.app` 主线按钮复制；本轮 \(stepLabel) 的执行路线固定为 `\(route)`。
+
+        - 先确认 app 的 `MCP -> 本地 MCP` 已启动。
+        - 开始后调用 `stage4_get_workspace(section="\(section)")` 或 `stage4_read_context(section="\(section)")`，核对返回路径。
+        - 预期 Stage4 root：`\(root)`。
+        - 预期 section workspace：`\(workspace)`。
+        - 所有项目写入默认通过本地 ReviewFlow MCP 的 `stage4_*` 白名单工具完成。
+        - 若下文仍出现 `Non-negotiable remote MCP write policy`、`远端 MCP`、`远端 Mac`、`只能通过远端` 等旧模板措辞，以本段 override 为准；不要把远端 MCP 当作本轮默认路线。
+        - 不要改用 `local_directory`，除非用户显式复制“本地目录主线”或另行要求。
+        - 如果本地 MCP 不可用或 workspace 不匹配，停止写入并提示用户启动/修正本地 MCP；不要创建影子项目目录。
+
+        ---
+
+        """
+        return override + text
     }
 
     func stage4PromptPath(marker: String) -> String {
@@ -1763,7 +1796,7 @@ STEP06_FULL_RESULT.csv
         let text = """
 请处理这个 ReviewFlow Stage4 Step 8 单条证据闭环待办。
 
-先确认：本地 AI 在用户身边 Mac，项目 root/Zotero/MCP 在远端 Mac；不得在本机写项目副本。所有写回只能通过远端 stage4_* MCP 工具。Step 8 只做证据闭环，不写 09 段落或 section draft。
+先确认执行路线：remote_mcp、local_mcp 或 local_directory 三选一。remote_mcp/local_mcp 路线所有写回通过 stage4_* MCP 白名单工具；local_directory 路线只能直接编辑真实 section workspace 的白名单文件并运行 stage4-progress 刷新。不得写影子项目副本。Step 8 只做证据闭环，不写 09 段落或 section draft。
 
 待办字段：
 - type: \(todo.kind.rawValue)
@@ -1777,8 +1810,8 @@ STEP06_FULL_RESULT.csv
 - action: \(todo.actionHint)
 
 执行顺序：
-1. 调用 stage4_get_workspace、stage4_read_context，核对远端 workspace。
-2. 读取 evidence_closure_todo_register.csv，但不要直接编辑它；应更新 source_register 或调用专用 MCP 工具，然后 stage4_refresh_progress。只处理未闭环状态：open/pending/queued/queued_for_watcher/waiting_for_watcher/manual_pdf_attached_needs_ai_read/local_ai_read_required/browser_login_needed/waiting_for_human_browser_login/failed_needs_manual_supply/manual_zotero_sync_needed/manual_zotero_synced_needs_verification。resolved/rejected/deferred 只记录。
+1. MCP 路线调用 stage4_get_workspace、stage4_read_context 核对 workspace；local_directory 路线读取 stage4_manifest.json/stage4_progress.json 核对真实目录。
+2. 读取 evidence_closure_todo_register.csv，但不要直接编辑它；应更新 source_register 或调用专用 MCP 工具，然后刷新进度。只处理未闭环状态：open/pending/queued/queued_for_watcher/waiting_for_watcher/manual_pdf_attached_needs_ai_read/local_ai_read_required/browser_login_needed/waiting_for_human_browser_login/failed_needs_manual_supply/manual_zotero_sync_needed/manual_zotero_synced_needs_verification。resolved/rejected/deferred 只记录。
 3. 对 failed_needs_manual_supply：只有用户已人工补 PDF、登记 Zotero 同步，或 todo 给出新的 MCP-readable path / Zotero key 时才继续核销；否则保留人工待办。
 4. 若有 related_plan_id，先查 plan 状态；已 applied/synced 只刷新核销，pending 且 MCP 支持时再 execute_library_ops_plan(auto_apply_zotero=true)，failed 写 failure_reason 和人工说明。
 5. 按 task_type 执行：
@@ -1788,9 +1821,9 @@ STEP06_FULL_RESULT.csv
    - evidence_gap_resolution：按 workspace min_refs_per_paragraph、B 大纲 supporting_refs 和人工标准判断，不要为凑数引入边界外文献；证据足够则 evidence_gap_register=resolved；仍缺则创建 supplement/fulltext 任务或标 waiting/defer/write_with_caveat。
    - online_todo_*：先完成其指向的真实 supplement/fulltext/evidence action，再核销 online_todo_register。
    - zotero_writeback_plan：先查 related plan 状态；已完成只刷新，pending 才 execute_library_ops_plan(auto_apply_zotero=true)，failed 写人工说明。
-6. 完成或转 pending 后先调用 stage4_refresh_progress；读取刷新后的 evidence_closure_todo_register/evidence_closure，必要时写 STEP8_EVIDENCE_RESOLUTION_REPORT.md，再调用 stage4_refresh_progress，并根据最后一次 evidence_closure 汇报 status、evidence_pending_total、remaining_actions、manual_fulltext_supply_needed。
+6. 完成或转 pending 后先刷新：MCP 路线调用 stage4_refresh_progress；local_directory 路线运行 reviewflow-step07 stage4-progress --workspace <当前section workspace>。读取刷新后的 evidence_closure_todo_register/evidence_closure，必要时写 STEP8_EVIDENCE_RESOLUTION_REPORT.md，再刷新一次，并根据最后一次 evidence_closure 汇报 status、evidence_pending_total、remaining_actions、manual_fulltext_supply_needed。
 
-完成定义：supplement 需 duplicate/rejected/deferred 或 synced/manual_zotero_synced 且 Zotero 标签/AI章节分类记录可验证；fulltext 必须读到正文并 stage4_mark_fulltext_used；online_todo 只有其指向的真实任务完成后才可 resolved。工具名以当前远端 MCP 实际暴露为准，不存在的工具不要伪造调用结果。
+完成定义：supplement 需 duplicate/rejected/deferred 或 synced/manual_zotero_synced 且 Zotero 标签/AI章节分类记录可验证；fulltext 必须读到正文并 stage4_mark_fulltext_used 或在 local_directory 路线写入等价 source register 状态；online_todo 只有其指向的真实任务完成后才可 resolved。工具名以当前 MCP 实际暴露为准，不存在的工具不要伪造调用结果。
 """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -1810,9 +1843,7 @@ STEP06_FULL_RESULT.csv
             "export PYTHONPATH=\(pythonPath)${PYTHONPATH:+:$PYTHONPATH}"
         ]
         commands.insert(contentsOf: sourceEnvShellLines(), at: 0)
-        if let browsersPath = bundledPlaywrightBrowsersPath() {
-            commands.append("export PLAYWRIGHT_BROWSERS_PATH=\(shellQuote(browsersPath))")
-        }
+        commands.append(contentsOf: playwrightBrowserShellLines())
         commands.append("\(python) -m reviewflow.library_ops.cli browser-login --publisher \(shellQuote(publisher)) --browser-profile-dir \(shellQuote(fulltext.browserProfileDir))")
         let command = commands.joined(separator: " && ")
         let process = Process()
@@ -2102,9 +2133,7 @@ STEP06_FULL_RESULT.csv
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONNOUSERSITE"] = "1"
         env["REVIEWFLOW_PLAN_QUEUE_DIR"] = libraryOpsQueueRoot(workspaceRoot: section.projectRoot)
-        if let browsersPath = bundledPlaywrightBrowsersPath() {
-            env["PLAYWRIGHT_BROWSERS_PATH"] = browsersPath
-        }
+        applyPlaywrightBrowserEnvironment(&env)
         if !watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             env["REVIEWFLOW_TARGET_COLLECTION"] = watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -2830,9 +2859,7 @@ STEP06_FULL_RESULT.csv
             "export PYTHONPATH=\(pythonPath)${PYTHONPATH:+:$PYTHONPATH}"
         ]
         commands.insert(contentsOf: sourceEnvShellLines(), at: 2)
-        if let browsersPath = bundledPlaywrightBrowsersPath() {
-            commands.append("export PLAYWRIGHT_BROWSERS_PATH=\(shellQuote(browsersPath))")
-        }
+        commands.append(contentsOf: playwrightBrowserShellLines())
         commands.append("exec \(python) -m reviewflow.library_ops.cli \(commandArgs)")
         return commands.joined(separator: " && ")
     }
@@ -2855,6 +2882,7 @@ STEP06_FULL_RESULT.csv
             "export REVIEWFLOW_PLAN_QUEUE_DIR=\(shellQuote(queueRoot))"
         ]
         lines.insert(contentsOf: sourceEnvShellLines(), at: 1)
+        lines.append(contentsOf: playwrightBrowserShellLines())
         if includeWriteTokenHint {
             lines.append("# 可选但推荐公网 MCP 设置：export REVIEWFLOW_STAGE4_WRITE_TOKEN='替换为随机长 token'")
         }
@@ -2912,9 +2940,7 @@ STEP06_FULL_RESULT.csv
         }
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONNOUSERSITE"] = "1"
-        if let browsersPath = bundledPlaywrightBrowsersPath() {
-            env["PLAYWRIGHT_BROWSERS_PATH"] = browsersPath
-        }
+        applyPlaywrightBrowserEnvironment(&env)
         return env
     }
 
@@ -2922,6 +2948,21 @@ STEP06_FULL_RESULT.csv
         guard let resourceURL = Bundle.main.resourceURL else { return nil }
         let path = resourceURL.appendingPathComponent("ms-playwright").standardizedFileURL.path
         return FileManager.default.fileExists(atPath: path) ? path : nil
+    }
+
+    private func applyPlaywrightBrowserEnvironment(_ env: inout [String: String]) {
+        if let browsersPath = bundledPlaywrightBrowsersPath() {
+            env["PLAYWRIGHT_BROWSERS_PATH"] = browsersPath
+        } else if (env["REVIEWFLOW_BROWSER_CHANNEL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            env["REVIEWFLOW_BROWSER_CHANNEL"] = "chrome"
+        }
+    }
+
+    private func playwrightBrowserShellLines() -> [String] {
+        if let browsersPath = bundledPlaywrightBrowsersPath() {
+            return ["export PLAYWRIGHT_BROWSERS_PATH=\(shellQuote(browsersPath))"]
+        }
+        return ["export REVIEWFLOW_BROWSER_CHANNEL=${REVIEWFLOW_BROWSER_CHANNEL:-chrome}"]
     }
 
     private func sourceEnvShellLines() -> [String] {

@@ -14,7 +14,12 @@ if [ -d ".venv" ]; then
 fi
 
 export PYTHONPATH="${ROOT_DIR}/src:${PYTHONPATH:-}"
-cmd=(python -m reviewflow.library_ops.cli execute-pending --queue-root "$QUEUE_ROOT" --limit "$LIMIT")
+PYTHON_BIN="${ROOT_DIR}/reviewflow-python/bin/python3"
+if [ ! -x "$PYTHON_BIN" ]; then
+  PYTHON_BIN="python"
+fi
+
+cmd=("$PYTHON_BIN" -m reviewflow.library_ops.cli execute-pending --queue-root "$QUEUE_ROOT" --limit "$LIMIT")
 
 case "$(printf '%s' "$AUTO_APPLY" | tr '[:upper:]' '[:lower:]')" in
   1|true|yes|y|on)

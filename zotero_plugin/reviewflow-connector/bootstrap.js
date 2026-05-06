@@ -14,7 +14,7 @@
 
 var ReviewFlowConnector = {
   id: "reviewflow-connector@reviewflow.local",
-  version: "0.2.0",
+  version: "0.2.5",
   menuItems: [],
   lastPlanPath: "",
 
@@ -22,7 +22,10 @@ var ReviewFlowConnector = {
     try { Zotero.debug(`[ReviewFlow] ${message}`); } catch (_err) {}
   },
 
-  startup(data, reason) {
+  async startup(data, reason) {
+    if (typeof Zotero !== "undefined" && Zotero.initializationPromise) {
+      await Zotero.initializationPromise;
+    }
     this.log(`startup version=${this.version}`);
     this.registerLibraryOpsEndpoint();
     this.addToExistingWindows();
@@ -186,13 +189,25 @@ var ReviewFlowConnector = {
     } catch (_err) {}
   },
 
-  async bridgeToken() {
-    const homeDir = (typeof PathUtils !== "undefined" && PathUtils.homeDir)
-      ? PathUtils.homeDir
-      : OS.Constants.Path.homeDir;
-    const path = (typeof PathUtils !== "undefined" && PathUtils.join)
-      ? PathUtils.join(homeDir, ".reviewflow", "zotero_bridge_token")
-      : OS.Path.join(homeDir, ".reviewflow", "zotero_bridge_token");
+  async bridgeToken(pathOverride) {
+    let path = this.stringValue(pathOverride);
+    if (!path) {
+      let homeDir = "";
+      try {
+        if (typeof PathUtils !== "undefined" && PathUtils.homeDir) {
+          homeDir = PathUtils.homeDir;
+        }
+      } catch (_err) {}
+      if (!homeDir) {
+        try {
+          homeDir = Services.dirsvc.get("Home", Ci.nsIFile).path;
+        } catch (_err) {}
+      }
+      if (!homeDir) return "";
+      path = (typeof PathUtils !== "undefined" && PathUtils.join)
+        ? PathUtils.join(homeDir, ".reviewflow", "zotero_bridge_token")
+        : `${homeDir}/.reviewflow/zotero_bridge_token`;
+    }
     try {
       const token = await IOUtils.readUTF8(path);
       return (token || "").trim();
@@ -202,7 +217,7 @@ var ReviewFlowConnector = {
   },
 
   async applyLibraryOpsBundleRequest(request) {
-    const expected = await this.bridgeToken();
+    const expected = await this.bridgeToken(request.token_path || "");
     if (!expected || request.token !== expected) throw new Error("forbidden");
     const bundlePath = (request.bundle_path || "").trim();
     if (!bundlePath || !/local_apply_bundle\.json$/i.test(bundlePath)) {

@@ -1,10 +1,10 @@
 # Stage4 MCP 文件写入工具
 
-本文件说明 ReviewFlow Research MCP 新增的 `stage4_*` 工具。它们用于让本地 AI agent 和远程 AI 直接把章节初稿写回远端 Mac 上的 Stage4 section workspace，减少手动复制、下载和放文件。注意：即使本地 AI 运行在用户身边的 Mac，项目 root 仍以远端 MCP 所在 Mac 的 `REVIEWFLOW_STAGE4_ROOT` 为准；AI 不允许在本机另写项目副本。
+本文件说明 ReviewFlow Research MCP 新增的 `stage4_*` 工具。它们用于让本地 AI agent 和远程 AI 把章节初稿写回 MCP 所绑定的 Stage4 section workspace，减少手动复制、下载和放文件。remote_mcp 模式下，项目 root 以远端 MCP 所在 Mac 的 `REVIEWFLOW_STAGE4_ROOT` 为准，AI 不允许在客户端另写项目副本；local_mcp 模式下，仍通过同一套白名单工具写入本地项目 root。若明确选择 local_directory 路线，则不用 `stage4_*` 文件工具，改为直接编辑真实 workspace 白名单文件并刷新进度。
 
 ## 1. 设计原则
 
-`stage4_*` 不是任意文件系统工具。它只能访问远端 MCP 所在机器上的：
+`stage4_*` 不是任意文件系统工具。它只能访问 MCP 所在机器上的：
 
 ```text
 REVIEWFLOW_STAGE4_ROOT/<section>/
@@ -34,9 +34,10 @@ export REVIEWFLOW_STAGE4_ROOT=runs/stage4_sections
 强制规则：
 
 ```text
-本地 AI 只能通过远端 MCP 工具写 REVIEWFLOW_STAGE4_ROOT。
-不得在本机 Mac 另建 section workspace、outputs、audit 或 Zotero 写回文件。
-MCP 暂不可用时，AI 只能报告待写入内容，不能绕过 MCP 写本机副本。
+remote_mcp/local_mcp 路线只能通过 MCP 工具写 REVIEWFLOW_STAGE4_ROOT。
+remote_mcp 不得在 AI 客户端另建 section workspace、outputs、audit 或 Zotero 写回文件。
+local_directory 路线只能写真实 section workspace 白名单文件，并运行 reviewflow-step07 stage4-progress。
+MCP 暂不可用且没有真实目录权限时，AI 只能报告待写入内容，不能绕过路线写影子副本。
 ```
 
 ## 2. 启动 MCP
@@ -306,12 +307,12 @@ stage4_progress.json
 | 能力 | 本地 AI agent | 远程 AI + public MCP |
 |---|---:|---:|
 | 读 Zotero / Scopus | 可以 | 可以 |
-| 写 `03_outputs/` | 只能通过远端 `stage4_*` 写入项目 root | 可以，通过远端 `stage4_*` |
-| 写 `05_audit/` | 只能通过远端 `stage4_*` 写入项目 root | 可以，通过远端 `stage4_*` |
+| 写 `03_outputs/` | remote/local MCP 路线通过 `stage4_*`；local_directory 可写真实 workspace 白名单 | 可以，通过远端 `stage4_*` |
+| 写 `05_audit/` | remote/local MCP 路线通过 `stage4_*`；local_directory 可写真实 workspace source registers | 可以，通过远端 `stage4_*` |
 | 执行全文下载 | local profile 可执行 | public profile 建议只生成 plan |
 | 直接改 Zotero | local profile 可执行受限计划 | public profile 建议只生成 writeback plan |
 
-关键差异是：无论 AI 运行在哪台机器，项目文件都以远端 MCP 所在 Mac 的 `REVIEWFLOW_STAGE4_ROOT` 为准；AI 只能通过受限 MCP 工具写回远端 Stage4 工作区，不能在自己的本机文件系统创建项目副本。
+关键差异是：MCP 路线的项目文件以 MCP 所在环境的 `REVIEWFLOW_STAGE4_ROOT` 为准；remote_mcp 不能在 AI 客户端创建项目副本。local_directory 是单独路线，只能在真实 section workspace 中改白名单文件，并刷新进度。
 
 
 ## Stage4 queue summary
@@ -328,4 +329,4 @@ Step 8：本地证据闭环。处理 [ONLINE_SUPP]、补文献入 Zotero、下�
 Step 9：C 逐段初稿写作。只有 Step 8 报告和 fulltext register 显示关键证据已处理后，才写 Pxx.md / 09_section_draft.md / completion report。
 ```
 
-拿不到的全文必须在 Step 8 标为 `failed_needs_manual_supply` 或 `queued_for_watcher`，写清人工补充方法。人工补充应发生在远端 Mac 的 Zotero 或远端 MCP 可读附件位置，然后重新读取并 `stage4_mark_fulltext_used`。
+拿不到的全文必须在 Step 8 标为 `failed_needs_manual_supply` 或 `queued_for_watcher`，写清人工补充方法。人工补充应发生在当前项目 Zotero 或当前 MCP/本地目录可读附件位置，然后重新读取并 `stage4_mark_fulltext_used` 或写入等价 source register 状态。

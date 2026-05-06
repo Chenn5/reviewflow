@@ -24,7 +24,12 @@ fi
 
 export PYTHONPATH="${ROOT_DIR}/src:${PYTHONPATH:-}"
 
-cmd=(python -m reviewflow.library_ops.cli watch
+PYTHON_BIN="${ROOT_DIR}/reviewflow-python/bin/python3"
+if [ ! -x "$PYTHON_BIN" ]; then
+  PYTHON_BIN="python"
+fi
+
+cmd=("$PYTHON_BIN" -m reviewflow.library_ops.cli watch
   --queue-root "$QUEUE_ROOT"
   --limit "$LIMIT"
   --interval "$INTERVAL"

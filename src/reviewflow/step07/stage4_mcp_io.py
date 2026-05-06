@@ -98,7 +98,9 @@ def stage4_status_summary() -> dict[str, Any]:
         "write_tools_available": True,
         "write_token_configured": token_configured,
         "write_token_policy": "auth_token required for write tools" if token_configured else "no token configured; protect public MCP endpoint externally",
-        "remote_mcp_write_policy": "AI clients may read/write Stage4 project files only through these MCP tools into REVIEWFLOW_STAGE4_ROOT on the remote project Mac; do not create local project-root copies on the AI client's Mac.",
+        "remote_mcp_write_policy": "remote_mcp mode requires all project writes to go through Stage4 MCP tools into REVIEWFLOW_STAGE4_ROOT on the remote project Mac; do not create local shadow copies.",
+        "mcp_write_policy": "AI clients may read/write Stage4 project files through these MCP tools into REVIEWFLOW_STAGE4_ROOT. In remote_mcp mode, do not create local project-root copies on the AI client's Mac. In local_mcp mode, still use the whitelist tools instead of arbitrary paths.",
+        "supported_execution_routes": ["remote_mcp", "local_mcp", "local_directory"],
         "allowed_output_keys": sorted(OUTPUT_KEY_ALIASES),
         "allowed_audit_csv_keys": sorted(AUDIT_CSV_KEYS),
         "allowed_audit_markdown_keys": sorted(AUDIT_MARKDOWN_KEYS),
@@ -154,6 +156,8 @@ def get_stage4_workspace(section: str, *, compact_progress: bool = True) -> dict
             "shell_execution_allowed": False,
             "local_ai_project_copies_allowed": False,
             "project_writes_must_use_remote_mcp_tools": True,
+            "project_writes_must_use_mcp_tools_in_mcp_routes": True,
+            "local_directory_route_allowed_only_for_real_workspace": True,
             "remote_project_root_env": "REVIEWFLOW_STAGE4_ROOT",
         },
         "file_keys": _file_key_map(section, prefix),
@@ -241,7 +245,7 @@ def read_stage4_context(section: str, *, max_chars: int = MAX_READ_CHARS_DEFAULT
         "prefix": prefix,
         "files": files,
         "queue_summary": _safe_stage4_queue_summary(_section_dir(section)),
-        "note": "All project writes must go through remote Stage4 MCP tools into REVIEWFLOW_STAGE4_ROOT; do not write local shadow copies on the AI client's Mac. Step 8 resolves evidence/fulltext/TODOs and writes STEP8_EVIDENCE_RESOLUTION_REPORT.md; Step 9 writes C paragraphs. ScienceDirect/Elsevier fulltext must try MCP/API before browser fallback. `evidence_closure_todo_register.csv` is the canonical Step 8 TODO table; local AI, human manual fulltext/literature actions, and watcher results can all close tasks after stage4_refresh_progress.",
+        "note": "In remote_mcp/local_mcp routes, project writes go through Stage4 MCP tools into REVIEWFLOW_STAGE4_ROOT. In local_directory route, writes are allowed only in the real section workspace whitelist and must be followed by reviewflow-step07 stage4-progress. Step 8 resolves evidence/fulltext/TODOs and writes STEP8_EVIDENCE_RESOLUTION_REPORT.md; Step 9 writes C paragraphs. ScienceDirect/Elsevier fulltext must try MCP/API before browser fallback. `evidence_closure_todo_register.csv` is the canonical Step 8 TODO table; local AI, human manual fulltext/literature actions, and watcher results can all close tasks after stage4_refresh_progress.",
     }
 
 
@@ -549,7 +553,7 @@ def request_stage4_fulltext_for_draft(
         "priority": effective_priority,
         "blocking_level": effective_blocking,
         "manual_supply_instruction": manual_instruction,
-        "warning": "Do not cite fulltext-only details until the AI has actually read the PDF/fulltext and calls stage4_mark_fulltext_used. ScienceDirect/Elsevier requests must try remote MCP/API/direct/queue before browser fallback; non-Elsevier requests should try DOI resolver, Unpaywall/OA and Crossref candidates before browser fallback.",
+        "warning": "Do not cite fulltext-only details until the AI has actually read the PDF/fulltext and calls stage4_mark_fulltext_used. ScienceDirect/Elsevier requests must try MCP/API/direct/queue before browser fallback; non-Elsevier requests should try DOI resolver, Unpaywall/OA and Crossref candidates before browser fallback.",
         "progress": progress,
     }
 
@@ -1385,14 +1389,14 @@ def _manual_fulltext_supply_instruction(*, doi: str, title: str = "", route_poli
     article = doi or title or "this paper"
     if "sciencedirect" in (route_policy or "").lower():
         return (
-            f"If Zotero and ScienceDirect MCP/API fail for {article}, manually add the PDF to the matching Zotero item on the remote project Mac "
-            "or place it in a remote MCP-readable attachment/fulltext location. Then rerun the local evidence Step 8, read the PDF text through MCP, "
-            "call stage4_mark_fulltext_used, and refresh Stage4 progress. Do not rely on a local AI-client Mac copy."
+            f"If Zotero and ScienceDirect MCP/API fail for {article}, manually add the PDF to the matching current-project Zotero item "
+            "or place it in a current MCP/local-directory-readable attachment/fulltext location. Then rerun the local evidence Step 8, read the PDF text, "
+            "call stage4_mark_fulltext_used or record the equivalent read state, and refresh Stage4 progress. In remote_mcp mode, do not rely on a local AI-client Mac copy."
         )
     return (
-        f"If Zotero/direct/API/OA/Crossref/browser fallback cannot fetch {article}, manually add the PDF to the matching Zotero item on the remote project Mac "
-        "or place it in a remote MCP-readable attachment/fulltext location. Then rerun Step 8, read the PDF text through MCP, "
-        "call stage4_mark_fulltext_used, and refresh Stage4 progress. Do not rely on a local AI-client Mac copy."
+        f"If Zotero/direct/API/OA/Crossref/browser fallback cannot fetch {article}, manually add the PDF to the matching current-project Zotero item "
+        "or place it in a current MCP/local-directory-readable attachment/fulltext location. Then rerun Step 8, read the PDF text, "
+        "call stage4_mark_fulltext_used or record the equivalent read state, and refresh Stage4 progress. In remote_mcp mode, do not rely on a local AI-client Mac copy."
     )
 
 def _library_ops_root_arg() -> str | None:

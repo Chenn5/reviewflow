@@ -28,7 +28,6 @@ from reviewflow.fulltext.resolver import ResolverConfig, download_candidate
 from reviewflow.library_ops.queue import archive_plan, claim_plan, executions_dir, failed_dir, load_plan, list_plans, processed_dir
 from reviewflow.zotero.local_js_library_ops import build_library_ops_apply_script, build_library_ops_instructions
 from reviewflow.zotero.connector_bridge import apply_bundle_via_zotero_connector
-from reviewflow.zotero.macos_auto_apply import auto_apply_js_in_zotero
 
 
 @dataclass(frozen=True)
@@ -111,25 +110,18 @@ def _zotero_auto_apply_lock() -> Iterator[None]:
 
 
 def _auto_apply_js_and_wait_for_report(js_path: Path, report_path: Path, bundle_path: Path | None = None) -> tuple[bool, str]:
-    # Zotero exposes one shared Run JavaScript window. Keep trigger + report
-    # confirmation serialized across watcher, MCP, and manual repair commands.
+    # Keep writeback boring and deterministic: the only supported automatic
+    # path is the ReviewFlow Zotero Connector bridge running inside Zotero.
+    # Legacy GUI injection was too fragile for unattended watcher use and is
+    # intentionally not present in this writeback path.
     with _zotero_auto_apply_lock():
-        if bundle_path:
-            bridge_res = apply_bundle_via_zotero_connector(bundle_path)
-            if bridge_res.ok:
-                report_ok, report_message = _wait_for_apply_report(report_path)
-                return report_ok, f"{bridge_res.message} {report_message}"
-            if bridge_res.available:
-                return False, bridge_res.message
-
-        auto_res = auto_apply_js_in_zotero(js_path)
-        auto_apply_ok = auto_res.ok
-        auto_apply_message = auto_res.message
-        if auto_res.ok:
-            report_ok, report_message = _wait_for_apply_report(report_path)
-            auto_apply_ok = report_ok
-            auto_apply_message = f"{auto_apply_message} {report_message}"
-        return auto_apply_ok, auto_apply_message
+        if not bundle_path:
+            return False, "Zotero auto-apply requires local_apply_bundle.json for connector-only writeback."
+        bridge_res = apply_bundle_via_zotero_connector(bundle_path, timeout_seconds=20.0)
+        if not bridge_res.ok:
+            return False, bridge_res.message
+        report_ok, report_message = _wait_for_apply_report(report_path, timeout_seconds=20.0)
+        return report_ok, f"{bridge_res.message} {report_message}"
 
 
 def _read_apply_report_status(report_path: Path) -> tuple[bool, str]:
@@ -823,7 +815,7 @@ def execute_plan(
         "recommended_next_step": (
             _next_step_for_failure(failure_reason, str(browser_result.get("publisher") or (resolution or {}).get("publisher") or ""))
             if failure_reason
-            else ("Auto-apply triggered inside Zotero 7." if auto_apply_zotero else "Open Zotero 7 -> Tools -> Developer -> Run JavaScript, and execute local_apply_bundle.js")
+            else ("Auto-apply sent through ReviewFlow Zotero Connector bridge." if auto_apply_zotero else "Auto-apply disabled; enable ReviewFlow Zotero Connector bridge writeback to attach this bundle.")
         ),
         "auto_apply_ok": auto_apply_ok,
         "auto_apply_message": auto_apply_message,

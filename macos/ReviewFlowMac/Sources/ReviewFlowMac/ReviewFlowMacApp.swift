@@ -1274,7 +1274,7 @@ struct Stage4PromptsPane: View {
                 DerivedPathRow(title: "工作区目录", path: model.stage4WorkspaceDir()) {
                     model.openURLFromPath(model.stage4WorkspaceDir())
                 }
-                Text("默认主线：线上 AI 用输入包完成 A 文献分析、B 段落大纲和 C0 待办；本地合并输出包后，由本地 AI/MCP 处理全文、补文献入 Zotero、[ONLINE_SUPP] 归一化和 C 最终逐段写作。本地 MCP 直写保留为辅助路线。")
+                Text("默认主线：线上 AI 用输入包完成 A 文献分析、B 段落大纲和 C0 待办；本地合并输出包后，由本地 AI 通过远程 MCP / 本地 MCP / 本地目录三选一处理全文、补文献入 Zotero、[ONLINE_SUPP] 归一化和 C 最终逐段写作。")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1294,9 +1294,9 @@ struct Stage4PromptsPane: View {
                         ActionArrow()
                         OrderedActionButton(order: "6", title: "刷新本节") { model.refreshStage4Progress() }
                         ActionArrow()
-                        OrderedActionButton(order: "8", title: "复制闭环提示") { model.copyStage4Prompt(marker: "LOCAL_EVIDENCE_RESOLVER_PROMPT") }
+                        OrderedActionButton(order: "8", title: "复制本地MCP闭环") { model.copyStage4Prompt(marker: "LOCAL_EVIDENCE_RESOLVER_PROMPT", preferredRoute: "local_mcp") }
                         ActionArrow()
-                        OrderedActionButton(order: "9", title: "复制 C 提示") { model.copyStage4Prompt(marker: "09_PARAGRAPH_WRITING_PROMPT_TEMPLATE") }
+                        OrderedActionButton(order: "9", title: "复制本地MCP C提示") { model.copyStage4Prompt(marker: "09_PARAGRAPH_WRITING_PROMPT_TEMPLATE", preferredRoute: "local_mcp") }
                         ActionArrow()
                         OrderedActionButton(order: "10", title: "刷新全局") { model.refreshStage4ProgressAndIndex() }
                     }
@@ -1309,7 +1309,7 @@ struct Stage4PromptsPane: View {
                     Text("推荐 phase=AB：线上 AI 主要完成 A 文献分析、B 段落大纲和 C0 待办；本地 AI/MCP 再补全文、同步 Zotero、归一化 [ONLINE_SUPP] 并完成 C 最终逐段写作。")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("按钮作用：2/5/6/10 会实际生成、合并或刷新文件；8/9 是复制提示词到剪贴板，需要交给本地 AI/MCP 执行。")
+                    Text("按钮作用：2/5/6/10 会实际生成、合并或刷新文件；主线 8/9 会复制 local_mcp 固定路线提示词，需要先启动本地 MCP 并交给本地 AI 执行。远程 MCP / 本地目录请用下方辅助按钮显式选择。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1325,7 +1325,7 @@ struct Stage4PromptsPane: View {
                         "Step 5：合并线上输出包",
                         "Step 6：刷新本节进度",
                         "Step 7：查看线上待本地处理、本地AI待办、证据缺口、全文请求",
-                        "Step 8：本地 AI/MCP 执行证据闭环：处理 [ONLINE_SUPP]、补文献入 Zotero、下载/读取全文、补标签和 AI章节分类记录、归一化引用编号",
+                        "Step 8：本地 AI 通过远程 MCP / 本地 MCP / 本地目录三选一执行证据闭环：处理 [ONLINE_SUPP]、补文献入 Zotero、下载/读取全文、补标签和 AI章节分类记录、归一化引用编号",
                         "Step 9：本地 AI 完成 C 逐段初稿",
                         "Step 10：刷新本节进度和整篇进度表",
                         "Step 11：人工审查事实引用、unresolved evidence gap、全文请求、线上补文献同步/拒绝状态和段落论点整合"
@@ -1333,7 +1333,7 @@ struct Stage4PromptsPane: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            AppPanel("辅助：本地 MCP 直写 / 单步提示词") {
+            AppPanel("辅助：本地 MCP / 本地目录 / 单步提示词") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "备选") {
                         OrderedActionButton(order: "1", title: "总控") { model.copyStage4MasterPrompt() }
@@ -1344,7 +1344,12 @@ struct Stage4PromptsPane: View {
                         ActionArrow()
                         OrderedActionButton(order: "4", title: "C 逐段初稿") { model.copyStage4Prompt(marker: "09_PARAGRAPH_WRITING_PROMPT_TEMPLATE") }
                     }
-                    Text("仅在当前 AI 能稳定调用 MCP/Zotero 并能用 stage4_* 写回时，把这条直写路线作为主流程使用。")
+                    AuxiliaryActions {
+                        Button("复制本地MCP主线") { model.copyStage4Prompt(marker: "LOCAL_MCP_EXECUTION_PROMPT") }
+                        Button("复制本地目录主线") { model.copyStage4Prompt(marker: "LOCAL_DIRECTORY_EXECUTION_PROMPT") }
+                        Button("复制协作Skill") { model.copyStage4Prompt(marker: "STAGE4_COLLABORATION_SKILL") }
+                    }
+                    Text("本地 MCP 路线仍用 stage4_* 白名单工具；本地目录路线只能改真实 workspace 白名单文件，并用 stage4-progress 刷新。")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

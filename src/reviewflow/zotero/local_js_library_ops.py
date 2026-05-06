@@ -8,7 +8,7 @@ def build_library_ops_apply_script(bundle_json: str | Path, out_js: str | Path, 
     out = Path(out_js).expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     template = r'''// ReviewFlow local library-ops apply script
-// Run inside Zotero 7: Tools -> Developer -> Run JavaScript
+// Legacy diagnostic artifact. Watcher auto-writeback uses the ReviewFlow Zotero Connector bridge.
 const REVIEWFLOW_BUNDLE_PATH = "__BUNDLE_PATH__";
 const REVIEWFLOW_APPLY_REPORT_PATH = "__REPORT_PATH__";
 const REVIEWFLOW_DRY_RUN = __DRY_RUN__;
@@ -301,11 +301,11 @@ def build_library_ops_instructions(bundle_json: str | Path, js_path: str | Path,
     out.write_text(
         f"""# ReviewFlow 本地 library ops 执行说明
 
-默认执行路径：Zotero 7 → `Tools → Developer → Run JavaScript`。
+默认执行路径：ReviewFlow Zotero Connector bridge（watcher 自动写回）。
 
-1. 打开 Zotero 7。
-2. 进入 `Tools → Developer → Run JavaScript`。
-3. 打开下面这个 JS 文件并执行：
+1. 打开 Zotero 7，并确认 ReviewFlow Zotero Connector 已启用。
+2. 让 watcher 或 `apply-execution --auto-apply-zotero` 写回下列 bundle。
+3. 旁路诊断脚本路径：
 
 ```text
 {js}

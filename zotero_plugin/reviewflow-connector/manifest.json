@@ -1,13 +1,15 @@
 {
   "manifest_version": 2,
   "name": "ReviewFlow Zotero Connector",
-  "version": "0.2.0",
+  "version": "0.2.5",
   "description": "Import ReviewFlow Zotero update plans and write section-classification tags/notes to Zotero locally.",
+  "author": "ReviewFlow",
   "applications": {
     "zotero": {
       "id": "reviewflow-connector@reviewflow.local",
-      "strict_min_version": "6.999",
-      "strict_max_version": "10.999"
+      "update_url": "https://example.com/reviewflow-zotero-connector/updates.json",
+      "strict_min_version": "9.0",
+      "strict_max_version": "9.0.*"
     }
   }
 }

@@ -62,8 +62,10 @@ scripts/build_macos_app.sh --portable --configuration release
 输出：
 
 ```text
-dist/ReviewFlow.app
+/Applications/ReviewFlow.app
 ```
+
+从现在起 portable 发布默认只维护 `/Applications/ReviewFlow.app`，`dist/ReviewFlow.app` 不再作为更新目标；如果临时需要输出到 `dist` 或其他目录，用 `--output` 显式指定。
 
 portable app 会把这些内容打进 bundle：
 
@@ -71,10 +73,9 @@ portable app 会把这些内容打进 bundle：
 Contents/MacOS/ReviewFlowMac
 Contents/Resources/reviewflow-backend/
 Contents/Resources/reviewflow-backend/reviewflow-python/
-Contents/Resources/ms-playwright/
 ```
 
-默认的 portable build 会使用 `uv` 在 app 内安装一份独立 Python runtime，再把 ReviewFlow 后端依赖和 Playwright Chromium 装入 bundle。这样目标 Mac 不需要预先安装项目源码、Python 虚拟环境或 Playwright 浏览器。若只是本机开发调试，可显式使用普通 venv：
+默认的 portable build 会使用 `uv` 在 app 内安装一份独立 Python runtime，并把 ReviewFlow 后端依赖装入 bundle；本机 `/Applications/ReviewFlow.app` 更新默认不再下载/内置 Playwright Chromium，浏览器 fallback 会优先使用本机 Chrome 或已有 Playwright 浏览器缓存。若只是本机开发调试，可显式使用普通 venv：
 
 ```bash
 scripts/build_macos_app.sh --portable --python-runtime venv --configuration release
@@ -82,13 +83,13 @@ scripts/build_macos_app.sh --portable --python-runtime venv --configuration rele
 
 敏感与本地内容不会被打包：`~/.reviewflow/.env.local`、`~/.reviewflow/.reviewflow-playwright`、`config.yaml`、`runs/`、Zotero 数据库、cookies、下载 PDF。首次在新机器上运行时，用户仍需要配置自己的工作目录、`~/.reviewflow/.env.local`、Zotero 7 和机构访问环境。
 
-如果临时需要做一个小体积包、并接受 browser fallback 依赖机器上另装的 Playwright 浏览器，可用：
+如果临时需要做一个完全自带浏览器的可搬运包，可用：
 
 ```bash
-scripts/build_macos_app.sh --portable --without-playwright-browsers --configuration release
+scripts/build_macos_app.sh --portable --with-playwright-browsers --configuration release
 ```
 
-推荐的发布打包命令仍是 `scripts/build_macos_app.sh --portable --configuration release`。脚本会把当前 `src/reviewflow` 后端打进 bundle，因此 Stage4 的 `stage4_*` MCP 文件写回工具也会随 app 一起打包；portable build 结束前会 smoke test `reviewflow.step07.cli`、`reviewflow.mcp.research_gateway`、`reviewflow.library_ops.cli` 和 bundled Chromium 路径。
+推荐的本机发布打包命令仍是 `scripts/build_macos_app.sh --portable --configuration release`。脚本会把当前 `src/reviewflow` 后端打进 bundle，因此 Stage4 的 `stage4_*` MCP 文件写回工具也会随 app 一起打包；portable build 结束前会 smoke test `reviewflow.step07.cli`、`reviewflow.mcp.research_gateway` 和 `reviewflow.library_ops.cli`。只有显式使用 `--with-playwright-browsers` 时才会额外校验 bundled Chromium 路径。
 
 ## 当前接入的功能
 

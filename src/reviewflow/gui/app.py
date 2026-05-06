@@ -394,10 +394,10 @@ class ReviewFlowApp(tk.Tk):
         top = self._card(wrapper, pad=16)
         top.pack(fill="x", pady=(0, 12))
         ttk.Label(top, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
-        self._paragraph(top, "06 之前是整体文献库准备；从这里开始进入具体章节写作。先选择一个 section（例如 2.1），再在该 section 工作区内完成文献分析、段落大纲、逐段写作与初稿合并。AI 通过远端 Mac 上的 MCP + Zotero 读取已有文献；本地 AI 即使运行在身边 Mac，也只能通过远端 MCP 写入 REVIEWFLOW_STAGE4_ROOT，不能在本机另存项目副本。摘要不足就补 PDF/全文，段落证据不足就用 MCP 补文献；ScienceDirect/Elsevier 全文必须先走 MCP/API，失败后才允许浏览器/人工补充。")
+        self._paragraph(top, "06 之前是整体文献库准备；从这里开始进入具体章节写作。先选择一个 section（例如 2.1），再在该 section 工作区内完成文献分析、段落大纲、逐段写作与初稿合并。AI 可按远程 MCP、本地 MCP 或本地目录路线执行；MCP 路线通过 stage4_* 白名单工具写入，本地目录路线只改真实 workspace 白名单文件。摘要不足就补 PDF/全文，段落证据不足就用 MCP/本地证据闭环补文献；ScienceDirect/Elsevier 全文必须先走 MCP/API，失败后才允许浏览器/人工补充。")
         flow = tk.Label(
             top,
-            text="输入：outline + library_tagged + 06分类表 → 选择 section（如 2.1）→ 生成远端 section 工作区 → 线上 A/B/C0 或本地 MCP 路线 → Step 8 先闭合证据/全文/Zotero → Step 9 再写 C 逐段初稿；所有写回只允许经远端 stage4_* MCP 工具进入 03_outputs/05_audit。",
+            text="输入：outline + library_tagged + 06分类表 → 选择 section（如 2.1）→ 生成 section 工作区 → 线上 A/B/C0 或远程 MCP/本地 MCP/本地目录路线 → Step 8 先闭合证据/全文/Zotero → Step 9 再写 C 逐段初稿；写回必须走 stage4_* MCP 或真实 workspace 白名单。",
             bg=CARD_BG,
             fg=PRIMARY,
             font=("Microsoft YaHei UI", 10, "bold"),
@@ -453,7 +453,7 @@ class ReviewFlowApp(tk.Tk):
         self._readonly_path_row(card, "当前章节工作区", "step07_stage4_workspace", command=lambda: self._open_path(self._stage4_section_dir()))
         info = tk.Label(
             card,
-            text="默认主线：线上 AI 用输入包完成 A 文献分析、B 段落大纲和 C0 待办；线上补文献以研究型论文为主。合并输出包后，身边 Mac 上的本地 AI 只通过远端 MCP 执行 Step 8 证据闭环；本地 AI、人工补全文/补文献、watcher 自动同步三条路径最终都以 evidence_closure_todo_register.csv 为总待办表核销。Step 9 才写 C 最终逐段初稿。本地 MCP 直写和单步 A/B/C 提示词保留为辅助路线。",
+            text="默认主线：线上 AI 用输入包完成 A 文献分析、B 段落大纲和 C0 待办；线上补文献以研究型论文为主。合并输出包后，Step 8 证据闭环可以走远程 MCP、本地 MCP 或本地目录执行；本地 AI、人工补全文/补文献、watcher 自动同步三条路径最终都以 evidence_closure_todo_register.csv 为总待办表核销。Step 9 才写 C 最终逐段初稿。",
             bg=CARD_BG,
             fg=MUTED,
             font=("Microsoft YaHei UI", 10),
@@ -470,15 +470,16 @@ class ReviewFlowApp(tk.Tk):
         ttk.Button(online, text="刷新本节进度", command=self._refresh_stage4_progress).pack(side="left", padx=(10, 0))
 
         main_actions = ttk.Frame(card, style="Card.TFrame"); main_actions.pack(fill="x", pady=(0, 10))
-        ttk.Button(main_actions, text="复制 Step 8 本地证据闭环提示词", command=lambda: self._copy_stage4_prompt("LOCAL_EVIDENCE_RESOLVER_PROMPT")).pack(side="left")
-        ttk.Button(main_actions, text="复制 Step 9 C 逐段写作", command=lambda: self._copy_stage4_prompt("09_PARAGRAPH_WRITING_PROMPT_TEMPLATE")).pack(side="left", padx=(10, 0))
+        ttk.Button(main_actions, text="复制本地MCP Step 8", command=lambda: self._copy_stage4_prompt("LOCAL_EVIDENCE_RESOLVER_PROMPT", preferred_route="local_mcp")).pack(side="left")
+        ttk.Button(main_actions, text="复制本地MCP Step 9", command=lambda: self._copy_stage4_prompt("09_PARAGRAPH_WRITING_PROMPT_TEMPLATE", preferred_route="local_mcp")).pack(side="left", padx=(10, 0))
+        ttk.Button(main_actions, text="复制本地目录主线", command=lambda: self._copy_stage4_prompt("LOCAL_DIRECTORY_EXECUTION_PROMPT")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="刷新整篇进度表", command=self._refresh_stage4_index).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开线上往返目录", command=lambda: self._open_path(self._stage4_section_dir() / "07_online_roundtrip")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开证据闭环待办表", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "evidence_closure_todo_register.csv")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开本地AI待办", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "LOCAL_AI_TODO.md")).pack(side="left", padx=(10, 0))
         tk.Label(
             card,
-            text="按钮作用：生成/合并/刷新会实际写文件或刷新进度；“复制 Step 8 本地证据闭环提示词”和“复制 Step 9 C 逐段写作”只是复制提示词到剪贴板，需要交给本地 AI 执行；本地 AI 不得在本机写项目副本，所有写回必须通过远端 MCP。",
+            text="按钮作用：生成/合并/刷新会实际写文件或刷新进度；主线 Step 8/9 会复制 local_mcp 固定路线提示词，先启动本地 MCP 再交给本地 AI 执行。远程 MCP / 本地目录请用辅助按钮显式选择。",
             bg=CARD_BG,
             fg=MUTED,
             font=("Microsoft YaHei UI", 10),
@@ -492,7 +493,7 @@ class ReviewFlowApp(tk.Tk):
             text=(
                 "1 生成当前章节工作区；2 生成线上输入包 phase=AB；3 上传给线上 AI；4 线上 AI 返回输出包；"
                 "5 合并线上输出包；6 刷新本节进度；7 优先查看证据闭环待办表，必要时再看线上待本地处理/本地AI待办/证据缺口/全文请求；"
-                "8 本地 AI/MCP 只做证据闭环：处理 [ONLINE_SUPP]、补文献入 Zotero、下载/读取全文、补标签和 AI章节分类记录、归一化引用准备，拿不到的全文登记为需人工补充并刷新显示；"
+                "8 本地 AI 通过远程 MCP / 本地 MCP / 本地目录三选一只做证据闭环：处理 [ONLINE_SUPP]、补文献入 Zotero、下载/读取全文、补标签和 AI章节分类记录、归一化引用准备，拿不到的全文登记为需人工补充并刷新显示；"
                 "9 本地 AI 才完成 C 逐段初稿；10 刷新本节进度和整篇进度表；11 人工审查事实引用、证据缺口、全文请求、线上补文献状态和段落论点整合。"
             ),
             bg="#F9FAFB",
@@ -506,11 +507,13 @@ class ReviewFlowApp(tk.Tk):
         )
         mainline.pack(fill="x", pady=(0, 10))
 
-        ttk.Label(card, text="辅助：本地 MCP 直写 / 单步提示词", style="SectionTitle.TLabel").pack(anchor="w", pady=(2, 4))
+        ttk.Label(card, text="辅助：本地 MCP / 本地目录 / 单步提示词", style="SectionTitle.TLabel").pack(anchor="w", pady=(2, 4))
         actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(0, 10))
         ttk.Button(actions, text="复制总控提示词", command=lambda: self._copy_stage4_prompt("AI_MASTER_PROMPT")).pack(side="left")
         ttk.Button(actions, text="复制 A 文献分析", command=lambda: self._copy_stage4_prompt("07_SECTION_ANALYSIS_PROMPT")).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="复制 B 段落大纲", command=lambda: self._copy_stage4_prompt("08_PARAGRAPH_OUTLINE_PROMPT")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="复制本地MCP主线", command=lambda: self._copy_stage4_prompt("LOCAL_MCP_EXECUTION_PROMPT")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="复制协作Skill", command=lambda: self._copy_stage4_prompt("STAGE4_COLLABORATION_SKILL")).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="复制线上往返提示词", command=lambda: self._copy_stage4_prompt("ONLINE_ROUNDTRIP_PROMPT")).pack(side="left", padx=(10, 0))
 
         ttk.Label(card, text="辅助：工作区文件", style="SectionTitle.TLabel").pack(anchor="w", pady=(2, 4))
@@ -1637,7 +1640,7 @@ STEP06_FULL_RESULT.csv
             return
         text = f"""请处理这个 ReviewFlow Stage4 Step 8 单条证据闭环待办。
 
-先确认：你运行在用户身边 Mac，但项目 root / Zotero / MCP 在远端 Mac。不得在本机写项目副本；所有写回只能通过远端 MCP 的 stage4_* 工具进入 REVIEWFLOW_STAGE4_ROOT。Step 8 只做证据闭环，不写 09 段落或 section draft。
+先确认执行路线：remote_mcp、local_mcp 或 local_directory 三选一。remote_mcp/local_mcp 路线所有写回通过 stage4_* MCP 白名单工具；local_directory 路线只能直接编辑真实 section workspace 的白名单文件并运行 stage4-progress 刷新。不得写影子项目副本。Step 8 只做证据闭环，不写 09 段落或 section draft。
 
 待办字段：
 - task_id: {row.get('task_id', '')}
@@ -1657,8 +1660,8 @@ STEP06_FULL_RESULT.csv
 - source_file: {row.get('source_file', '')}
 
 执行顺序：
-1. 调用 stage4_get_workspace(section=当前section)、stage4_read_context(section=当前section)，核对远端 workspace。
-2. 读取 evidence_closure_todo_register.csv，但不要直接编辑它；应更新 source_register 或调用专用 MCP 工具，然后 stage4_refresh_progress。只处理未闭环状态：open/pending/queued/queued_for_watcher/waiting_for_watcher/manual_pdf_attached_needs_ai_read/local_ai_read_required/browser_login_needed/waiting_for_human_browser_login/failed_needs_manual_supply/manual_zotero_sync_needed/manual_zotero_synced_needs_verification。resolved/rejected/deferred 只记录。
+1. MCP 路线调用 stage4_get_workspace(section=当前section)、stage4_read_context(section=当前section) 核对 workspace；local_directory 路线读取 stage4_manifest.json/stage4_progress.json 核对真实目录。
+2. 读取 evidence_closure_todo_register.csv，但不要直接编辑它；应更新 source_register 或调用专用 MCP 工具，然后刷新进度。只处理未闭环状态：open/pending/queued/queued_for_watcher/waiting_for_watcher/manual_pdf_attached_needs_ai_read/local_ai_read_required/browser_login_needed/waiting_for_human_browser_login/failed_needs_manual_supply/manual_zotero_sync_needed/manual_zotero_synced_needs_verification。resolved/rejected/deferred 只记录。
 3. 对 failed_needs_manual_supply：只有用户已人工补 PDF、登记 Zotero 同步，或 todo 给出新的 MCP-readable path / Zotero key 时才继续核销；否则保留人工待办。
 4. 若有 related_plan_id，先查 plan 状态；已 applied/synced 只刷新核销，pending 且 MCP 支持时再 execute_library_ops_plan(auto_apply_zotero=true)，failed 写 failure_reason 和人工说明。
 5. 按 task_type 执行：
@@ -1669,9 +1672,9 @@ STEP06_FULL_RESULT.csv
    - online_todo_need_local_fulltext：按全文任务处理，全文已读并 mark used 后才能 resolved。
    - online_todo_need_local_zotero_sync：按补文献同步处理，Zotero 入库/标签/AI章节分类记录完成并可验证后才能 resolved。
    - zotero_writeback_plan：先查 related_plan_id 状态；已完成只刷新，pending 才 execute_library_ops_plan(auto_apply_zotero=true)，failed 写人工说明；不能直接改 JSONL 冒充完成。
-6. 完成或转 pending 后先调用 stage4_refresh_progress；读取刷新后的 evidence_closure_todo_register/evidence_closure，必要时写 STEP8_EVIDENCE_RESOLUTION_REPORT.md，再调用 stage4_refresh_progress，并根据最后一次 evidence_closure 汇报 status、evidence_pending_total、remaining_actions、manual_fulltext_supply_needed。
+6. 完成或转 pending 后先刷新：MCP 路线调用 stage4_refresh_progress；local_directory 路线运行 reviewflow-step07 stage4-progress --workspace <当前section workspace>。读取刷新后的 evidence_closure_todo_register/evidence_closure，必要时写 STEP8_EVIDENCE_RESOLUTION_REPORT.md，再刷新一次，并根据最后一次 evidence_closure 汇报 status、evidence_pending_total、remaining_actions、manual_fulltext_supply_needed。
 
-完成定义：supplement 需 duplicate/rejected/deferred 或 synced/manual_zotero_synced 且 Zotero 标签/AI章节分类记录可验证；fulltext 必须读到正文并 stage4_mark_fulltext_used；online_todo 只有其指向的真实任务完成后才可 resolved。工具名以当前远端 MCP 实际暴露为准，不存在的工具不要伪造调用结果。
+完成定义：supplement 需 duplicate/rejected/deferred 或 synced/manual_zotero_synced 且 Zotero 标签/AI章节分类记录可验证；fulltext 必须读到正文并 stage4_mark_fulltext_used 或在 local_directory 路线写入等价 source register 状态；online_todo 只有其指向的真实任务完成后才可 resolved。工具名以当前 MCP 实际暴露为准，不存在的工具不要伪造调用结果。
 """
         self.clipboard_clear()
         self.clipboard_append(text)
@@ -1856,7 +1859,7 @@ STEP06_FULL_RESULT.csv
                     queue_note = ""
             msg = (
                 f"已生成当前章节工作区：{workspace}\n"
-                f"下一步：可先复制线上往返提示词生成 A/B/C0；合并后复制 Step 8 本地证据闭环提示词，让本地 AI 只通过远端 MCP/Zotero 补全文、补文献和归一化引用；Step 9 才写逐段初稿。输出保存回远端 03_outputs，审计保存回远端 05_audit。\n"
+                f"下一步：可先复制线上往返提示词生成 A/B/C0；合并后复制 Step 8 本地证据闭环提示词，让本地 AI 按 remote_mcp / local_mcp / local_directory 三选一路线补全文、补文献和归一化引用；Step 9 才写逐段初稿。输出保存回当前 workspace 的 03_outputs，审计保存回 05_audit。\n"
                 f"AI Master Prompt：{master}\n"
                 f"全文章节进度 index：{index}"
                 f"{queue_note}"
@@ -2023,15 +2026,41 @@ STEP06_FULL_RESULT.csv
             self._refresh_stage4_summary()
         self._safe(self.log_stage4_prompts if hasattr(self, "log_stage4_prompts") else None, run)
 
-    def _copy_stage4_prompt(self, marker: str) -> None:
+    def _copy_stage4_prompt(self, marker: str, preferred_route: str = "") -> None:
         path = self._stage4_prompt_path(marker)
         if not path.exists():
             messagebox.showwarning("未找到提示词", f"请先生成当前章节工作区。\n缺少：{path}")
             return
         text = path.read_text(encoding="utf-8")
+        if preferred_route:
+            text = self._stage4_route_override(text, marker, preferred_route)
         self.clipboard_clear()
         self.clipboard_append(text)
-        messagebox.showinfo("已复制", f"已复制 {path.name}。")
+        suffix = f"\n执行路线已固定为 {preferred_route}。" if preferred_route else ""
+        messagebox.showinfo("已复制", f"已复制 {path.name}。{suffix}")
+
+    def _stage4_route_override(self, text: str, marker: str, route: str) -> str:
+        section = self.vars["step07_section"].get().strip() or "2.1"
+        workspace = str(self._stage4_section_dir())
+        root = self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections"
+        step_label = "Step 8 evidence closure" if "LOCAL_EVIDENCE" in marker else "Step 9 paragraph writing" if "09_PARAGRAPH" in marker else "Stage4 collaboration"
+        override = f"""# ReviewFlow app route override — {route}
+
+本提示词由 ReviewFlow app 主线按钮复制；本轮 {step_label} 的执行路线固定为 `{route}`。
+
+- 先确认 app 的 `MCP -> 本地 MCP` 已启动。
+- 开始后调用 `stage4_get_workspace(section="{section}")` 或 `stage4_read_context(section="{section}")`，核对返回路径。
+- 预期 Stage4 root：`{root}`。
+- 预期 section workspace：`{workspace}`。
+- 所有项目写入默认通过本地 ReviewFlow MCP 的 `stage4_*` 白名单工具完成。
+- 若下文仍出现 `Non-negotiable remote MCP write policy`、`远端 MCP`、`远端 Mac`、`只能通过远端` 等旧模板措辞，以本段 override 为准；不要把远端 MCP 当作本轮默认路线。
+- 不要改用 `local_directory`，除非用户显式复制“本地目录主线”或另行要求。
+- 如果本地 MCP 不可用或 workspace 不匹配，停止写入并提示用户启动/修正本地 MCP；不要创建影子项目目录。
+
+---
+
+"""
+        return override + text
 
     def _write_manifest(self, run_dir: Path, event: str, payload: dict) -> None:
         run_dir.mkdir(parents=True, exist_ok=True)
