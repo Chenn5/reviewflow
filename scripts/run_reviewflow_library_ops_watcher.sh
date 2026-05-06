@@ -15,6 +15,7 @@ QUEUE_ROOT="${REVIEWFLOW_PLAN_QUEUE_DIR:-runs/library_ops_queue}"
 LIMIT="${REVIEWFLOW_LIBRARY_OPS_LIMIT:-10}"
 INTERVAL="${REVIEWFLOW_LIBRARY_OPS_INTERVAL:-5}"
 TARGET_COLLECTION="${REVIEWFLOW_TARGET_COLLECTION:-${REVIEWFLOW_ZOTERO_COLLECTION:-}}"
+IGNORE_EXISTING="${REVIEWFLOW_LIBRARY_OPS_IGNORE_EXISTING:-0}"
 
 if [ -d ".venv" ]; then
   # shellcheck disable=SC1091
@@ -27,8 +28,13 @@ cmd=(python -m reviewflow.library_ops.cli watch
   --queue-root "$QUEUE_ROOT"
   --limit "$LIMIT"
   --interval "$INTERVAL"
-  --auto-apply-zotero
-  --ignore-existing)
+  --auto-apply-zotero)
+
+case "$(printf '%s' "$IGNORE_EXISTING" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|y|on)
+    cmd+=(--ignore-existing)
+    ;;
+esac
 
 if [ -n "$TARGET_COLLECTION" ]; then
   cmd+=(--require-target-collection "$TARGET_COLLECTION")

@@ -13,6 +13,7 @@ import requests
 
 from reviewflow.connectors.zotero_fulltext import find_item_by_doi
 from reviewflow.elsevier.client import ElsevierApiError, ElsevierClient, ElsevierConfigError
+from reviewflow.fulltext.pdf_semantics import candidate_supplementary_reason
 from reviewflow.fulltext.publisher_routes import build_publisher_route, identify_publisher
 
 DOI_RE = re.compile(r"10\.\d{4,9}/[-._;()/:A-Z0-9]+", re.I)
@@ -170,6 +171,9 @@ def _candidate_score(candidate: dict[str, Any], preferred_kind: str = "pdf") -> 
 
     is_pdf = ("pdf" in ctype) or kind.endswith("pdf") or url_l.endswith(".pdf") or ".pdf?" in url_l
     is_xml = ("xml" in ctype) or kind.endswith("xml") or ("httpaccept=text/xml" in url_l)
+    supp_reason = candidate_supplementary_reason(candidate)
+    if supp_reason:
+        score -= 1000
 
     if preferred_kind == "pdf":
         score += 80 if is_pdf else -40
@@ -234,6 +238,8 @@ def choose_downloadable_candidate(candidates: list[dict[str, Any]], preferred_ki
         return None
     if preferred_kind == "pdf":
         for cand in ordered:
+            if candidate_supplementary_reason(cand):
+                continue
             url_l = str(cand.get("url") or "").lower()
             ctype = str(cand.get("content_type") or "").lower()
             kind = str(cand.get("kind") or "").lower()

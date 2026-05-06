@@ -37,7 +37,7 @@ export REVIEWFLOW_BROWSER_PROFILE_DIR="$HOME/.reviewflow/.reviewflow-playwright"
 
 ## 环境变量
 
-先安装浏览器可选依赖：
+使用 portable `ReviewFlow.app` 时，Playwright Chromium 默认已经打进 app bundle。源码/CLI 模式下先安装浏览器可选依赖：
 
 ```bash
 pip install -r requirements-mcp.txt
@@ -251,6 +251,7 @@ needs_login
 login_prompted
 download_ok
 pdf_valid
+supplementary_pdf_rejected
 file_header
 sha256
 content_type
@@ -265,5 +266,6 @@ login_required：需要先完成机构登录
 subscription_required / access_denied：机构可能无权限
 no_pdf_found：页面找到但 selector 未识别 PDF 链接
 not_pdf:*：下载到 HTML/XML/登录页，已拒绝挂 Zotero
+supplementary_pdf:* / supplementary_candidate:*：下载到的是 Supporting Information / Supplementary Material / ESI / MMC，不是正文全文，已拒绝挂 Zotero
 pdf_not_available_xml_saved：保存了 XML/文本，但没有 PDF 附件
 ```

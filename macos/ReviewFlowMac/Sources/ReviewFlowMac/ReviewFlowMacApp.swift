@@ -675,6 +675,17 @@ struct ProjectSettingsSheet: View {
                         TextField("Host", text: $model.mcp.remoteHost)
                         TextField("Port", text: $model.mcp.remotePort)
                         TextField("Public URL", text: $model.mcp.remotePublicURL)
+                        Toggle("SSH 反向隧道", isOn: $model.mcp.remoteSSHTunnelEnabled)
+                        HStack {
+                            Label(model.remoteSSHTunnelStatus, systemImage: model.remoteSSHTunnelStatus == "运行中" ? "arrow.left.arrow.right.circle.fill" : "arrow.left.arrow.right.circle")
+                                .foregroundStyle(model.remoteSSHTunnelStatus == "运行中" ? .green : .secondary)
+                            Spacer()
+                        }
+                        TextField("SSH 别名", text: $model.mcp.remoteSSHTunnelHost)
+                        HStack {
+                            TextField("VPS 绑定 Host", text: $model.mcp.remoteSSHTunnelBindHost)
+                            TextField("VPS 绑定 Port", text: $model.mcp.remoteSSHTunnelBindPort)
+                        }
                         HStack {
                             Button("复制远程 MCP 启动命令") { model.copyRemoteMCPCommand() }
                             Button("复制 Connector URL") { model.copyRemoteMCPURL() }
@@ -1357,7 +1368,7 @@ struct Stage4ReviewPane: View {
     var body: some View {
         AppAlignedPage {
             AppPanel("本节进度") {
-                Text("Step 7 查看线上待本地处理、本地AI待办、证据缺口和全文请求；Step 11 按事实引用、证据缺口、全文请求、补文献同步状态和段落论点整合做人工审查。")
+                Text("本页直接显示 evidence_closure_todo_register.csv。Step 8 的本地 AI、人工补 PDF/同步文献、watcher 自动同步三条路径都在这张表里核销；核销后刷新即可更新状态。")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack {
@@ -1377,6 +1388,9 @@ struct Stage4ReviewPane: View {
                     .textSelection(.enabled)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            AppPanel("证据闭环待办") {
+                Stage4TodoBoard()
             }
             AppPanel("本节核心输出") {
                 AuxiliaryActions {
@@ -1411,6 +1425,142 @@ struct Stage4ReviewPane: View {
         }
         .onAppear {
             model.loadStage4QueueStatus()
+        }
+    }
+}
+
+struct Stage4TodoBoard: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        let hasOpenTodos = model.stage4EvidenceTodos.contains { $0.isOpen }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center) {
+                Label(model.stage4EvidenceClosureStatus, systemImage: hasOpenTodos ? "exclamationmark.triangle" : "checkmark.seal")
+                    .foregroundStyle(hasOpenTodos ? .orange : .green)
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Button {
+                    model.refreshStage4Progress()
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }
+            }
+            HStack(alignment: .center, spacing: 12) {
+                Toggle("只看未完成", isOn: $model.stage4ShowOpenTodosOnly)
+                    .toggleStyle(.checkbox)
+                Text("显示 \(model.stage4EvidenceTodos.count) 条")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    model.openURLFromPath(model.stage4WorkspaceDir() + "/05_audit/evidence_closure_todo_register.csv")
+                } label: {
+                    Label("打开CSV", systemImage: "tablecells")
+                }
+                .buttonStyle(.bordered)
+            }
+            if model.stage4EvidenceTodos.isEmpty {
+                Text(model.stage4ShowOpenTodosOnly ? "当前没有未完成证据闭环待办。若刚合并线上包，请先点刷新本节进度。" : "当前没有解析出的证据闭环待办。若刚合并线上包，请先点刷新本节进度。")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.stage4EvidenceTodos) { todo in
+                        Stage4TodoRow(todo: todo)
+                        if todo.id != model.stage4EvidenceTodos.last?.id {
+                            Divider()
+                        }
+                    }
+                }
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct Stage4TodoRow: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+    let todo: Stage4EvidenceTodo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Label(todo.kind.rawValue, systemImage: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(todo.isBlocking ? .orange : .secondary)
+                    .frame(width: 86, alignment: .leading)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(todo.title)
+                        .font(.callout.weight(.medium))
+                        .lineLimit(2)
+                    HStack(spacing: 8) {
+                        if !todo.paragraphID.isEmpty {
+                            Text(todo.paragraphID)
+                        }
+                        if !todo.refOrDoi.isEmpty {
+                            Text(todo.refOrDoi)
+                        }
+                        if !todo.status.isEmpty {
+                            Text(todo.status)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Text(todo.actionHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    if todo.isOpen && todo.canAttachPDF {
+                        Button {
+                            model.chooseManualPDFForStage4Todo(todo)
+                        } label: {
+                            Label("补PDF", systemImage: "paperclip")
+                        }
+                    }
+                    if todo.isOpen && todo.canManualSync {
+                        Button {
+                            model.markSupplementSyncedForStage4Todo(todo)
+                        } label: {
+                            Label("同步文献", systemImage: "checkmark.rectangle.stack")
+                        }
+                    }
+                    Button {
+                        model.copyStage4TodoForAI(todo)
+                    } label: {
+                        Label("给AI", systemImage: "sparkles")
+                    }
+                    Button {
+                        model.openStage4TodoSource(todo)
+                    } label: {
+                        Label("记录", systemImage: "tablecells")
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+            }
+            if !todo.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(todo.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .padding(.leading, 96)
+            }
+        }
+        .padding(.vertical, 9)
+        .padding(.horizontal, 10)
+    }
+
+    private var icon: String {
+        switch todo.kind {
+        case .fulltext: return "doc.text.magnifyingglass"
+        case .supplement: return "plus.rectangle.on.folder"
+        case .onlineTodo: return "arrow.down.doc"
+        case .evidenceGap: return "exclamationmark.bubble"
+        case .zoteroWriteback: return "tray.and.arrow.down"
         }
     }
 }
@@ -1517,13 +1667,13 @@ struct FulltextBrowserPane: View {
                         ActionArrow()
                         OrderedActionButton(order: "2", title: "全文计划", isDefault: true) { model.proposeFulltextPlan() }
                         ActionArrow()
-                        OrderedActionButton(order: "3", title: "执行") { model.executeFulltextPlan(autoApply: false) }
+                        OrderedActionButton(order: "3", title: "执行并挂回") { model.executeFulltextPlan(autoApply: true) }
                         Spacer()
                         InlineRunIndicator(isRunning: model.isRunning)
                     }
                     AlternativeActions {
                         Button("入库计划") { model.proposeIngestPlan() }
-                        Button("挂回") { model.executeFulltextPlan(autoApply: true) }
+                        Button("仅执行") { model.executeFulltextPlan(autoApply: false) }
                     }
                 }
             }

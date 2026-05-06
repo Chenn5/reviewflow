@@ -206,7 +206,7 @@ runs/stage4_sections/stage4_sections_index.csv
 - 摘要/notes 不足时再调用 `zotero_fetch(include_pdf_text=true)` 或同等全文片段工具。
 - 仍不足时调用 `propose_fulltext_fetch` 生成本地 queue plan，不能硬写具体事实。
 - 某段文献不足时，先登记 evidence gap，再用 `scopus_search` / `find_supplemental_papers` 补候选。
-- 接受补充文献时必须调用 `propose_ingest_candidate`，并准备 `#section`、`AI补充`、`stage4:section` 标签和 `AI章节分类记录` note。
+- 接受补充文献时必须调用 `propose_ingest_candidate`，并沿用既有文献库标签规则：直接相关 / core 文献用 `#{section}`，间接相关 / context 文献用 `##{section}`；可额外准备 `AI补充`、`stage4:{section}` 标签和 `AI章节分类记录` note。不得把字面量 `#section`、`##section`、`stage4:section` 或裸章节号写入 Zotero。
 - 如果 Research MCP 中有 Stage4 文件工具，AI 应使用 `stage4_read_context` 读取当前 section，再用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_upsert_audit_row` / `stage4_append_audit_row`、`stage4_write_audit_markdown`、`stage4_append_zotero_writeback_plan` 直接写回远端 MCP 所在 Mac 的 section 工作区；不得在本机 Mac 写项目副本。
 - Stage4 文件工具不允许任意路径读写，只能读写 `REVIEWFLOW_STAGE4_ROOT/<section>/` 里的白名单文件；覆盖写入前会自动备份到 `04_versions/`。
 - 如果设置了 `REVIEWFLOW_STAGE4_WRITE_TOKEN`，远程 AI 调用写工具时必须传入 `auth_token`。
@@ -374,13 +374,22 @@ reviewflow-library-ops propose-fulltext \
 
 ```bash
 reviewflow-library-ops execute \
-  --plan runs/library_ops_queue/plans/fulltext_fetch_*.json
+  --plan runs/library_ops_queue/plans/fulltext_fetch_*.json \
+  --auto-apply-zotero
 ```
 
 批量执行 pending：
 
 ```bash
 ./scripts/run_reviewflow_library_ops_worker.sh
+```
+
+该脚本默认带 `--auto-apply-zotero`；如只想下载/生成 bundle 而不挂回 Zotero，可设置 `REVIEWFLOW_LIBRARY_OPS_AUTO_APPLY=0`。
+
+如果已经下载出 `executions/<plan_id>/downloads/*.pdf`，但当时没有挂回 Zotero，可不重新下载，直接重放本地 apply bundle：
+
+```bash
+reviewflow-library-ops apply-execution --plan-id <plan_id>
 ```
 
 常驻 watcher，供 Stage4 AI 采用补文献后自动同步 Zotero：
@@ -390,7 +399,7 @@ export REVIEWFLOW_TARGET_COLLECTION="APRreview"
 ./scripts/run_reviewflow_library_ops_watcher.sh
 ```
 
-该脚本默认运行 `watch --auto-apply-zotero --ignore-existing`，AI 采用的补充文献会进入 `runs/library_ops_queue/plans/` 并由 watcher 自动入库、打标签、写 `AI章节分类记录`。
+该脚本默认运行 `watch --auto-apply-zotero`，会处理当前 queue 中已有和新产生的 plan；AI 采用的补充文献会进入 `runs/library_ops_queue/plans/` 并由 watcher 自动入库、打标签、写 `AI章节分类记录`。如果只是想忽略历史测试 plan，可在启动前设置 `REVIEWFLOW_LIBRARY_OPS_IGNORE_EXISTING=1`。
 
 ### Stage4 证据队列状态
 

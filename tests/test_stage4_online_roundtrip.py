@@ -58,6 +58,7 @@ def test_online_pack_contains_prompt_and_output_template() -> None:
         assert "README_UPLOAD_TO_ONLINE_AI.md" in names
         assert any(name.endswith("ONLINE_AI_PROMPT_SECTION_2.1_AB.md") for name in names)
         assert "OUTPUT_PACKAGE_TEMPLATE/05_audit/online_todo_register.csv" in names
+        assert "OUTPUT_PACKAGE_TEMPLATE/05_audit/evidence_closure_todo_register.csv" in names
         prompt = result.prompt_file.read_text(encoding="utf-8")
         assert "[ONLINE_SUPP:DOI]" in prompt
         assert "LOCAL_AI_TODO.md" in prompt
@@ -65,11 +66,15 @@ def test_online_pack_contains_prompt_and_output_template() -> None:
         assert "建议进入本地 Step 8 证据闭环队列" in prompt
         assert "不表示本地已查重、已入 Zotero、已读全文或已可在正文中正式引用" in prompt
         assert "sciencedirect_mcp_api_first" in prompt
+        assert "research-article-prioritized" in prompt
+        assert "publication_type" in prompt
         with zipfile.ZipFile(result.zip_file) as zf:
             supp_header = zf.read("OUTPUT_PACKAGE_TEMPLATE/05_audit/supplement_candidate_register.csv").decode("utf-8-sig").splitlines()[0]
             ft_header = zf.read("OUTPUT_PACKAGE_TEMPLATE/05_audit/fulltext_request_register.csv").decode("utf-8-sig").splitlines()[0]
         assert "fulltext_requirement" in supp_header
         assert "must_fetch_before_step9" in supp_header
+        assert "publication_type" in supp_header
+        assert "research_article_priority" in supp_header
         assert "route_policy" in ft_header
         assert "manual_supply_instruction" in ft_header
 
@@ -127,5 +132,5 @@ def test_merge_online_output_copies_outputs_and_todos() -> None:
         assert "Post-merge online supplement guard" in a_text
         fulltext_reg = (ws / "05_audit" / "fulltext_request_register.csv").read_text(encoding="utf-8-sig")
         assert "10.1016/j.demo.2024.01.001" in fulltext_reg
-        assert "sciencedirect_mcp_api_first_then_zotero_then_browser" in fulltext_reg
+        assert "sciencedirect_mcp_api_first_then_resolver_queue_then_browser" in fulltext_reg
         assert "10.2000/supp" in (ws / "06_zotero_writeback" / "zotero_stage4_writeback_plan.jsonl").read_text(encoding="utf-8")

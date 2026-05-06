@@ -21,7 +21,8 @@ ONLINE_OUTPUT_TEMPLATE_DIR = "OUTPUT_PACKAGE_TEMPLATE"
 DEFAULT_ONLINE_PHASE = "AB"
 
 SUPPLEMENT_CANDIDATE_HEADERS = [
-    "candidate_id", "paragraph_id", "title", "doi", "source", "why_needed", "support_claim", "mcp_query",
+    "candidate_id", "paragraph_id", "title", "doi", "source", "publication_type", "study_type",
+    "research_article_priority", "non_research_justification", "why_needed", "support_claim", "mcp_query",
     "decision", "status", "relation_to_section", "core_relevance", "directness", "fulltext_requirement",
     "fulltext_reason", "must_fetch_before_step9", "recommended_local_action", "evidence_access",
     "used_in_current_draft", "zotero_plan_id", "library_ops_plan_id", "zotero_sync_status", "sync_policy",
@@ -255,6 +256,15 @@ def build_online_roundtrip_prompt(workspace: str | Path, manifest: dict[str, Any
 
 ## 2. 线上补充文献策略
 
+线上补文献必须采用 **local-library-first + research-article-prioritized controlled supplementation**。也就是说：先用上传包里的本地文献库和 `[REXXX]` 完成 A/B；只有在明确缺口、关键机制/方法/benchmark/反例缺失时，才提出少量 `[ONLINE_SUPP:*]`。
+
+**补充文献类型优先级：**
+
+1. 优先补充研究型论文：original research article、experimental / computational / clinical / field study、methods paper、benchmark dataset paper、resource/data descriptor、high-quality research preprint。
+2. systematic review / meta-analysis / review article 只能作为背景、争议边界或查漏线索，通常不得作为 `core_direct_adopt`；除非本 section 本身需要综述型证据，必须在 `non_research_justification` 解释。
+3. perspective、editorial、comment、news、blog、company white paper、patent、book chapter、protocol-only、supplement-only 不能作为 core 证据；一般应 `candidate_deferred` 或 `rejected_duplicate_or_not_relevant`。
+4. 每条 `[ONLINE_SUPP:*]` 必须写明 `publication_type`、`study_type`、`research_article_priority`。如果不是研究型论文但仍建议采用，必须写 `non_research_justification`，并在 `online_todo_register.csv` 留给本地 Step 8 验证/替换。
+
 线上补文献分为三类，必须逐篇判定并写清楚：
 
 | 类别 | 何时使用 | 本地 Step 8 要求 |
@@ -266,6 +276,8 @@ def build_online_roundtrip_prompt(workspace: str | Path, manifest: dict[str, Any
 这里的 `adopt` 是线上 AI 在学术相关性层面的“建议采用/建议进入 Step 8 闭环”，**不表示本地已查重、已入 Zotero、已读全文或已可在正文中正式引用**。
 
 **如果你在学术相关性层面确定建议采用线上补充文献，必须同步写到 `03_outputs/07_section_literature_analysis.md`。** A 分析中至少包含：为什么补、支撑哪个 Pxx/core_claim、和 seed 文献的关系、是否直接相关、是否要求全文、本地 Step 8 应执行的 MCP 查询和 Zotero 标签/笔记要求。
+
+Zotero 章节相关性标签必须沿用既有文献库规则：`#{section}` 表示直接相关 / core 文献，`##{section}` 表示间接相关 / 背景或上下文文献。线上 AI 不能写入字面量 `#section`、`##section`、`stage4:section` 或裸 `{section}` 作为 Zotero 标签；本地 Step 8 采用补文献时由 `stage4_accept_supplement_for_draft` 根据 `decision` / `core_relevance` / `directness` 写入 `#{section}` 或 `##{section}`，并可额外写 `stage4:{section}`、`AI补充`、`AI章节分类记录` 作为流程标签。
 
 对于 `core_direct_adopt`，全文策略是强制的：
 
@@ -279,11 +291,11 @@ blocking_level=blocks_step9
 
 ```text
 publisher_hint=elsevier
-route_policy=sciencedirect_mcp_api_first_then_zotero_then_browser
-required_local_tool=sciencedirect_fulltext_by_doi_or_stage4_request_fulltext_for_draft
+route_policy=sciencedirect_mcp_api_first_then_resolver_queue_then_browser
+required_local_tool=sciencedirect_fulltext_by_doi_or_resolve_fulltext_path_or_stage4_request_fulltext_for_draft
 ```
 
-不要建议本地 AI 先用浏览器找 ScienceDirect；应优先走 MCP/API 或 library-ops direct resolver，失败后再浏览器/机构登录。
+不要建议本地 AI 先用浏览器找 ScienceDirect；应优先走 MCP/API 或 library-ops direct resolver / queue，失败后再浏览器/机构登录。非 Elsevier 文献应先走 DOI resolver、Unpaywall、Crossref links、publisher/direct candidates 和 queue plan，最后才 browser fallback。
 
 ## 3. A/B/C0 阶段边界
 
@@ -343,11 +355,13 @@ ONLINE_AI_OUTPUT_MANIFEST.json
 
 2. Online supplemental literature table：
 
-| online_ref | title | doi | relation_to_section | core_relevance | paragraph_id | support_claim | decision | fulltext_requirement | local_step8_action |
-|---|---|---|---|---|---|---|---|---|---|
+| online_ref | title | doi | publication_type | study_type | relation_to_section | core_relevance | paragraph_id | support_claim | decision | fulltext_requirement | local_step8_action |
+|---|---|---|---|---|---|---|---|---|---|---|---|
 
 `sufficiency` 可用：`摘要足够`、`需PDF片段`、`需全文`、`不适合本节`、`需补文献验证`。  
 `decision` 可用：`core_direct_adopt`、`supporting_or_context_adopt`、`candidate_deferred`、`rejected_duplicate_or_not_relevant`。
+`publication_type` 建议使用：`original_research_article`、`methods_paper`、`dataset_or_resource_paper`、`research_preprint`、`systematic_review_or_meta_analysis`、`review_article`、`perspective_editorial_comment`、`other_non_research`。
+`research_article_priority` 可用：`preferred_research_article`、`acceptable_research_preprint`、`context_only_review`、`non_research_defer_or_reject`。
 
 ## 7. `08_paragraph_outline.md` 每段必须包含
 
@@ -372,9 +386,16 @@ ONLINE_AI_OUTPUT_MANIFEST.json
 
 ```text
 decision=core_direct_adopt / supporting_or_context_adopt / candidate_deferred
+publication_type=original_research_article / methods_paper / dataset_or_resource_paper / research_preprint / systematic_review_or_meta_analysis / review_article / perspective_editorial_comment / other_non_research
+study_type=experimental / computational / clinical / field / methods / benchmark / dataset / review_context / unknown
+research_article_priority=preferred_research_article / acceptable_research_preprint / context_only_review / non_research_defer_or_reject
+non_research_justification=仅当不是研究型论文但仍建议采用时填写
 status=needs_local_mcp_sync
 evidence_access=online_abstract_or_model_knowledge
 used_in_current_draft=no
+relation_to_section=direct / indirect / context
+core_relevance=core / supporting / context
+directness=direct / indirect
 fulltext_requirement=required_before_step9 / recommended_before_step9 / optional
 must_fetch_before_step9=yes/no
 sync_policy=local_step8_mcp_zotero_required
@@ -390,8 +411,8 @@ requested_tool=online_ai_todo
 sync_policy=local_step8_required
 priority=blocking/high/normal
 blocking_level=blocks_step9 / recommended_before_step9 / optional
-route_policy=zotero_existing_attachment_then_mcp_api_then_browser
-manual_supply_instruction=若 Step 8 自动获取失败，请在远端 Mac 的 Zotero 对应条目手动添加 PDF，或放到远端 MCP 可读位置后重跑 Step 8；不要放在本机 AI 的项目副本。
+route_policy=zotero_existing_attachment_then_resolver_oa_crossref_queue_then_browser
+manual_supply_instruction=若 Step 8 的 Zotero、DOI resolver、Unpaywall/Crossref/direct、queue、browser/institutional fallback 均失败，请在远端 Mac 的 Zotero 对应条目手动添加 PDF，或放到远端 MCP 可读位置后重跑 Step 8；不要放在本机 AI 的项目副本。
 ```
 
 `online_todo_register.csv` 建议列：
@@ -402,7 +423,7 @@ todo_id,paragraph_id,todo_type,target_ref_or_doi,title,reason,required_local_too
 
 ## 9. 开始
 
-请先阅读 `section_context/` 下的 seed context、outline、existing DOI、已有 A/B 输出，然后根据 phase `{phase_norm}` 生成输出包。重点：线上补文献若确定采用，必须同时出现在 A 分析、B 大纲、supplement register、LOCAL_AI_TODO；core/direct 采用文献必须同时产生全文请求。
+请先阅读 `section_context/` 下的 seed context、outline、existing DOI、已有 A/B 输出，然后根据 phase `{phase_norm}` 生成输出包。重点：线上补文献若确定采用，必须同时出现在 A 分析、B 大纲、supplement register、LOCAL_AI_TODO；core/direct 采用文献必须同时产生全文请求。补充文献默认应以研究型论文为主；非研究型来源不得作为 core/direct 证据，除非明确解释并交给本地 Step 8 验证或替换。
 """
 
 def _load_manifest(ws: Path) -> dict[str, Any]:
@@ -511,10 +532,17 @@ def _write_online_output_template(template_dir: Path, manifest: dict[str, Any], 
     _write_csv(template_dir / "05_audit" / "supplement_candidate_register.csv", SUPPLEMENT_CANDIDATE_HEADERS)
     _write_csv(template_dir / "05_audit" / "fulltext_request_register.csv", FULLTEXT_REQUEST_HEADERS)
     _write_csv(template_dir / "05_audit" / "online_todo_register.csv", ONLINE_TODO_HEADERS)
+    _write_csv(template_dir / "05_audit" / "evidence_closure_todo_register.csv", [
+        "task_id", "task_type", "paragraph_id", "target_ref_or_doi", "title", "source_register",
+        "source_key", "required_path", "blocking_level", "status", "resolved_by", "resolved_at",
+        "related_plan_id", "evidence_state", "next_action", "manual_instruction", "source_file",
+    ])
     (template_dir / "05_audit" / "LOCAL_AI_TODO.md").write_text(
         f"""# Local AI TODO after online round-trip — {section} {title}
 
-请线上 AI 在这里列出本地 AI/MCP 必须继续完成的事项：补文献入 Zotero、全文下载/PDF 核查、ScienceDirect/Elsevier 优先 MCP/API、[ONLINE_SUPP] 到 [RE]/[SUPP:DOI] 归一化、Step 8 证据闭环报告、以及 Step 9 之前仍阻塞的人工补充全文。
+请线上 AI 在这里列出本地 AI/MCP 必须继续完成的事项：补文献入 Zotero、全文下载/PDF 核查、ScienceDirect/Elsevier 优先 MCP/API、[ONLINE_SUPP] 到 [RE]/[SUPP:DOI] 归一化、Step 8 证据闭环报告、以及 Step 9 之前仍阻塞的人工补充全文。线上补充文献应以研究型论文为主；非研究型 adopted 候选必须交给 Step 8 降级/替换/拒绝。
+
+注意：`evidence_closure_todo_register.csv` 由本地合并/刷新后自动汇总生成，线上 AI 可读模板但不应把它当作已完成证据。
 
 对 core/direct 采用文献，请明确写：必须在 Step 8 下载/读取全文并挂到远端 Mac 的 Zotero 条目；自动获取失败时，人工应在远端 Mac 的 Zotero 条目手动添加 PDF，或放入远端 MCP 可读位置，不要放到本机 AI 的项目副本。
 """.strip()
@@ -796,6 +824,25 @@ def _ensure_post_merge_online_supplement_guards(ws: Path, *, source_name: str) -
                 existing_todos.append(todo)
             todo_md_lines.append(f"- [ ] `{todo['todo_id']}`：Step 8 核实 {online_ref} `{title or identifier}`，查重后采用/拒绝/延期；采用时同步远端 Zotero、标签和 AI章节分类记录。")
 
+        if not _online_supplement_is_research_article(row):
+            todo = {
+                "todo_id": f"AUTO:RESEARCH_TYPE:{_safe_id(identifier)}",
+                "paragraph_id": paragraph_id,
+                "todo_type": "research_article_type_validation",
+                "target_ref_or_doi": doi or identifier,
+                "title": title,
+                "reason": "Online supplement was adopted without clear research-article status. Step 8 must verify publication_type/study_type; core evidence should be replaced by an original research/methods/data paper unless explicitly justified.",
+                "required_local_tool": "Zotero/Crossref/Scopus metadata check + stage4_upsert_audit_row; if non-research core source, reject/defer or replace with research article",
+                "blocking_level": "blocks_step9" if core_direct else "recommended_before_step9",
+                "status": "open",
+                "resolved_by": "",
+                "source_package": source_name,
+            }
+            if _upsert_csv_row_if_changed(todo_path, todo, key_fields=["todo_id", "target_ref_or_doi"]):
+                created_todos += 1
+                existing_todos.append(todo)
+            todo_md_lines.append(f"- [ ] `{todo['todo_id']}`：验证 {online_ref} `{title or identifier}` 是否为研究型论文；非研究型 core 证据应替换或降级。")
+
         if not _online_supplement_mentioned_in_text(row, a_text_l):
             a_backfill_rows.append(row)
             todo = {
@@ -817,7 +864,7 @@ def _ensure_post_merge_online_supplement_guards(ws: Path, *, source_name: str) -
 
         if core_direct and not _fulltext_request_exists(existing_ft, row):
             publisher_hint = _publisher_hint_for_row(row)
-            route_policy = "sciencedirect_mcp_api_first_then_zotero_then_browser" if publisher_hint == "elsevier" else "zotero_existing_attachment_then_mcp_api_then_browser"
+            route_policy = "sciencedirect_mcp_api_first_then_resolver_queue_then_browser" if publisher_hint == "elsevier" else "zotero_existing_attachment_then_resolver_oa_crossref_queue_then_browser"
             ft = {
                 "request_id": f"FT:{doi or _safe_id(identifier)}",
                 "ref_or_doi": doi or identifier,
@@ -874,6 +921,24 @@ def _ensure_post_merge_online_supplement_guards(ws: Path, *, source_name: str) -
         "created_todo_markdown": 1 if todo_md_lines else 0,
     }
 
+
+def _online_supplement_is_research_article(row: dict[str, str]) -> bool:
+    """Return True only when the online supplement looks like a research-type paper."""
+    pub = clean_text(row.get("publication_type") or row.get("type") or row.get("item_type") or "").lower().replace(" ", "_").replace("-", "_")
+    study = clean_text(row.get("study_type") or "").lower().replace(" ", "_").replace("-", "_")
+    priority = clean_text(row.get("research_article_priority") or "").lower().replace(" ", "_").replace("-", "_")
+    text = f"{pub} {study} {priority}"
+    if any(token in text for token in [
+        "original_research", "research_article", "journal_article", "methods_paper", "dataset_or_resource",
+        "data_descriptor", "benchmark", "experimental", "computational", "clinical", "field_study",
+        "preferred_research_article", "acceptable_research_preprint", "research_preprint",
+    ]):
+        return True
+    if any(token in text for token in ["review", "meta_analysis", "perspective", "editorial", "comment", "news", "blog", "patent", "book", "white_paper", "protocol", "supplement"]):
+        return False
+    # Missing publication_type is not a failure of the package merge, but it must
+    # create a Step 8 validation TODO before the item can be treated as core evidence.
+    return False
 
 def _online_supplement_is_adopted(row: dict[str, str]) -> bool:
     decision = clean_text(row.get("decision") or row.get("ai_decision") or "").lower()

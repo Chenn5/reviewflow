@@ -16,6 +16,7 @@ from urllib.parse import unquote, urljoin, urlparse
 from urllib.request import urlopen
 
 from reviewflow.connectors.zotero_fulltext import extract_pdf_text
+from reviewflow.fulltext.pdf_semantics import pdf_supplementary_reasons, supplementary_url_reason
 from reviewflow.fulltext.publisher_routes import build_publisher_route, normalize_doi
 
 
@@ -95,7 +96,13 @@ def _header_text(raw: bytes, limit: int = 16) -> str:
     return raw[:limit].decode("utf-8", errors="replace")
 
 
-def validate_pdf_file(path: str | Path, *, min_size: int = 1024) -> PdfValidationResult:
+def validate_pdf_file(
+    path: str | Path,
+    *,
+    min_size: int = 1024,
+    source_url: str = "",
+    attachment_title: str = "",
+) -> PdfValidationResult:
     p = Path(path).expanduser().resolve()
     warnings: list[str] = []
     try:
@@ -112,6 +119,15 @@ def validate_pdf_file(path: str | Path, *, min_size: int = 1024) -> PdfValidatio
         return PdfValidationResult(False, str(p), file_header, file_size, sha, f"not_pdf:{kind}", warnings)
     if file_size < max(1, min_size):
         warnings.append(f"small_pdf_file:{file_size}<min_size:{min_size}")
+    supplementary_reasons, supplementary_warnings = pdf_supplementary_reasons(
+        p,
+        source_url=source_url,
+        attachment_title=attachment_title,
+        raw_bytes=data,
+    )
+    warnings.extend(supplementary_warnings)
+    if supplementary_reasons:
+        return PdfValidationResult(False, str(p), "%PDF-", file_size, sha, f"supplementary_pdf:{';'.join(supplementary_reasons[:4])}", warnings)
     return PdfValidationResult(True, str(p), "%PDF-", file_size, sha, "", warnings)
 
 
@@ -185,6 +201,8 @@ def _extract_pdf_urls_from_html(text: str, base_url: str) -> list[str]:
             ):
                 continue
             url = urljoin(base_url, raw)
+            if supplementary_url_reason(url):
+                continue
             if url not in out:
                 out.append(url)
     return out
@@ -526,6 +544,19 @@ class BrowserFulltextDownloader:
     def _try_candidate_request(self, context: Any, doi: str, publisher: str, landing_url: str, url: str, attempted: list[dict[str, Any]]) -> BrowserDownloadResult:
         row: dict[str, Any] = {"url": url, "source": "browser_context_request", "status": "started"}
         attempted.append(row)
+        supp_reason = supplementary_url_reason(url)
+        if supp_reason:
+            row.update({"status": "skipped_supplementary_candidate", "error": supp_reason})
+            return self._result(
+                ok=False,
+                doi=doi,
+                publisher=publisher,
+                landing_url=landing_url,
+                final_url=url,
+                route=f"browser:{publisher}",
+                attempted_candidates=attempted,
+                error=f"supplementary_candidate:{supp_reason}",
+            )
         try:
             response = context.request.get(
                 url,
@@ -596,7 +627,7 @@ class BrowserFulltextDownloader:
 
         target = self._target_path(doi, final_url or url)
         target.write_bytes(body)
-        validation = validate_pdf_file(target)
+        validation = validate_pdf_file(target, source_url=final_url or url)
         if not validation.ok:
             try:
                 target.unlink(missing_ok=True)
@@ -663,6 +694,8 @@ class BrowserFulltextDownloader:
             text = str((row or {}).get("text") or "")
             hay = f"{href} {text}".lower()
             if ".pdf" in hay or "/pdf" in hay or "/epdf" in hay or "/pdfdirect" in hay or text.strip().lower() == "pdf" or "download pdf" in hay or "view pdf" in hay or "/content/articlepdf/" in hay:
+                if supplementary_url_reason(f"{href} {text}"):
+                    continue
                 out.append(urljoin(page.url, href))
         return out
 
@@ -679,7 +712,7 @@ class BrowserFulltextDownloader:
             target = Path(self.downloads_dir) / (suggested if suggested.lower().endswith(".pdf") else f"{_sanitize_filename_component(normalize_doi(doi).replace('/', '_'))}.pdf")
             target = self._unique_path(target)
             download.save_as(str(target))
-            validation = validate_pdf_file(target)
+            validation = validate_pdf_file(target, source_url=page.url, attachment_title=suggested)
             row.update({"status": "downloaded" if validation.ok else validation.error, "path": str(target), "file_size": validation.file_size, "sha256": validation.sha256})
             if not validation.ok:
                 try:
@@ -1112,6 +1145,15 @@ def download_from_attached_browser(
             while index < len(queued_candidates):
                 url = queued_candidates[index]
                 index += 1
+                supp_reason = supplementary_url_reason(url)
+                if supp_reason:
+                    attempted.append({
+                        "url": url,
+                        "source": "cdp_candidate_filter",
+                        "status": "skipped_supplementary_candidate",
+                        "error": f"supplementary_candidate:{supp_reason}",
+                    })
+                    continue
                 row: dict[str, Any] = {"url": url, "source": "cdp_context_request", "status": "started"}
                 attempted.append(row)
                 try:
@@ -1234,6 +1276,8 @@ def _discover_pdf_links_on_attached_page(page: Any) -> list[str]:
         text = str((row or {}).get("text") or "")
         hay = f"{href} {text}".lower()
         if href and (".pdf" in hay or "/pdf" in hay or "/epdf" in hay or "/pdfdirect" in hay or text.strip().lower() == "pdf" or "download pdf" in hay or "view pdf" in hay or "/content/articlepdf/" in hay):
+            if supplementary_url_reason(f"{href} {text}"):
+                continue
             out.append(href)
     return out
 

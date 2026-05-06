@@ -32,6 +32,32 @@ class PdfValidationTests(unittest.TestCase):
                 self.assertFalse(result.ok, name)
                 self.assertIn("not_pdf", result.error)
 
+    def test_supporting_information_pdf_is_invalid_by_filename(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paper_si_001.pdf"
+            path.write_bytes(b"%PDF-1.7\nbody\n%%EOF\n")
+            result = validate_pdf_file(path)
+            self.assertFalse(result.ok)
+            self.assertIn("supplementary_pdf", result.error)
+
+    def test_supporting_information_pdf_is_invalid_by_header_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paper.pdf"
+            path.write_bytes(b"%PDF-1.7\nSupporting Information for Example Article\nExperimental details\n%%EOF\n")
+            result = validate_pdf_file(path)
+            self.assertFalse(result.ok)
+            self.assertIn("supplementary_pdf", result.error)
+
+    def test_main_article_mentioning_supporting_information_is_not_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "article.pdf"
+            path.write_bytes(
+                b"%PDF-1.7\nExample Article\nAbstract\nThis article uses high-throughput screening.\n"
+                b"Supporting Information is available for additional details.\n%%EOF\n"
+            )
+            result = validate_pdf_file(path)
+            self.assertTrue(result.ok)
+
 
 if __name__ == "__main__":
     unittest.main()

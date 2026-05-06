@@ -48,6 +48,10 @@ UI 现在支持在当前 section 工作区中生成线上输入包，并把线�
 
 这三个页签覆盖普通用户从生成工作区到复制提示词、保存输出、查看审计留痕的完整写作过程。
 
+“本节进度/审查”页签现在直接内嵌 `05_audit/evidence_closure_todo_register.csv`，而不是只提供打开 CSV 的按钮。待办表支持只看未完成、打开源表、复制单条待办给本地 AI、人工补 PDF 登记、人工登记文献已同步 Zotero。刷新进度后，本地 AI、人工、watcher 三条路径完成的任务都会在同一张表里核销。
+
+复制 Step 8 闭环提示词和“复制单条待办给本地 AI”都会把 `task_type` 执行手册一并复制给本地 AI：补文献任务走 Zotero/Scopus/ScienceDirect 查重和 `stage4_accept_supplement_for_draft`，研究型核验任务更新 `publication_type/study_type` 或降级/拒绝，全文任务按 Zotero → DOI resolver/Unpaywall/Crossref/direct candidates → ScienceDirect 专用 MCP/API/direct/queue（对 Elsevier/10.1016 必须优先）→ browser/institutional fallback → 人工补 PDF 路线处理，证据缺口任务更新 `evidence_gap_register`，online todo 必须等其真实补文献/全文动作完成后才核销。AI 不能直接编辑总待办表。
+
 ## macOS 原生 GUI
 
 macOS 侧边栏同样只保留 `07-09 章节初稿写作 section_drafting`。内部分段选择为：
@@ -62,3 +66,11 @@ macOS 侧边栏同样只保留 `07-09 章节初稿写作 section_drafting`。内
 ## 为什么隐藏兼容工具
 
 无 MCP 或线上 AI 无法访问 Zotero 时，仍可以退回旧的 section_material_pack 上传包流程；需要机构登录下载全文时，也仍可通过 library_ops CLI 执行 queue plan。它们不再出现在普通写作 UI 中，避免用户误把“旧材料包 / 全文执行器”当成章节初稿写作的必经步骤。
+
+### Step 8 copied prompt readability update — 2026-05-05
+
+“复制 Step 8 本地证据闭环提示词”和“复制选中待办给本地 AI”现在都使用更短的执行型说明：本地 AI 先核对远端 workspace，再以 `evidence_closure_todo_register.csv` 作为主任务清单；按阻塞优先级处理；每种 `task_type` 只保留必要的动作、MCP 工具和完成标准；最后必须 `stage4_refresh_progress` 并根据 `evidence_closure` 汇报剩余本地 AI / watcher / 人工任务。
+
+### Step 8 evidence TODO execution hardening — 2026-05-05
+
+UI 复制的 Step 8 总提示词和单条待办提示词现在都补齐了执行边界：本地 AI 会识别人工补 PDF 后的 `manual_pdf_attached_needs_ai_read` / `local_ai_read_required`，不会把“PDF 已补”直接当成全文已读；会把 `failed_needs_manual_supply` 保留为人工待办，除非用户已经登记了新的 PDF、Zotero key 或远端 MCP 可读路径；会先查 `related_plan_id` 的 watcher/library-ops 状态，再决定是否执行 plan。报告写入顺序改成先刷新、基于刷新后状态写 Step 8 报告、再刷新，保证“本节进度/审查”看到的是最新核销结果。

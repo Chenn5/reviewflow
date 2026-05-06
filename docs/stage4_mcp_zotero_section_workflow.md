@@ -40,7 +40,7 @@ Step 8 只做这些事：
 处理 [ONLINE_SUPP]
 补文献入 Zotero / 查重 / rejected / deferred
 下载或读取需要的 PDF/全文
-补 section、stage4:section、AI补充、AI章节分类记录等标签和 note
+按既有文献库规则补 `#{section}`（直接相关 / core）或 `##{section}`（间接相关 / context），并可补 `stage4:{section}`、`AI补充`、`AI章节分类记录` 等流程标签和 note。不得写入字面量 `#section`、`##section`、`stage4:section` 或裸章节号。
 把线上引用候选归一化为可写作状态
 更新 evidence_gap / supplement / fulltext / online_todo registers
 写 STEP8_EVIDENCE_RESOLUTION_REPORT.md
@@ -141,7 +141,7 @@ AI 的行为边界：
 3. 摘要/notes 不足时再调用 `zotero_fetch(include_pdf_text=true)`。
 4. 仍不足时调用 `propose_fulltext_fetch` 生成本地 queue plan，不能硬写具体事实。
 5. 某段文献不足时，先登记 evidence gap，再用 `scopus_search` / `find_supplemental_papers` 补候选。
-6. 接受补充文献时必须调用 `propose_ingest_candidate`，并准备 `#section`、`AI补充`、`stage4:section` 标签和 `AI章节分类记录` note。
+6. 接受补充文献时必须调用 `propose_ingest_candidate`，并沿用既有文献库标签规则：直接相关 / core 文献用 `#{section}`，间接相关 / context 文献用 `##{section}`；可额外准备 `AI补充`、`stage4:{section}` 标签和 `AI章节分类记录` note。不得把字面量 `#section`、`##section`、`stage4:section` 或裸章节号写入 Zotero。
 7. 如果 MCP 提供 `stage4_*` 文件工具，必须用 `stage4_write_output`、`stage4_write_paragraph`、`stage4_upsert_audit_row` / `stage4_append_audit_row`、`stage4_write_audit_markdown`、`stage4_append_zotero_writeback_plan` 直接写回远端 MCP 的 section 工作区；不得在本机 Mac 写项目副本。
 8. 如果没有 `stage4_*` 文件工具，才把完整 Markdown 输出给用户手动保存。
 

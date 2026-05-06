@@ -21,12 +21,42 @@ from reviewflow.fulltext.browser_downloader import (
     open_debug_browser,
     open_publisher_login,
 )
-from reviewflow.library_ops.executor import consume_pending_once, execute_plan, execute_pending, watch_pending
+from reviewflow.library_ops.executor import attach_manual_pdf_to_zotero, apply_existing_execution, consume_pending_once, execute_plan, execute_pending, watch_pending
 from reviewflow.library_ops.queue import create_plan, list_plans, load_plan
 
 
 def _env_target_collection() -> str:
     return os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or ""
+
+
+def _refresh_stage4_for_consumer_results(results) -> None:
+    """Refresh Stage4 workspaces affected by completed watcher plans.
+
+    Stage4 plans embed `stage4.workspace` in their payload. When the watcher or
+    consume-pending finishes a plan, refreshing the workspace reconciles
+    supplement/fulltext/writeback registers and closes the canonical evidence
+    TODO table without waiting for a separate manual refresh.
+    """
+    workspaces: set[str] = set()
+    for res in results:
+        for path in [getattr(res, "archived_plan", None), getattr(res, "plan_path", None)]:
+            if not path:
+                continue
+            try:
+                payload = json.loads(Path(path).read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            stage4 = payload.get("stage4") if isinstance(payload, dict) else None
+            if isinstance(stage4, dict) and stage4.get("workspace"):
+                workspaces.add(str(stage4.get("workspace")))
+    for workspace in sorted(workspaces):
+        try:
+            from reviewflow.step07.stage4_workspace import refresh_stage4_progress
+            progress = refresh_stage4_progress(workspace)
+            closure = progress.get("evidence_closure") or {}
+            print(f"  refreshed Stage4: {workspace} · {closure.get('status', 'unknown')} · pending {closure.get('evidence_pending_total', '?')}")
+        except Exception as exc:
+            print(f"  Stage4 refresh skipped for {workspace}: {type(exc).__name__}: {exc}")
 
 
 def _print_consumer_results(results) -> None:
@@ -35,6 +65,7 @@ def _print_consumer_results(results) -> None:
         suffix = f" - {res.message}" if res.message else ""
         archive = f" -> {res.archived_plan}" if res.archived_plan else ""
         print(f"- {res.status}: {res.plan_id}{archive}{suffix}")
+    _refresh_stage4_for_consumer_results(results)
 
 
 def _browser_timeout_default() -> int:
@@ -242,6 +273,24 @@ def main() -> None:
     p16.add_argument('--cdp-url', default=_browser_cdp_url_default())
     p16.add_argument('--open-logins', action='store_true', help='When starting, also open publisher login tabs.')
     p16.add_argument('--browser-timeout-ms', type=int, default=_browser_timeout_default())
+
+    p17 = sub.add_parser('apply-execution', help='Apply an existing library-ops execution bundle to Zotero without re-downloading.')
+    p17.add_argument('--plan-id', required=True)
+    p17.add_argument('--queue-root', default='runs/library_ops_queue')
+    p17.add_argument('--dry-run-js', action='store_true')
+
+    p18 = sub.add_parser('attach-pdf', help='Validate and attach a user-supplied main-article PDF to a Zotero item.')
+    p18.add_argument('--pdf', required=True)
+    p18.add_argument('--doi', default='')
+    p18.add_argument('--title', default='')
+    p18.add_argument('--item-key', default='')
+    p18.add_argument('--target-collection', default='')
+    p18.add_argument('--target-tags', default='')
+    p18.add_argument('--queue-root', default='runs/library_ops_queue')
+    p18.add_argument('--dry-run-js', action='store_true')
+    p18.add_argument('--auto-apply-zotero', action='store_true', default=True)
+    p18.add_argument('--no-auto-apply-zotero', dest='auto_apply_zotero', action='store_false')
+    p18.add_argument('--out', default='')
 
     args = parser.parse_args()
 
@@ -528,6 +577,30 @@ def main() -> None:
             raise SystemExit(f"unknown browser-session action: {args.action}")
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         if not payload.get("ok"):
+            raise SystemExit(1)
+    elif args.cmd == 'apply-execution':
+        payload = apply_existing_execution(args.plan_id, root=args.queue_root, dry_run_js=args.dry_run_js)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if not payload.get("auto_apply_ok"):
+            raise SystemExit(1)
+    elif args.cmd == 'attach-pdf':
+        payload = attach_manual_pdf_to_zotero(
+            pdf_path=args.pdf,
+            root=args.queue_root,
+            doi=args.doi,
+            title=args.title,
+            item_key=args.item_key,
+            target_collection=args.target_collection,
+            target_tags=[x.strip() for x in args.target_tags.split(',') if x.strip()],
+            dry_run_js=args.dry_run_js,
+            auto_apply_zotero=args.auto_apply_zotero,
+        )
+        if args.out:
+            out_path = Path(args.out).expanduser().resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if payload.get("status") == "failed":
             raise SystemExit(1)
 
 

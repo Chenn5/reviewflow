@@ -17,6 +17,8 @@ from .stage4_workspace import (
     OUTPUT_TARGETS,
     PROMPT_TARGETS,
     refresh_stage4_progress,
+    register_stage4_manual_supplement_sync,
+    reconcile_stage4_evidence_closure,
     summarize_stage4_queues,
 )
 
@@ -52,6 +54,7 @@ AUDIT_CSV_KEYS = {
     "supplement_candidate_register",
     "fulltext_request_register",
     "online_todo_register",
+    "evidence_closure_todo_register",
 }
 
 AUDIT_MARKDOWN_KEYS = {
@@ -101,7 +104,7 @@ def stage4_status_summary() -> dict[str, Any]:
         "allowed_audit_markdown_keys": sorted(AUDIT_MARKDOWN_KEYS),
         "allowed_paragraph_pattern": "Pxx or integer, stored as 03_outputs/09_paragraphs/Pxx.md",
         "queue_summary_tool": "stage4_get_queue_summary",
-        "ai_decision_tools": ["stage4_accept_supplement_for_draft", "stage4_request_fulltext_for_draft", "stage4_mark_fulltext_used"],
+        "ai_decision_tools": ["stage4_accept_supplement_for_draft", "stage4_request_fulltext_for_draft", "stage4_mark_fulltext_used", "stage4_mark_supplement_manually_synced"],
     }
 
 
@@ -112,7 +115,7 @@ def list_stage4_sections() -> list[dict[str, Any]]:
         return rows
     for child in sorted(p for p in root.iterdir() if p.is_dir()):
         manifest = _read_json_if_exists(child / "stage4_manifest.json")
-        progress = refresh_stage4_progress(child, write=False) if manifest else {}
+        progress = _compact_stage4_progress(_safe_refresh_stage4_progress(child, manifest, write=False)) if manifest else {}
         rows.append(
             {
                 "section": manifest.get("section") or child.name,
@@ -127,10 +130,12 @@ def list_stage4_sections() -> list[dict[str, Any]]:
     return rows
 
 
-def get_stage4_workspace(section: str) -> dict[str, Any]:
+def get_stage4_workspace(section: str, *, compact_progress: bool = True) -> dict[str, Any]:
     sec_dir = _section_dir(section)
     manifest = _load_manifest(sec_dir)
-    progress = refresh_stage4_progress(sec_dir, write=False)
+    progress = _safe_refresh_stage4_progress(sec_dir, manifest, write=False)
+    if compact_progress:
+        progress = _compact_stage4_progress(progress)
     prefix = _section_prefix_from_manifest_or_code(manifest, section)
     return {
         "section": manifest.get("section") or section,
@@ -139,7 +144,8 @@ def get_stage4_workspace(section: str) -> dict[str, Any]:
         "stage4_root": str(stage4_root()),
         "manifest": manifest,
         "progress": progress,
-        "queue_summary": summarize_stage4_queues(sec_dir),
+        "progress_compacted": compact_progress,
+        "queue_summary": _safe_stage4_queue_summary(sec_dir),
         "safe_write_policy": {
             "root_limited_to": str(stage4_root()),
             "section_limited_to": str(sec_dir),
@@ -214,6 +220,10 @@ def read_stage4_context(section: str, *, max_chars: int = MAX_READ_CHARS_DEFAULT
         "existing_dois",
         "A_literature_analysis",
         "B_paragraph_outline",
+        "evidence_closure_todo_register",
+        "online_todo_register",
+        "supplement_candidate_register",
+        "fulltext_request_register",
     ]
     files = {}
     remaining = max_chars
@@ -230,14 +240,15 @@ def read_stage4_context(section: str, *, max_chars: int = MAX_READ_CHARS_DEFAULT
         "workspace": ws,
         "prefix": prefix,
         "files": files,
-        "queue_summary": summarize_stage4_queues(_section_dir(section)),
-        "note": "All project writes must go through remote Stage4 MCP tools into REVIEWFLOW_STAGE4_ROOT; do not write local shadow copies on the AI client's Mac. Step 8 resolves evidence/fulltext/TODOs and writes STEP8_EVIDENCE_RESOLUTION_REPORT.md; Step 9 writes C paragraphs. ScienceDirect/Elsevier fulltext must try MCP/API before browser fallback. Online no-MCP TODOs should go to online_todo_register and LOCAL_AI_TODO.md.",
+        "queue_summary": _safe_stage4_queue_summary(_section_dir(section)),
+        "note": "All project writes must go through remote Stage4 MCP tools into REVIEWFLOW_STAGE4_ROOT; do not write local shadow copies on the AI client's Mac. Step 8 resolves evidence/fulltext/TODOs and writes STEP8_EVIDENCE_RESOLUTION_REPORT.md; Step 9 writes C paragraphs. ScienceDirect/Elsevier fulltext must try MCP/API before browser fallback. `evidence_closure_todo_register.csv` is the canonical Step 8 TODO table; local AI, human manual fulltext/literature actions, and watcher results can all close tasks after stage4_refresh_progress.",
     }
 
 
 def get_stage4_queue_summary(section: str) -> dict[str, Any]:
     sec_dir = _section_dir(section)
     _load_manifest(sec_dir)
+    reconcile_stage4_evidence_closure(sec_dir)
     return summarize_stage4_queues(sec_dir)
 
 
@@ -253,6 +264,10 @@ def accept_stage4_supplement_for_draft(
     evidence_access: str = "abstract",
     mcp_query: str = "",
     source: str = "scopus",
+    publication_type: str = "",
+    study_type: str = "",
+    research_article_priority: str = "",
+    non_research_justification: str = "",
     relation_to_section: str = "",
     core_relevance: str = "",
     directness: str = "",
@@ -287,13 +302,11 @@ def accept_stage4_supplement_for_draft(
     pid = _clean_paragraph_id(paragraph_id) if paragraph_id else ""
     metadata = _parse_json_dict(metadata_json)
     collection = (target_collection or manifest.get("target_collection") or os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or "").strip()
-    tags = _unique_strings([
-        actual_section,
-        f"stage4:{actual_section}",
+    tags = _stage4_target_tags(actual_section, [
         "AI补充",
         "AI章节分类记录",
         *[x.strip() for x in (tags_csv or "").split(",") if x.strip()],
-    ])
+    ], relation_to_section=relation_to_section, core_relevance=core_relevance, directness=directness, fulltext_requirement=fulltext_requirement, must_fetch_before_step9=must_fetch_before_step9)
     note = ai_section_note.strip() or _build_ai_section_note(
         section=actual_section,
         section_title=section_title,
@@ -323,6 +336,10 @@ def accept_stage4_supplement_for_draft(
                 "support_claim": support_claim,
                 "why_needed": why_needed,
                 "evidence_access": evidence_access,
+                "publication_type": publication_type,
+                "study_type": study_type,
+                "research_article_priority": research_article_priority,
+                "non_research_justification": non_research_justification,
                 "ai_decision": "adopted_for_current_draft",
                 "used_in_current_draft": True,
                 "workspace": str(sec_dir),
@@ -339,11 +356,19 @@ def accept_stage4_supplement_for_draft(
         "title": title,
         "doi": doi,
         "source": source,
+        "publication_type": publication_type,
+        "study_type": study_type,
+        "research_article_priority": research_article_priority,
+        "non_research_justification": non_research_justification,
         "why_needed": why_needed,
         "support_claim": support_claim,
         "mcp_query": mcp_query,
         "decision": "adopted_by_ai",
         "status": "used_in_current_draft",
+        "publication_type": publication_type,
+        "study_type": study_type,
+        "research_article_priority": research_article_priority,
+        "non_research_justification": non_research_justification,
         "relation_to_section": relation_to_section,
         "core_relevance": core_relevance,
         "directness": directness,
@@ -440,12 +465,6 @@ def request_stage4_fulltext_for_draft(
     if not doi:
         raise ValueError("stage4_request_fulltext_for_draft requires a DOI in ref_or_doi. If you only have RE id or ZoteroKey, first fetch the Zotero item to obtain its DOI.")
     collection = (target_collection or manifest.get("target_collection") or os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or "").strip()
-    tags = _unique_strings([
-        actual_section,
-        f"stage4:{actual_section}",
-        "AI全文请求",
-        *[x.strip() for x in (tags_csv or "").split(",") if x.strip()],
-    ])
     pid = _clean_paragraph_id(paragraph_id) if paragraph_id else ""
     effective_route_policy = (route_policy or _fulltext_route_policy_for_request(doi=doi, publisher_hint=publisher_hint)).strip()
     effective_priority = (priority or "normal").strip()
@@ -457,6 +476,10 @@ def request_stage4_fulltext_for_draft(
         manual_supply_instruction
         or _manual_fulltext_supply_instruction(doi=doi, title=title, route_policy=effective_route_policy)
     ).strip()
+    tags = _stage4_target_tags(actual_section, [
+        "AI全文请求",
+        *[x.strip() for x in (tags_csv or "").split(",") if x.strip()],
+    ], fulltext_requirement=effective_priority, must_fetch_before_step9=effective_blocking)
     plan_path = create_plan(
         "fulltext_fetch",
         {
@@ -526,7 +549,7 @@ def request_stage4_fulltext_for_draft(
         "priority": effective_priority,
         "blocking_level": effective_blocking,
         "manual_supply_instruction": manual_instruction,
-        "warning": "Do not cite fulltext-only details until the AI has actually read the PDF/fulltext and calls stage4_mark_fulltext_used. ScienceDirect/Elsevier requests must try remote MCP/API before browser fallback.",
+        "warning": "Do not cite fulltext-only details until the AI has actually read the PDF/fulltext and calls stage4_mark_fulltext_used. ScienceDirect/Elsevier requests must try remote MCP/API/direct/queue before browser fallback; non-Elsevier requests should try DOI resolver, Unpaywall/OA and Crossref candidates before browser fallback.",
         "progress": progress,
     }
 
@@ -567,6 +590,47 @@ def mark_stage4_fulltext_used(
     _append_action_log(sec_dir, phase="fulltext_used", action="ai_marked_fulltext_used", target=ref_or_doi or zotero_key, reason=reason, output_file_or_plan_id=resolved_file_or_note, human_review="not_required_unless_flagged")
     progress = refresh_stage4_progress(sec_dir)
     return {"status": "marked_used_in_current_draft", "section": actual_section, "request_id": rid, "progress": progress}
+
+
+
+
+def mark_stage4_supplement_manually_synced(
+    section: str,
+    *,
+    candidate_id: str = "",
+    doi: str = "",
+    zotero_key: str = "",
+    title: str = "",
+    paragraph_id: str = "",
+    sync_note: str = "",
+    human_reviewer: str = "human",
+    auth_token: str = "",
+) -> dict[str, Any]:
+    """Record that a supplemental paper was manually synced in remote Zotero.
+
+    This is the manual/human closure path for the Zotero-sync part of Step 8.
+    It writes only through the remote MCP/project root, refreshes progress, and
+    lets the evidence-closure TODO table reconcile the completed task.
+    """
+    _check_write_token(auth_token)
+    sec_dir = _section_dir(section)
+    manifest = _load_manifest(sec_dir)
+    payload = register_stage4_manual_supplement_sync(
+        sec_dir,
+        candidate_id=candidate_id,
+        doi=doi,
+        zotero_key=zotero_key,
+        title=title,
+        paragraph_id=paragraph_id,
+        sync_note=sync_note,
+        human_reviewer=human_reviewer,
+    )
+    return {
+        "status": "manual_zotero_synced_recorded",
+        "section": manifest.get("section") or section,
+        "candidate_id": payload.get("candidate_id"),
+        "progress": payload.get("progress"),
+    }
 
 
 def write_stage4_output(
@@ -871,6 +935,106 @@ def refresh_stage4_section_progress(section: str) -> dict[str, Any]:
     return refresh_stage4_progress(sec_dir)
 
 
+def _safe_refresh_stage4_progress(sec_dir: Path, manifest: dict[str, Any], *, write: bool) -> dict[str, Any]:
+    try:
+        return refresh_stage4_progress(sec_dir, write=write)
+    except Exception as exc:
+        return _fallback_stage4_progress(sec_dir, manifest, exc)
+
+
+def _fallback_stage4_progress(sec_dir: Path, manifest: dict[str, Any], exc: Exception) -> dict[str, Any]:
+    outputs = {name: _simple_file_status(sec_dir / rel) for name, rel in OUTPUT_TARGETS.items()}
+    ordered = [outputs[k] for k in OUTPUT_TARGETS]
+    if not sec_dir.exists():
+        overall = "not_created"
+    elif all(s == "done" for s in ordered):
+        overall = "done"
+    elif any(s in {"done", "in_progress"} for s in ordered):
+        overall = "in_progress"
+    else:
+        overall = "not_started"
+    return {
+        "workflow_step": "stage4_07_08_09_section_draft",
+        "section": manifest.get("section") or sec_dir.name,
+        "section_title": manifest.get("section_title", ""),
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "overall_status": overall,
+        "outputs": outputs,
+        "audit": {name: _simple_file_status(sec_dir / rel) for name, rel in AUDIT_TARGETS.items()},
+        "queues": _safe_stage4_queue_summary(sec_dir),
+        "dashboard": {},
+        "evidence_closure": {},
+        "workspace": str(sec_dir),
+        "progress_error": {"type": type(exc).__name__, "message": str(exc)},
+    }
+
+
+def _safe_stage4_queue_summary(sec_dir: Path) -> dict[str, Any]:
+    try:
+        reconcile_stage4_evidence_closure(sec_dir)
+        return summarize_stage4_queues(sec_dir)
+    except Exception as exc:
+        return {"error": {"type": type(exc).__name__, "message": str(exc)}}
+
+
+def _simple_file_status(path: Path) -> str:
+    if not path.exists():
+        return "missing"
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore").strip()
+    except Exception:
+        return "in_progress"
+    if not text:
+        return "missing"
+    if "等待 AI 输出" in text and len(text) < 500:
+        return "not_started"
+    if "等待 AI 输出" in text:
+        return "in_progress"
+    return "done"
+
+
+def _compact_stage4_progress(progress: dict[str, Any]) -> dict[str, Any]:
+    """Keep MCP workspace responses small enough for remote connector gateways."""
+    if not isinstance(progress, dict):
+        return progress
+    out = {
+        "workflow_step": progress.get("workflow_step", ""),
+        "section": progress.get("section", ""),
+        "section_title": progress.get("section_title", ""),
+        "updated_at": progress.get("updated_at", ""),
+        "overall_status": progress.get("overall_status", ""),
+        "outputs": progress.get("outputs", {}),
+        "audit": progress.get("audit", {}),
+        "queues": progress.get("queues", {}),
+        "evidence_closure": progress.get("evidence_closure", {}),
+        "workspace": progress.get("workspace", ""),
+    }
+    if progress.get("progress_error"):
+        out["progress_error"] = progress.get("progress_error")
+    dashboard = progress.get("dashboard") or {}
+    if isinstance(dashboard, dict):
+        out["dashboard"] = {
+            "schema_version": dashboard.get("schema_version", ""),
+            "updated_at": dashboard.get("updated_at", ""),
+            "output_completion_percent": dashboard.get("output_completion_percent", 0),
+            "attention_level": dashboard.get("attention_level", ""),
+            "pending_total": dashboard.get("pending_total", 0),
+            "phase_cards": _limit_list(dashboard.get("phase_cards"), 8),
+            "risk_flags": _limit_list(dashboard.get("risk_flags"), 12),
+            "next_actions": _limit_list(dashboard.get("next_actions"), 8),
+            "source_files": dashboard.get("source_files", {}),
+        }
+    else:
+        out["dashboard"] = {}
+    return out
+
+
+def _limit_list(value: Any, limit: int) -> list[Any]:
+    if not isinstance(value, list):
+        return []
+    return value[:limit]
+
+
 def _section_dir(section: str) -> Path:
     if not (section or "").strip():
         raise ValueError("section is required, e.g. '2.1'")
@@ -1122,13 +1286,99 @@ def _normalize_doi_for_stage4(value: str) -> str:
     return text if re.match(r"^10\.\d{4,9}/\S+$", text, flags=re.I) else ""
 
 
+def _stage4_target_tags(
+    section: str,
+    tags: list[str],
+    *,
+    relation_to_section: str = "",
+    core_relevance: str = "",
+    directness: str = "",
+    fulltext_requirement: str = "",
+    must_fetch_before_step9: str = "",
+) -> list[str]:
+    """Normalize Stage4 Zotero tags and preserve the Step06 #/## convention."""
+    actual = str(section or "").strip()
+    direct_tag = f"#{actual}" if actual else ""
+    indirect_tag = f"##{actual}" if actual else ""
+    placeholder_tags = {
+        "section",
+        "#section",
+        "##section",
+        "stage4:section",
+        "stage4:#section",
+        "stage4:##section",
+        "section:section",
+        "section:#section",
+        "section:##section",
+    }
+    out: list[str] = []
+    for raw in tags:
+        tag = str(raw or "").strip()
+        if not tag or tag.lower() in placeholder_tags:
+            continue
+        if tag in {"{section}", "#{section}", "##{section}", "stage4:{section}", "section:{section}"}:
+            continue
+        if actual and tag in {actual, f"section:{actual}"}:
+            continue
+        out.append(tag)
+    if actual and direct_tag not in out and indirect_tag not in out:
+        out.append(_stage4_relation_tag(actual, relation_to_section=relation_to_section, core_relevance=core_relevance, directness=directness, fulltext_requirement=fulltext_requirement, must_fetch_before_step9=must_fetch_before_step9))
+    if actual:
+        out.append(f"stage4:{actual}")
+    return _unique_strings(out)
+
+
+def _stage4_relation_tag(
+    section: str,
+    *,
+    relation_to_section: str = "",
+    core_relevance: str = "",
+    directness: str = "",
+    fulltext_requirement: str = "",
+    must_fetch_before_step9: str = "",
+) -> str:
+    direct_tokens = ["core_direct", "direct", "core", "primary", "直接", "核心", "required", "blocks_step9", "must_fetch", "blocking"]
+    indirect_tokens = ["supporting", "context", "indirect", "secondary", "background", "comparison", "recommended", "optional", "间接", "背景", "对比", "次要"]
+    values = [relation_to_section, core_relevance, directness, fulltext_requirement, must_fetch_before_step9]
+    if any(_stage4_field_has_relation_token(value, direct_tokens) for value in values):
+        return f"#{section}"
+    if any(_stage4_field_has_relation_token(value, indirect_tokens) for value in values):
+        return f"##{section}"
+    return f"#{section}"
+
+
+def _stage4_field_has_relation_token(value: str, tokens: list[str]) -> bool:
+    text = str(value or "").strip().lower()
+    if not text:
+        return False
+    word_list = [part for part in re.split(r"[^a-z0-9\u4e00-\u9fff]+", text) if part]
+    words = set(word_list)
+    normalized_text = " ".join(word_list)
+    for token in tokens:
+        token_l = token.lower()
+        if re.search(r"[\u4e00-\u9fff]", token_l):
+            if token_l in text:
+                return True
+            continue
+        if "_" in token_l:
+            if token_l in text:
+                return True
+            normalized = token_l.replace("_", " ")
+            if normalized in normalized_text:
+                return True
+            continue
+        if token_l in words:
+            return True
+    return False
+
+
 
 def _fulltext_route_policy_for_request(*, doi: str, publisher_hint: str = "") -> str:
     hint = (publisher_hint or "").lower()
     doi_l = (doi or "").lower()
     if "elsevier" in hint or "sciencedirect" in hint or doi_l.startswith("10.1016/"):
-        return "sciencedirect_mcp_api_first_then_zotero_then_browser"
-    return "zotero_first_then_publisher_api_direct_oa_before_browser"
+        return "sciencedirect_mcp_api_first_then_resolver_queue_then_browser"
+    return "zotero_first_then_publisher_api_direct_oa_crossref_queue_then_browser"
 
 
 def _manual_fulltext_supply_instruction(*, doi: str, title: str = "", route_policy: str = "") -> str:
@@ -1140,7 +1390,7 @@ def _manual_fulltext_supply_instruction(*, doi: str, title: str = "", route_poli
             "call stage4_mark_fulltext_used, and refresh Stage4 progress. Do not rely on a local AI-client Mac copy."
         )
     return (
-        f"If Zotero/direct/API/OA/browser fallback cannot fetch {article}, manually add the PDF to the matching Zotero item on the remote project Mac "
+        f"If Zotero/direct/API/OA/Crossref/browser fallback cannot fetch {article}, manually add the PDF to the matching Zotero item on the remote project Mac "
         "or place it in a remote MCP-readable attachment/fulltext location. Then rerun Step 8, read the PDF text through MCP, "
         "call stage4_mark_fulltext_used, and refresh Stage4 progress. Do not rely on a local AI-client Mac copy."
     )

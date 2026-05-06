@@ -7,8 +7,11 @@ Usage:
   scripts/build_macos_app.sh [options]
 
 Options:
-  --portable                 Bundle Python backend source and a venv into the app.
-  --with-playwright-browsers  Also install Chromium into the app bundle for Playwright.
+  --portable                 Bundle Python backend source, a Python runtime, and Chromium into the app.
+  --with-playwright-browsers  Explicitly bundle Playwright Chromium. This is the portable default.
+  --without-playwright-browsers
+                             Do not bundle Playwright Chromium. Creates a smaller app, but browser fallback
+                             will require a separate local Playwright browser install.
   --output PATH              Output .app path. Defaults:
                                 dev:      macos/ReviewFlowMac/.build/ReviewFlowMac.app
                                 portable: dist/ReviewFlow.app
@@ -27,7 +30,7 @@ Options:
 Examples:
   scripts/build_macos_app.sh
   scripts/build_macos_app.sh --portable
-  scripts/build_macos_app.sh --portable --with-playwright-browsers --configuration release
+  scripts/build_macos_app.sh --portable --without-playwright-browsers --configuration release
 EOF
 }
 
@@ -35,7 +38,7 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SWIFT_PACKAGE_DIR="$PROJECT_ROOT/macos/ReviewFlowMac"
 CONFIGURATION="debug"
 PORTABLE=0
-WITH_PLAYWRIGHT_BROWSERS=0
+WITH_PLAYWRIGHT_BROWSERS=1
 OUTPUT_APP=""
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 PYTHON_RUNTIME="${PYTHON_RUNTIME:-uv}"
@@ -43,6 +46,29 @@ UV_PYTHON_VERSION="${UV_PYTHON_VERSION:-3.12}"
 SIGN_IDENTITY="-"
 PIP_INSTALL=1
 SMOKE_TEST=1
+
+write_reviewflow_entrypoint_wrappers() {
+  local bin_dir="$1"
+  local name module
+  while read -r name module; do
+    [[ -n "$name" && -n "$module" ]] || continue
+    cat > "$bin_dir/$name" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+exec "\$SCRIPT_DIR/python3" -m $module "\$@"
+EOF
+    chmod +x "$bin_dir/$name"
+  done <<'EOF'
+reviewflow-step06 reviewflow.step10.cli
+reviewflow-step10 reviewflow.step10.cli
+reviewflow-step07 reviewflow.step07.cli
+reviewflow-gui reviewflow.gui.app
+reviewflow-elsevier reviewflow.elsevier.cli
+reviewflow-research-mcp reviewflow.mcp.research_gateway
+reviewflow-library-ops reviewflow.library_ops.cli
+EOF
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -52,6 +78,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --with-playwright-browsers)
       WITH_PLAYWRIGHT_BROWSERS=1
+      PORTABLE=1
+      shift
+      ;;
+    --without-playwright-browsers)
+      WITH_PLAYWRIGHT_BROWSERS=0
       PORTABLE=1
       shift
       ;;
@@ -233,11 +264,23 @@ if [[ "$PORTABLE" -eq 1 ]]; then
     PIP_BREAK_SYSTEM_PACKAGES=1 PYTHONNOUSERSITE=1 "$PYTHON_DIR/bin/python3" -m pip install --upgrade pip setuptools wheel
     PIP_BREAK_SYSTEM_PACKAGES=1 PYTHONNOUSERSITE=1 "$PYTHON_DIR/bin/python3" -m pip install -r "$BACKEND_DIR/requirements.txt" -r "$BACKEND_DIR/requirements-mcp.txt"
     PIP_BREAK_SYSTEM_PACKAGES=1 PYTHONNOUSERSITE=1 "$PYTHON_DIR/bin/python3" -m pip install --no-deps "$BACKEND_DIR"
+    write_reviewflow_entrypoint_wrappers "$PYTHON_DIR/bin"
 
     if [[ "$WITH_PLAYWRIGHT_BROWSERS" -eq 1 ]]; then
       echo "==> Installing Playwright Chromium into app bundle"
       PYTHONNOUSERSITE=1 PLAYWRIGHT_BROWSERS_PATH="$OUTPUT_APP/Contents/Resources/ms-playwright" \
         "$PYTHON_DIR/bin/python3" -m playwright install chromium
+      PYTHONNOUSERSITE=1 PLAYWRIGHT_BROWSERS_PATH="$OUTPUT_APP/Contents/Resources/ms-playwright" \
+        "$PYTHON_DIR/bin/python3" - <<'PY'
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as p:
+    executable = Path(p.chromium.executable_path)
+    if not executable.exists():
+        raise SystemExit(f"Playwright Chromium executable not found: {executable}")
+    print(f"Bundled Chromium: {executable}")
+PY
     fi
 
     if [[ "$SMOKE_TEST" -eq 1 ]]; then
@@ -271,4 +314,7 @@ echo "$OUTPUT_APP"
 if [[ "$PORTABLE" -eq 1 && "$WITH_PLAYWRIGHT_BROWSERS" -eq 0 ]]; then
   echo "NOTE: Playwright browser binaries are not bundled. Browser fallback features may require:"
   echo "      PLAYWRIGHT_BROWSERS_PATH=~/Library/Caches/ms-playwright \"$OUTPUT_APP/Contents/Resources/reviewflow-backend/reviewflow-python/bin/python3\" -m playwright install chromium"
+elif [[ "$PORTABLE" -eq 1 && "$WITH_PLAYWRIGHT_BROWSERS" -eq 1 ]]; then
+  echo "NOTE: Playwright Chromium is bundled at:"
+  echo "      $OUTPUT_APP/Contents/Resources/ms-playwright"
 fi

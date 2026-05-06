@@ -155,8 +155,7 @@ export REVIEWFLOW_TARGET_COLLECTION="APRreview"
 reviewflow-library-ops watch \
   --queue-root runs/library_ops_queue \
   --auto-apply-zotero \
-  --require-target-collection "APRreview" \
-  --ignore-existing
+  --require-target-collection "APRreview"
 ```
 
 `watch` 会持续扫描 `plans/*.json`，把新计划原子移动到 `in_progress/` 后执行。成功后计划会归档到 `processed/`，失败或不符合策略的计划会归档到 `failed/`，并在对应目录写入 `*.status.json`。这让远程 AI 只需要通过 MCP 生成 proposal plan，本机就能自动完成 Zotero 写回，同时避免同一个 plan 被重复执行。
@@ -165,7 +164,7 @@ reviewflow-library-ops watch \
 
 - 自动消费要求 plan 具有有效 `target_collection`；建议固定为当前综述 collection，例如 `APRreview`
 - 无人值守模式默认不走浏览器 / institutional login fallback，只自动处理已有可下载 PDF 路线（OA / Crossref PDF / ScienceDirect API 等）
-- 如果 queue 里已有历史测试 plan，启动常驻 watcher 时建议加 `--ignore-existing`，只处理启动之后远程 AI 新提议的计划
+- 默认会处理 queue 里已有和新产生的 plan；如果 queue 里已有历史测试 plan，才建议加 `--ignore-existing`，只处理启动之后远程 AI 新提议的计划
 - 如需手工受信队列，可显式加 `--allow-missing-target-collection`
 - 如需允许本地浏览器回退，可显式加 `--allow-browser-fallback`
 
@@ -179,6 +178,14 @@ runs/library_ops_queue/executions/<plan_id>/
 ├── local_apply_bundle.json
 ├── local_apply_bundle.js
 └── RUN_IN_ZOTERO.md
+```
+
+如果执行时只完成下载、没有挂回 Zotero，可用已有 execution 重放写回，不需要重新下载：
+
+```bash
+reviewflow-library-ops apply-execution \
+  --queue-root runs/library_ops_queue \
+  --plan-id <plan_id>
 ```
 
 ## 五、institutional login / CARSI 的本地浏览器回退
@@ -352,7 +359,21 @@ reviewflow-library-ops execute \
   --auto-apply-zotero
 ```
 
-`execution_report.json` 会记录 `browser_used`、`attempted_candidates`、`needs_login`、`download_ok`、`pdf_valid`、`file_header`、`sha256`、`content_type` 和 `failure_reason`。
+`execution_report.json` 会记录 `browser_used`、`attempted_candidates`、`needs_login`、`download_ok`、`pdf_valid`、`supplementary_pdf_rejected`、`file_header`、`sha256`、`content_type` 和 `failure_reason`。如果候选或已下载 PDF 被识别为 Supporting Information / Supplementary Material / ESI / MMC，执行器会跳过或拒绝该文件，不会生成 `attach_pdf` 写回操作。
+
+人工已有正文 PDF 时，可直接挂回 Zotero：
+
+```bash
+reviewflow-library-ops attach-pdf \
+  --pdf /path/to/article.pdf \
+  --doi 10.xxxx/example \
+  --queue-root runs/library_ops_queue \
+  --target-collection APRreview \
+  --target-tags "#2.1,全文已补" \
+  --auto-apply-zotero
+```
+
+macOS app 的“证据闭环待办”里点“补PDF”会调用同一路径，并在 Stage4 audit 中登记 `manual_pdf_attached_needs_ai_read`，等待 AI 读取 PDF text 后再标记 used。
 
 ## 现在的边界
 

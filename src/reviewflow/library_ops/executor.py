@@ -3,8 +3,10 @@ from __future__ import annotations
 import html
 import json
 import os
+import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,9 +22,10 @@ from reviewflow.fulltext.browser_downloader import (
     download_from_attached_browser,
     validate_pdf_file,
 )
+from reviewflow.fulltext.pdf_semantics import candidate_supplementary_reason
 from reviewflow.fulltext.resolver import sort_download_candidates
 from reviewflow.fulltext.resolver import ResolverConfig, download_candidate
-from reviewflow.library_ops.queue import archive_plan, claim_plan, executions_dir, load_plan, list_plans
+from reviewflow.library_ops.queue import archive_plan, claim_plan, executions_dir, failed_dir, load_plan, list_plans, processed_dir
 from reviewflow.zotero.local_js_library_ops import build_library_ops_apply_script, build_library_ops_instructions
 from reviewflow.zotero.macos_auto_apply import auto_apply_js_in_zotero
 
@@ -52,7 +55,7 @@ class ConsumerResult:
     message: str = ""
 
 
-ALLOWED_AUTO_PLAN_TYPES = {"tag_update", "fulltext_fetch", "fulltext_resolve", "ingest_candidate"}
+ALLOWED_AUTO_PLAN_TYPES = {"tag_update", "fulltext_fetch", "fulltext_resolve", "ingest_candidate", "manual_pdf_attach"}
 
 
 def _utcnow() -> str:
@@ -72,11 +75,52 @@ def _json_write(path: Path, data: dict[str, Any]) -> Path:
 
 
 def _auto_apply_report_timeout_seconds() -> float:
-    raw = os.environ.get("REVIEWFLOW_AUTO_APPLY_REPORT_TIMEOUT_MS", "12000")
+    raw = os.environ.get("REVIEWFLOW_AUTO_APPLY_REPORT_TIMEOUT_MS", "60000")
     try:
         return max(0.0, float(raw) / 1000.0)
     except ValueError:
-        return 12.0
+        return 60.0
+
+
+def _zotero_auto_apply_lock_path() -> Path:
+    raw = os.environ.get("REVIEWFLOW_ZOTERO_AUTO_APPLY_LOCK", "")
+    if raw.strip():
+        return Path(raw).expanduser()
+    return Path(tempfile.gettempdir()) / "reviewflow-zotero-auto-apply.lock"
+
+
+@contextmanager
+def _zotero_auto_apply_lock() -> Iterator[None]:
+    lock_path = _zotero_auto_apply_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        locked = False
+        try:
+            if os.name == "posix":
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                locked = True
+            yield
+        finally:
+            if locked:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _auto_apply_js_and_wait_for_report(js_path: Path, report_path: Path) -> tuple[bool, str]:
+    # Zotero exposes one shared Run JavaScript window. Keep trigger + report
+    # confirmation serialized across watcher, MCP, and manual repair commands.
+    with _zotero_auto_apply_lock():
+        auto_res = auto_apply_js_in_zotero(js_path)
+        auto_apply_ok = auto_res.ok
+        auto_apply_message = auto_res.message
+        if auto_res.ok:
+            report_ok, report_message = _wait_for_apply_report(report_path)
+            auto_apply_ok = report_ok
+            auto_apply_message = f"{auto_apply_message} {report_message}"
+        return auto_apply_ok, auto_apply_message
 
 
 def _read_apply_report_status(report_path: Path) -> tuple[bool, str]:
@@ -96,6 +140,16 @@ def _read_apply_report_status(report_path: Path) -> tuple[bool, str]:
     return True, f"Zotero apply report confirmed ({total} operation(s)): {report_path}"
 
 
+def _read_json_if_exists(path: Path | None) -> dict[str, Any]:
+    if not path or not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def _wait_for_apply_report(report_path: Path, *, timeout_seconds: float | None = None) -> tuple[bool, str]:
     timeout = _auto_apply_report_timeout_seconds() if timeout_seconds is None else max(0.0, timeout_seconds)
     deadline = time.monotonic() + timeout
@@ -105,6 +159,32 @@ def _wait_for_apply_report(report_path: Path, *, timeout_seconds: float | None =
         if time.monotonic() >= deadline:
             return False, f"Zotero auto-apply was triggered but no apply report appeared within {timeout:.1f}s: {report_path}"
         time.sleep(0.25)
+
+
+def _write_json_update(path: Path, updates: dict[str, Any]) -> None:
+    payload = _read_json_if_exists(path)
+    payload.update(updates)
+    _json_write(path, payload)
+
+
+def _status_path_for_plan(plan_id: str, *, root: str | Path | None = None, status: str = "processed") -> Path:
+    directory = processed_dir(root) if status == "processed" else failed_dir(root)
+    return directory / f"{plan_id}.json.status.json"
+
+
+def _move_failed_plan_to_processed(plan_id: str, *, root: str | Path | None = None) -> Path | None:
+    failed_plan = failed_dir(root) / f"{plan_id}.json"
+    if not failed_plan.exists():
+        return None
+    processed_plan = processed_dir(root) / failed_plan.name
+    if processed_plan.exists():
+        processed_plan = processed_dir(root) / f"{failed_plan.stem}_{int(time.time())}{failed_plan.suffix}"
+    failed_plan.rename(processed_plan)
+    old_status = failed_plan.with_suffix(failed_plan.suffix + ".status.json")
+    if old_status.exists():
+        new_status = processed_plan.with_suffix(processed_plan.suffix + ".status.json")
+        old_status.rename(new_status)
+    return processed_plan
 
 
 def _candidate_is_pdf(candidate: dict[str, Any]) -> bool:
@@ -160,9 +240,40 @@ def _next_step_for_failure(reason: str, publisher: str = "") -> str:
         return "已找到落地页但没有可识别 PDF 链接；可手动检查页面结构并补充 publisher selector。"
     if "not_pdf" in reason or "downloaded_payload_not_pdf" in reason:
         return "下载到的内容不是 PDF，已拒绝挂 Zotero；请查看 attempted_candidates 和 file_header。"
+    if "supplementary_pdf" in reason or "supplementary_candidate" in reason:
+        return "下载到的是 Supporting Information / Supplementary Material，不是正文全文，已拒绝挂回 Zotero；请人工补正文 PDF 后重跑 Step 8。"
     if reason == "pdf_not_available_xml_saved":
         return "已保存 XML/文本全文片段，但没有可挂载的 PDF 附件。"
     return "查看 execution_report.json 中的 attempted_candidates 和 resolved.json 后重试；若仍失败，请在远端 Mac 的 Zotero 对应条目手动添加 PDF，或把 PDF 放到远端 MCP 可读位置后重跑 Step 8。"
+
+
+def _fulltext_plan_requires_pdf(plan: dict[str, Any]) -> bool:
+    """Fulltext queue plans are successful only when a PDF is present.
+
+    An existing Zotero attachment is handled separately by the execution report
+    route. Ingest plans may still be useful as metadata/tag/note operations even
+    when no PDF is available, so they are not treated as hard failures here.
+    """
+    plan_type = str(plan.get("plan_type") or "")
+    if plan_type not in {"fulltext_fetch", "fulltext_resolve"}:
+        return False
+    return bool(plan.get("require_pdf", True))
+
+
+def _fulltext_report_failure(plan: dict[str, Any], report: dict[str, Any]) -> str:
+    if not _fulltext_plan_requires_pdf(plan):
+        return ""
+    route = str(report.get("route") or "")
+    if route == "zotero_existing_attachment":
+        return ""
+    if report.get("pdf_valid") is True:
+        return ""
+    reason = str(report.get("failure_reason") or "").strip() or "no_valid_pdf_downloaded"
+    next_step = str(report.get("recommended_next_step") or "").strip()
+    message = f"fulltext_fetch_failed:{reason}"
+    if next_step:
+        message += f"; {next_step}"
+    return message
 
 
 def _crossref_item_metadata(doi: str, title: str = "") -> dict[str, Any]:
@@ -389,6 +500,7 @@ def resolve_doi_and_stage(
             resolution["direct_first_overrode_prefer_browser"] = True
             resolution["direct_first_reason"] = "ScienceDirect/Elsevier fulltext must try MCP/API/direct candidates before browser fallback."
         for candidate in direct_candidates:
+            supp_reason = candidate_supplementary_reason(candidate)
             row = {
                 "url": str(candidate.get("url") or ""),
                 "source": str(candidate.get("source") or ""),
@@ -396,10 +508,24 @@ def resolve_doi_and_stage(
                 "status": "started",
             }
             attempts.append(row)
+            if supp_reason:
+                row.update({"status": "skipped_supplementary_candidate", "error": f"supplementary_candidate:{supp_reason}"})
+                continue
             try:
                 dl = download_candidate(candidate, out_dir, doi=doi, title=title)
                 downloaded = Path(dl["path"]).resolve()
                 row.update({"status": "downloaded", "path": str(downloaded), "content_type": dl.get("content_type") or ""})
+                if downloaded.suffix.lower() == ".pdf":
+                    validation = validate_pdf_file(downloaded, source_url=str(candidate.get("url") or ""), attachment_title=str(candidate.get("title") or ""))
+                    row["pdf_validation"] = validation.to_dict()
+                    if not validation.ok:
+                        row.update({"status": validation.error or "invalid_pdf", "error": validation.error or "invalid_pdf"})
+                        try:
+                            downloaded.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                        downloaded = None
+                        continue
                 resolution["chosen_candidate"] = candidate
                 break
             except Exception as exc:
@@ -614,22 +740,6 @@ def execute_plan(
             }
         _json_write(exec_dir / "resolved.json", resolution)
 
-    bundle = _bundle_for_plan(plan, resolution, downloaded_file)
-    bundle_path = _json_write(exec_dir / "local_apply_bundle.json", bundle)
-    js_path = build_library_ops_apply_script(bundle_path, exec_dir / "local_apply_bundle.js", dry_run=dry_run_js)
-    md_path = build_library_ops_instructions(bundle_path, js_path, exec_dir / "RUN_IN_ZOTERO.md")
-
-    auto_apply_ok = None
-    auto_apply_message = ""
-    if auto_apply_zotero and js_path.exists():
-        auto_res = auto_apply_js_in_zotero(js_path)
-        auto_apply_ok = auto_res.ok
-        auto_apply_message = auto_res.message
-        if auto_res.ok:
-            report_ok, report_message = _wait_for_apply_report(exec_dir / "local_apply_report.json")
-            auto_apply_ok = report_ok
-            auto_apply_message = f"{auto_apply_message} {report_message}"
-
     browser_result = (resolution or {}).get("browser_result") or {}
     direct_attempts = list((resolution or {}).get("download_attempts") or [])
     browser_attempts = list(browser_result.get("attempted_candidates") or [])
@@ -643,6 +753,8 @@ def execute_plan(
     )
     if downloaded_file and downloaded_file.suffix.lower() != ".pdf" and not failure_reason:
         failure_reason = "pdf_not_available_xml_saved"
+    if pdf_validation and not pdf_validation.ok and not failure_reason:
+        failure_reason = pdf_validation.error or "invalid_pdf"
     if not downloaded_file and plan.get("plan_type") in {"fulltext_fetch", "fulltext_resolve", "ingest_candidate"} and plan.get("doi") and not failure_reason and (resolution or {}).get("recommended_route") != "zotero_existing_attachment":
         failure_reason = "no_downloaded_file"
     content_type = str(browser_result.get("content_type") or "")
@@ -652,6 +764,22 @@ def execute_plan(
     sha256 = (pdf_validation.sha256 if pdf_validation else None) or str(browser_result.get("sha256") or "") or _download_sha256(resolution, downloaded_file)
     file_header = pdf_validation.file_header if pdf_validation else _file_header(downloaded_file)
     file_size = (pdf_validation.file_size if pdf_validation else None) or (downloaded_file.stat().st_size if downloaded_file and downloaded_file.exists() else None)
+
+    attachable_downloaded_file = downloaded_file
+    if pdf_validation and not pdf_validation.ok:
+        attachable_downloaded_file = None
+    bundle = _bundle_for_plan(plan, resolution, attachable_downloaded_file)
+    bundle_path = _json_write(exec_dir / "local_apply_bundle.json", bundle)
+    js_path = build_library_ops_apply_script(bundle_path, exec_dir / "local_apply_bundle.js", dry_run=dry_run_js)
+    md_path = build_library_ops_instructions(bundle_path, js_path, exec_dir / "RUN_IN_ZOTERO.md")
+
+    auto_apply_ok = None
+    auto_apply_message = ""
+    if auto_apply_zotero and _fulltext_plan_requires_pdf(plan) and not pdf_valid and str((resolution or {}).get("recommended_route") or "") != "zotero_existing_attachment":
+        auto_apply_ok = False
+        auto_apply_message = f"Skipped Zotero auto-apply because fulltext_fetch did not produce a valid PDF: {failure_reason or 'no_valid_pdf_downloaded'}"
+    elif auto_apply_zotero and js_path.exists():
+        auto_apply_ok, auto_apply_message = _auto_apply_js_and_wait_for_report(js_path, exec_dir / "local_apply_report.json")
 
     report = {
         "schema_version": "reviewflow.library_ops_report.v1",
@@ -670,8 +798,10 @@ def execute_plan(
         "attempted_candidates": attempted_candidates,
         "needs_login": bool(browser_result.get("needs_login")),
         "login_prompted": bool(browser_result.get("login_prompted")),
-        "download_ok": bool(downloaded_file and downloaded_file.exists()),
+        "download_ok": bool(downloaded_file and downloaded_file.exists() and (not downloaded_file.suffix.lower() == ".pdf" or pdf_valid)),
         "pdf_valid": pdf_valid,
+        "pdf_validation": pdf_validation.to_dict() if pdf_validation else {},
+        "supplementary_pdf_rejected": bool(pdf_validation and str(pdf_validation.error or "").startswith("supplementary_pdf")),
         "file_header": file_header,
         "sha256": sha256 or "",
         "content_type": content_type,
@@ -702,6 +832,197 @@ def execute_plan(
         auto_apply_ok=auto_apply_ok,
         auto_apply_message=auto_apply_message,
     )
+
+
+def apply_existing_execution(
+    plan_id: str,
+    *,
+    root: str | Path | None = None,
+    dry_run_js: bool = False,
+) -> dict[str, Any]:
+    """Apply an already-generated local_apply_bundle.js to Zotero.
+
+    This is the repair path for runs where the PDF was downloaded under
+    executions/<plan_id>/downloads but the Zotero apply step was skipped or
+    failed. It does not re-resolve or re-download the paper.
+    """
+    pid = str(plan_id or "").strip()
+    if not pid:
+        raise ValueError("plan_id is required")
+    exec_dir = executions_dir(root) / pid
+    bundle_path = exec_dir / "local_apply_bundle.json"
+    js_path = exec_dir / "local_apply_bundle.js"
+    if not js_path.exists():
+        if not bundle_path.exists():
+            raise FileNotFoundError(f"No local apply bundle found for plan_id={pid}: {bundle_path}")
+        js_path = build_library_ops_apply_script(bundle_path, js_path, dry_run=dry_run_js)
+    report_path = exec_dir / "local_apply_report.json"
+    try:
+        report_path.unlink()
+    except FileNotFoundError:
+        pass
+    auto_apply_ok, auto_apply_message = _auto_apply_js_and_wait_for_report(js_path, report_path)
+
+    updates = {
+        "auto_apply_ok": auto_apply_ok,
+        "auto_apply_message": auto_apply_message,
+        "apply_js": str(js_path),
+        "apply_report_json": str(report_path),
+        "reapplied_at": _utcnow(),
+    }
+    execution_report = exec_dir / "execution_report.json"
+    if execution_report.exists():
+        _write_json_update(execution_report, updates)
+
+    if auto_apply_ok:
+        moved = _move_failed_plan_to_processed(pid, root=root)
+        status_path = moved.with_suffix(moved.suffix + ".status.json") if moved else _status_path_for_plan(pid, root=root, status="processed")
+        _write_json_update(status_path, {
+            "schema_version": "reviewflow.library_ops_consumer_status.v1",
+            "status": "processed",
+            "time": _utcnow(),
+            "plan_id": pid,
+            "execution_dir": str(exec_dir),
+            "report_json": str(execution_report),
+            **updates,
+        })
+    else:
+        moved = None
+        status_path = _status_path_for_plan(pid, root=root, status="failed")
+        _write_json_update(status_path, {
+            "schema_version": "reviewflow.library_ops_consumer_status.v1",
+            "status": "failed",
+            "time": _utcnow(),
+            "plan_id": pid,
+            "execution_dir": str(exec_dir),
+            "report_json": str(execution_report),
+            "error": f"auto_apply_failed:{auto_apply_message}",
+            **updates,
+        })
+
+    apply_report = _read_json_if_exists(report_path)
+    return {
+        "status": "applied" if auto_apply_ok else "failed",
+        "plan_id": pid,
+        "execution_dir": str(exec_dir),
+        "bundle_json": str(bundle_path),
+        "apply_js": str(js_path),
+        "apply_report_json": str(report_path),
+        "auto_apply_ok": auto_apply_ok,
+        "auto_apply_message": auto_apply_message,
+        "moved_archived_plan": str(moved) if moved else "",
+        "status_json": str(status_path),
+        "apply_report": apply_report,
+    }
+
+
+def attach_manual_pdf_to_zotero(
+    *,
+    pdf_path: str | Path,
+    root: str | Path | None = None,
+    doi: str = "",
+    title: str = "",
+    item_key: str = "",
+    target_collection: str = "",
+    target_tags: list[str] | None = None,
+    dry_run_js: bool = False,
+    auto_apply_zotero: bool = True,
+) -> dict[str, Any]:
+    """Validate and attach a user-supplied main-article PDF through Zotero JS."""
+    pdf = Path(pdf_path).expanduser().resolve()
+    plan_id = f"manual_pdf_attach_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}_{os.getpid()}"
+    exec_dir = _execution_dir(plan_id, root=root)
+    validation = validate_pdf_file(pdf, attachment_title=pdf.name)
+    plan = {
+        "schema_version": "reviewflow.library_ops_plan.v1",
+        "plan_id": plan_id,
+        "plan_type": "manual_pdf_attach",
+        "created_at": _utcnow(),
+        "source": "manual_pdf_supply",
+        "profile": "local",
+        "item_key": item_key,
+        "doi": normalize_doi(doi or ""),
+        "title": title,
+        "target_collection": target_collection,
+        "target_tags": list(target_tags or []),
+        "metadata": {"itemType": "journalArticle", "fields": {"title": title, "DOI": normalize_doi(doi or "")}},
+        "manual_pdf_path": str(pdf),
+    }
+    _json_write(exec_dir / "manual_pdf_attach_plan.json", plan)
+
+    bundle_path: Path | None = None
+    js_path: Path | None = None
+    md_path: Path | None = None
+    auto_apply_ok: bool | None = None
+    auto_apply_message = ""
+
+    if validation.ok:
+        resolution = {
+            "recommended_route": "manual_pdf_supply",
+            "route_policy": "manual_pdf_supply_then_ai_reads_pdf_text",
+            "sha256": validation.sha256 or "",
+        }
+        bundle = _bundle_for_plan(plan, resolution, pdf)
+        bundle_path = _json_write(exec_dir / "local_apply_bundle.json", bundle)
+        js_path = build_library_ops_apply_script(bundle_path, exec_dir / "local_apply_bundle.js", dry_run=dry_run_js)
+        md_path = build_library_ops_instructions(bundle_path, js_path, exec_dir / "RUN_IN_ZOTERO.md")
+        if auto_apply_zotero:
+            auto_apply_ok, auto_apply_message = _auto_apply_js_and_wait_for_report(js_path, exec_dir / "local_apply_report.json")
+    else:
+        auto_apply_ok = False if auto_apply_zotero else None
+        auto_apply_message = f"Skipped Zotero attach because the supplied PDF failed validation: {validation.error}"
+
+    failed = not validation.ok or (auto_apply_zotero and auto_apply_ok is False)
+    report = {
+        "schema_version": "reviewflow.library_ops_report.v1",
+        "executed_at": _utcnow(),
+        "plan_id": plan_id,
+        "plan_type": "manual_pdf_attach",
+        "execution_dir": str(exec_dir),
+        "manual_pdf_path": str(pdf),
+        "downloaded_file": str(pdf) if validation.ok else "",
+        "route": "manual_pdf_supply",
+        "download_ok": validation.ok,
+        "pdf_valid": validation.ok,
+        "pdf_validation": validation.to_dict(),
+        "supplementary_pdf_rejected": str(validation.error or "").startswith("supplementary_pdf"),
+        "file_header": validation.file_header,
+        "sha256": validation.sha256 or "",
+        "file_size": validation.file_size,
+        "failure_reason": validation.error if not validation.ok else ("" if not failed else f"auto_apply_failed:{auto_apply_message}"),
+        "warnings": validation.warnings,
+        "bundle_json": str(bundle_path) if bundle_path else "",
+        "apply_js": str(js_path) if js_path else "",
+        "apply_instructions": str(md_path) if md_path else "",
+        "recommended_next_step": (
+            "PDF 已挂回 Zotero；下一步让本地 AI 通过 zotero_fetch(include_pdf_text=true) 读取正文，确认后调用 stage4_mark_fulltext_used。"
+            if validation.ok and not failed
+            else _next_step_for_failure(validation.error or "manual_pdf_attach_failed")
+        ),
+        "auto_apply_ok": auto_apply_ok,
+        "auto_apply_message": auto_apply_message,
+    }
+    report_path = _json_write(exec_dir / "execution_report.json", report)
+    status_dir_status = "failed" if failed else "processed"
+    status_path = _status_path_for_plan(plan_id, root=root, status=status_dir_status)
+    _write_json_update(status_path, {
+        "schema_version": "reviewflow.library_ops_consumer_status.v1",
+        "status": status_dir_status,
+        "time": _utcnow(),
+        "plan_id": plan_id,
+        "execution_dir": str(exec_dir),
+        "report_json": str(report_path),
+        "pdf_valid": validation.ok,
+        "auto_apply_ok": auto_apply_ok,
+        "auto_apply_message": auto_apply_message,
+        "failure_reason": report["failure_reason"],
+        "recommended_next_step": report["recommended_next_step"],
+    })
+    payload = dict(report)
+    payload["status"] = status_dir_status
+    payload["report_json"] = str(report_path)
+    payload["status_json"] = str(status_path)
+    return payload
 
 
 def execute_pending(
@@ -766,6 +1087,7 @@ def consume_pending_once(
             continue
         handled += 1
         plan_id = claimed.stem
+        artifacts: ExecutionArtifacts | None = None
         try:
             plan = load_plan(claimed)
             plan_id = str(plan.get("plan_id") or claimed.stem)
@@ -788,6 +1110,10 @@ def consume_pending_once(
                 auto_apply_zotero=auto_apply_zotero,
                 allow_browser_fallback=allow_browser_fallback,
             )
+            report_payload = _read_json_if_exists(artifacts.report_json)
+            fulltext_failure = _fulltext_report_failure(plan, report_payload)
+            if fulltext_failure:
+                raise RuntimeError(fulltext_failure)
             if auto_apply_zotero and artifacts.auto_apply_ok is False:
                 raise RuntimeError(f"auto_apply_failed:{artifacts.auto_apply_message}")
             archived = archive_plan(claimed, "processed", root=root)
@@ -811,26 +1137,35 @@ def consume_pending_once(
                 message=artifacts.auto_apply_message,
             ))
         except Exception as exc:
+            report_payload = _read_json_if_exists(artifacts.report_json) if isinstance(artifacts, ExecutionArtifacts) else {}
             try:
                 archived = archive_plan(claimed, "failed", root=root)
             except Exception:
                 archived = claimed
-            _status_write(archived, {
+            exec_dir = artifacts.execution_dir if isinstance(artifacts, ExecutionArtifacts) else _execution_dir(plan_id, root=root)
+            report_json = artifacts.report_json if isinstance(artifacts, ExecutionArtifacts) else exec_dir / "execution_error.json"
+            status_payload = {
                 "schema_version": "reviewflow.library_ops_consumer_status.v1",
                 "status": "failed",
                 "time": _utcnow(),
                 "plan_id": plan_id,
                 "error": str(exc),
-            })
-            exec_dir = _execution_dir(plan_id, root=root)
-            _json_write(exec_dir / "execution_error.json", {"plan": str(archived), "error": str(exc), "time": _utcnow()})
+                "execution_dir": str(exec_dir),
+                "report_json": str(report_json),
+            }
+            for key in ("failure_reason", "recommended_next_step", "downloaded_file", "text_excerpt_path", "route", "pdf_valid", "auto_apply_ok", "auto_apply_message"):
+                if key in report_payload:
+                    status_payload[key] = report_payload.get(key)
+            _status_write(archived, status_payload)
+            if not report_json.exists():
+                _json_write(report_json, {"plan": str(archived), "error": str(exc), "time": _utcnow()})
             results.append(ConsumerResult(
                 plan_id=plan_id,
                 status="failed",
                 plan_path=claimed,
                 archived_plan=archived,
                 execution_dir=exec_dir,
-                report_json=exec_dir / "execution_error.json",
+                report_json=report_json,
                 message=str(exc),
             ))
     return results

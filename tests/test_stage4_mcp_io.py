@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from reviewflow.mcp.research_gateway import _stage4_call
 from reviewflow.step07.stage4_mcp_io import (
     append_stage4_audit_row,
     append_stage4_zotero_writeback_plan,
@@ -17,12 +18,14 @@ from reviewflow.step07.stage4_mcp_io import (
     get_stage4_queue_summary,
     get_stage4_workspace,
     mark_stage4_fulltext_used,
+    mark_stage4_supplement_manually_synced,
     request_stage4_fulltext_for_draft,
     upsert_stage4_audit_row,
     write_stage4_audit_markdown,
     list_stage4_sections,
     read_stage4_context,
     read_stage4_paragraph,
+    refresh_stage4_section_progress,
     write_stage4_output,
     write_stage4_paragraph,
 )
@@ -158,6 +161,9 @@ class Stage4McpIoTest(unittest.TestCase):
                     support_claim="Supports solvation-shell restructuring mechanism.",
                     evidence_access="abstract",
                     mcp_query="solvation shell zinc electrolyte",
+                    directness="direct",
+                    core_relevance="core",
+                    tags_csv="#section,stage4:section,custom_supp_tag",
                 )
                 self.assertEqual(adopted["status"], "adopted_queued_for_zotero_watcher")
                 plan_path = Path(adopted["library_ops_plan_path"])
@@ -165,6 +171,14 @@ class Stage4McpIoTest(unittest.TestCase):
                 plan = json.loads(plan_path.read_text(encoding="utf-8"))
                 self.assertEqual(plan["plan_type"], "ingest_candidate")
                 self.assertIn("AI补充", plan["target_tags"])
+                self.assertIn("#2.1", plan["target_tags"])
+                self.assertIn("stage4:2.1", plan["target_tags"])
+                self.assertIn("custom_supp_tag", plan["target_tags"])
+                self.assertNotIn("2.1", plan["target_tags"])
+                self.assertNotIn("section:2.1", plan["target_tags"])
+                self.assertNotIn("#section", plan["target_tags"])
+                self.assertNotIn("##section", plan["target_tags"])
+                self.assertNotIn("stage4:section", plan["target_tags"])
                 self.assertIn("AI章节分类记录", plan["note"])
                 reg = (section_dir / "05_audit" / "supplement_candidate_register.csv").read_text(encoding="utf-8-sig")
                 self.assertIn("adopted_by_ai", reg)
@@ -185,6 +199,8 @@ class Stage4McpIoTest(unittest.TestCase):
                 synced_summary = get_stage4_queue_summary("2.1")
                 self.assertEqual(synced_summary["supplement_candidates"]["synced"], 1)
                 self.assertEqual(synced_summary["zotero_writeback"]["synced_or_applied"], 1)
+                self.assertTrue((section_dir / "05_audit" / "evidence_closure_todo_register.csv").exists())
+                self.assertGreaterEqual(synced_summary["evidence_closure_todos"]["total"], 1)
 
                 ft = request_stage4_fulltext_for_draft(
                     "2.1",
@@ -193,9 +209,19 @@ class Stage4McpIoTest(unittest.TestCase):
                     title="Solvation design",
                     paragraph_id="P01",
                     reason="Need PDF text for mechanism details.",
+                    tags_csv="#section,stage4:section,custom_tag",
                 )
                 self.assertEqual(ft["status"], "fulltext_queued_for_watcher")
                 self.assertTrue(Path(ft["plan_path"]).exists())
+                ft_plan = json.loads(Path(ft["plan_path"]).read_text(encoding="utf-8"))
+                self.assertIn("##2.1", ft_plan["target_tags"])
+                self.assertIn("stage4:2.1", ft_plan["target_tags"])
+                self.assertIn("custom_tag", ft_plan["target_tags"])
+                self.assertNotIn("2.1", ft_plan["target_tags"])
+                self.assertNotIn("section:2.1", ft_plan["target_tags"])
+                self.assertNotIn("#section", ft_plan["target_tags"])
+                self.assertNotIn("##section", ft_plan["target_tags"])
+                self.assertNotIn("stage4:section", ft_plan["target_tags"])
                 self.assertIn("route_policy", ft)
                 self.assertIn("manual_supply_instruction", ft)
                 mark = mark_stage4_fulltext_used(
@@ -211,6 +237,34 @@ class Stage4McpIoTest(unittest.TestCase):
                 fulltext_reg = (section_dir / "05_audit" / "fulltext_request_register.csv").read_text(encoding="utf-8-sig")
                 self.assertIn("used_in_current_draft", fulltext_reg)
                 self.assertIn("zotero_pdf_snippet", fulltext_reg)
+            finally:
+                os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
+
+    def test_indirect_relation_tag_does_not_match_direct_substring(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._workspace(root)
+            os.environ["REVIEWFLOW_PLAN_QUEUE_DIR"] = str(root / "library_ops_queue")
+            try:
+                adopted = accept_stage4_supplement_for_draft(
+                    "2.1",
+                    paragraph_id="P02",
+                    title="Background screening dataset",
+                    doi="10.2000/context1",
+                    why_needed="Adds background context for screening benchmarks.",
+                    support_claim="Context only.",
+                    relation_to_section="indirect",
+                    core_relevance="supporting",
+                    directness="indirect",
+                    tags_csv="#section,section:2.1,custom_context_tag",
+                )
+                plan = json.loads(Path(adopted["library_ops_plan_path"]).read_text(encoding="utf-8"))
+                self.assertIn("##2.1", plan["target_tags"])
+                self.assertNotIn("#2.1", plan["target_tags"])
+                self.assertNotIn("2.1", plan["target_tags"])
+                self.assertNotIn("section:2.1", plan["target_tags"])
+                self.assertNotIn("#section", plan["target_tags"])
+                self.assertIn("custom_context_tag", plan["target_tags"])
             finally:
                 os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
 
@@ -245,11 +299,57 @@ class Stage4McpIoTest(unittest.TestCase):
             summary = get_stage4_queue_summary("2.1")
             self.assertEqual(summary["pending_work"]["failed_fulltext_manual_supply"], 1)
             self.assertEqual(summary["fulltext_requests"]["failed_needs_manual_supply"], 1)
+            progress = refresh_stage4_section_progress("2.1")
+            closure = progress["evidence_closure"]
+            self.assertEqual(closure["status"], "evidence_open")
+            self.assertEqual(closure["evidence_pending_total"], 1)
+            self.assertTrue(closure["manual_fulltext_supply_needed"])
+            self.assertTrue(any("人工补充" in action for action in closure["remaining_actions"]))
             progress_md = (section_dir / "00_overview" / "STAGE4_PROGRESS.md").read_text(encoding="utf-8")
             dashboard_md = (section_dir / "00_overview" / "STAGE4_DASHBOARD.md").read_text(encoding="utf-8")
             self.assertIn("Fulltexts needing manual supply", progress_md)
             self.assertIn("远端 Mac", progress_md)
             self.assertIn("全文自动获取失败", dashboard_md)
+
+    def test_manual_supplement_sync_closes_canonical_todo(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            section_dir = self._workspace(root)
+            upsert_stage4_audit_row(
+                "2.1",
+                "supplement_candidate_register",
+                {
+                    "candidate_id": "SUPP:10.3000/manual",
+                    "paragraph_id": "P01",
+                    "title": "Manual synced research article",
+                    "doi": "10.3000/manual",
+                    "publication_type": "original_research_article",
+                    "study_type": "experimental",
+                    "research_article_priority": "preferred_research_article",
+                    "decision": "core_direct_adopt",
+                    "status": "used_in_current_draft",
+                    "zotero_sync_status": "queued_for_watcher",
+                    "blocking_level": "blocks_step9",
+                },
+                key_fields_csv="candidate_id,doi,title",
+            )
+            summary_before = get_stage4_queue_summary("2.1")
+            assert summary_before["evidence_closure_todos"]["open"] >= 1
+            payload = mark_stage4_supplement_manually_synced(
+                "2.1",
+                candidate_id="SUPP:10.3000/manual",
+                doi="10.3000/manual",
+                zotero_key="ZOTMAN",
+                title="Manual synced research article",
+                paragraph_id="P01",
+                sync_note="User added the item, section tag, and AI章节分类记录 in remote Zotero.",
+            )
+            self.assertEqual(payload["status"], "manual_zotero_synced_recorded")
+            summary_after = get_stage4_queue_summary("2.1")
+            self.assertEqual(summary_after["supplement_candidates"]["synced"], 1)
+            todo_csv = (section_dir / "05_audit" / "evidence_closure_todo_register.csv").read_text(encoding="utf-8-sig")
+            self.assertIn("resolved", todo_csv)
+            self.assertIn("manual", todo_csv)
 
     def test_write_token_blocks_writes_when_configured(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -263,6 +363,17 @@ class Stage4McpIoTest(unittest.TestCase):
                 self.assertEqual(ok["status"], "written")
             finally:
                 os.environ.pop("REVIEWFLOW_STAGE4_WRITE_TOKEN", None)
+
+    def test_mcp_wrapper_returns_stage4_diagnostic_instead_of_raising(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            os.environ["REVIEWFLOW_STAGE4_ROOT"] = str(root / "missing_stage4_sections")
+            payload = _stage4_call("stage4_get_workspace", get_stage4_workspace, "2.1", section="2.1")
+            self.assertFalse(payload["ok"])
+            self.assertEqual(payload["error_type"], "FileNotFoundError")
+            self.assertEqual(payload["requested_section"], "2.1")
+            self.assertFalse(payload["stage4"]["stage4_root_exists"])
+            self.assertIn("expected_workspace", payload)
 
 
 if __name__ == "__main__":

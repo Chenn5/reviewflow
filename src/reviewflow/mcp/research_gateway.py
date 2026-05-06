@@ -19,8 +19,9 @@ from reviewflow.fulltext.browser_downloader import (
     open_debug_browser,
     open_publisher_login,
 )
-from reviewflow.library_ops.executor import execute_plan
+from reviewflow.library_ops.executor import apply_existing_execution, execute_plan
 from reviewflow.library_ops.queue import create_plan, list_plans, load_plan, queue_root, executions_dir, plans_dir
+from reviewflow.step07.section_pack import section_slug
 from reviewflow.step07.stage4_mcp_io import (
     append_stage4_action_log,
     append_stage4_audit_row,
@@ -28,6 +29,7 @@ from reviewflow.step07.stage4_mcp_io import (
     upsert_stage4_audit_row,
     write_stage4_audit_markdown,
     mark_stage4_fulltext_used,
+    mark_stage4_supplement_manually_synced,
     request_stage4_fulltext_for_draft,
     accept_stage4_supplement_for_draft,
     get_stage4_workspace,
@@ -37,6 +39,7 @@ from reviewflow.step07.stage4_mcp_io import (
     read_stage4_file,
     read_stage4_paragraph,
     refresh_stage4_section_progress,
+    stage4_root,
     stage4_status_summary,
     write_stage4_output,
     write_stage4_paragraph,
@@ -164,6 +167,58 @@ def _queue_summary(limit: int = 20, plan_type: str | None = None) -> list[dict[s
             }
         )
     return rows
+
+
+def _bounded_int(value: Any, *, default: int, lower: int, upper: int) -> int:
+    try:
+        number = int(value or default)
+    except (TypeError, ValueError):
+        number = default
+    return max(lower, min(number, upper))
+
+
+def _mcp_ok(payload: Any) -> Any:
+    if isinstance(payload, dict) and "ok" not in payload:
+        return {"ok": True, **payload}
+    return payload
+
+
+def _safe_stage4_sections_for_error(limit: int = 30) -> list[dict[str, Any]]:
+    try:
+        return list_stage4_sections()[:limit]
+    except Exception as exc:
+        return [{"error_type": type(exc).__name__, "error": str(exc)}]
+
+
+def _stage4_error_payload(tool: str, exc: Exception, *, section: str = "") -> dict[str, Any]:
+    status = stage4_status_summary()
+    root = stage4_root()
+    requested = (section or "").strip()
+    payload: dict[str, Any] = {
+        "ok": False,
+        "tool": tool,
+        "error_type": type(exc).__name__,
+        "error": str(exc),
+        "stage4": status,
+        "available_sections": _safe_stage4_sections_for_error(),
+        "next_steps": [
+            "Check status().stage4_workspace.stage4_root and stage4_root_exists.",
+            "Call stage4_list_sections() and pass exactly the returned section value, such as section=\"2.1\".",
+            "If stage4_root_exists is false, restart the MCP server with REVIEWFLOW_STAGE4_ROOT pointing to the remote runs/stage4_sections directory.",
+            "If a section workspace is missing, generate it first with reviewflow-step07 make-stage4-workspace.",
+        ],
+    }
+    if requested:
+        payload["requested_section"] = requested
+        payload["expected_workspace"] = str((root / section_slug(requested)).resolve())
+    return payload
+
+
+def _stage4_call(tool: str, func, *args: Any, section: str = "", **kwargs: Any) -> Any:
+    try:
+        return _mcp_ok(func(*args, **kwargs))
+    except Exception as exc:
+        return _stage4_error_payload(tool, exc, section=section)
 
 
 def create_server(profile: str = "local"):
@@ -553,67 +608,99 @@ def create_server(profile: str = "local"):
     @mcp.tool()
     async def stage4_list_sections() -> dict[str, Any]:
         """List Stage4 section workspaces under REVIEWFLOW_STAGE4_ROOT (default: runs/stage4_sections)."""
-        return {"stage4": stage4_status_summary(), "sections": list_stage4_sections()}
+        return _mcp_ok({"stage4": stage4_status_summary(), "sections": _safe_stage4_sections_for_error(limit=200)})
 
     @mcp.tool()
     async def stage4_get_workspace(section: str) -> dict[str, Any]:
         """Get manifest, progress, allowed file keys, and safe write policy for one Stage4 section workspace."""
-        return get_stage4_workspace(section)
+        return _stage4_call("stage4_get_workspace", get_stage4_workspace, section, section=section)
 
     @mcp.tool()
     async def stage4_get_queue_summary(section: str) -> dict[str, Any]:
         """Return evidence-gap, fulltext-request, supplemental-candidate and Zotero-writeback queue counts for one Stage4 section."""
-        return get_stage4_queue_summary(section)
+        return _stage4_call("stage4_get_queue_summary", get_stage4_queue_summary, section, section=section)
 
     @mcp.tool()
     async def stage4_read_context(section: str, max_chars: int = 80000) -> dict[str, Any]:
         """Read the key Stage4 context for a section: manifest, seed context, outline context, existing DOI list, and current A/B outputs if present."""
-        return read_stage4_context(section, max_chars=max(1000, min(int(max_chars or 80000), 200000)))
+        return _stage4_call(
+            "stage4_read_context",
+            read_stage4_context,
+            section,
+            section=section,
+            max_chars=_bounded_int(max_chars, default=80000, lower=1000, upper=200000),
+        )
 
     @mcp.tool()
     async def stage4_read_file(section: str, file_key: str, max_chars: int = 80000) -> dict[str, Any]:
         """Read a whitelisted file from one Stage4 section workspace by file_key, not arbitrary path."""
-        return read_stage4_file(section, file_key, max_chars=max(1000, min(int(max_chars or 80000), 200000)))
+        return _stage4_call(
+            "stage4_read_file",
+            read_stage4_file,
+            section,
+            file_key,
+            section=section,
+            max_chars=_bounded_int(max_chars, default=80000, lower=1000, upper=200000),
+        )
 
     @mcp.tool()
     async def stage4_read_paragraph(section: str, paragraph_id: str, max_chars: int = 80000) -> dict[str, Any]:
         """Read one paragraph draft from 03_outputs/09_paragraphs/Pxx.md inside a Stage4 section workspace."""
-        return read_stage4_paragraph(section, paragraph_id, max_chars=max(1000, min(int(max_chars or 80000), 200000)))
+        return _stage4_call(
+            "stage4_read_paragraph",
+            read_stage4_paragraph,
+            section,
+            paragraph_id,
+            section=section,
+            max_chars=_bounded_int(max_chars, default=80000, lower=1000, upper=200000),
+        )
 
     @mcp.tool()
     async def stage4_write_output(section: str, output_key: str, content: str, append: bool = False, author: str = "AI", auth_token: str = "") -> dict[str, Any]:
         """Write A/B/C Stage4 output to a whitelisted output file. output_key examples: A_literature_analysis, B_paragraph_outline, C_section_draft, C_completion_report. Creates a backup before overwrite."""
-        return write_stage4_output(section, output_key, content, append=append, author=author, auth_token=auth_token)
+        return _stage4_call("stage4_write_output", write_stage4_output, section, output_key, content, section=section, append=append, author=author, auth_token=auth_token)
 
     @mcp.tool()
     async def stage4_write_paragraph(section: str, paragraph_id: str, content: str, append: bool = False, author: str = "AI", auth_token: str = "") -> dict[str, Any]:
         """Write one paragraph draft to 03_outputs/09_paragraphs/Pxx.md inside a Stage4 section workspace. Creates a backup before overwrite."""
-        return write_stage4_paragraph(section, paragraph_id, content, append=append, author=author, auth_token=auth_token)
+        return _stage4_call("stage4_write_paragraph", write_stage4_paragraph, section, paragraph_id, content, section=section, append=append, author=author, auth_token=auth_token)
 
     @mcp.tool()
     async def stage4_append_audit_row(section: str, audit_key: str, row_json: str, auth_token: str = "") -> dict[str, Any]:
         """Append one JSON object row to a whitelisted Stage4 audit CSV: mcp_call_log, evidence_gap_register, supplement_candidate_register, fulltext_request_register, or online_todo_register."""
-        return append_stage4_audit_row(section, audit_key, row_json, auth_token=auth_token)
+        return _stage4_call("stage4_append_audit_row", append_stage4_audit_row, section, audit_key, row_json, section=section, auth_token=auth_token)
 
     @mcp.tool()
     async def stage4_upsert_audit_row(section: str, audit_key: str, row_json: str, key_fields_csv: str = "", auth_token: str = "") -> dict[str, Any]:
         """Upsert one JSON row into a whitelisted Stage4 audit CSV. Prefer this in Step 8 when resolving online TODOs, evidence gaps, supplements, or fulltext rows so progress counts are updated instead of duplicated."""
-        return upsert_stage4_audit_row(section, audit_key, row_json, key_fields_csv=key_fields_csv, auth_token=auth_token)
+        return _stage4_call("stage4_upsert_audit_row", upsert_stage4_audit_row, section, audit_key, row_json, section=section, key_fields_csv=key_fields_csv, auth_token=auth_token)
 
     @mcp.tool()
     async def stage4_write_audit_markdown(section: str, audit_key: str, content: str, append: bool = False, author: str = "AI", auth_token: str = "") -> dict[str, Any]:
         """Write a whitelisted Stage4 audit Markdown file through the remote MCP: local_ai_todo, step8_evidence_resolution_report, or human_review_checklist."""
-        return write_stage4_audit_markdown(section, audit_key, content, append=append, author=author, auth_token=auth_token)
+        return _stage4_call("stage4_write_audit_markdown", write_stage4_audit_markdown, section, audit_key, content, section=section, append=append, author=author, auth_token=auth_token)
 
     @mcp.tool()
     async def stage4_append_action_log(section: str, phase: str, action: str, target: str = "", reason: str = "", output_file_or_plan_id: str = "", human_review: str = "pending", auth_token: str = "") -> dict[str, Any]:
         """Append one row to 05_audit/AI_ACTION_LOG.md for a Stage4 section workspace."""
-        return append_stage4_action_log(section, phase=phase, action=action, target=target, reason=reason, output_file_or_plan_id=output_file_or_plan_id, human_review=human_review, auth_token=auth_token)
+        return _stage4_call(
+            "stage4_append_action_log",
+            append_stage4_action_log,
+            section,
+            section=section,
+            phase=phase,
+            action=action,
+            target=target,
+            reason=reason,
+            output_file_or_plan_id=output_file_or_plan_id,
+            human_review=human_review,
+            auth_token=auth_token,
+        )
 
     @mcp.tool()
     async def stage4_append_zotero_writeback_plan(section: str, payload_json: str, auth_token: str = "") -> dict[str, Any]:
         """Append one JSONL Zotero writeback plan to 06_zotero_writeback/zotero_stage4_writeback_plan.jsonl in a Stage4 section workspace."""
-        return append_stage4_zotero_writeback_plan(section, payload_json, auth_token=auth_token)
+        return _stage4_call("stage4_append_zotero_writeback_plan", append_stage4_zotero_writeback_plan, section, payload_json, section=section, auth_token=auth_token)
 
     @mcp.tool()
     async def stage4_accept_supplement_for_draft(
@@ -627,6 +714,10 @@ def create_server(profile: str = "local"):
         evidence_access: str = "abstract",
         mcp_query: str = "",
         source: str = "scopus",
+        publication_type: str = "",
+        study_type: str = "",
+        research_article_priority: str = "",
+        non_research_justification: str = "",
         relation_to_section: str = "",
         core_relevance: str = "",
         directness: str = "",
@@ -642,8 +733,11 @@ def create_server(profile: str = "local"):
         auth_token: str = "",
     ) -> dict[str, Any]:
         """AI-only decision tool: adopt a supplemental paper for this Stage4 draft and queue automatic Zotero sync via library-ops watcher."""
-        return accept_stage4_supplement_for_draft(
+        return _stage4_call(
+            "stage4_accept_supplement_for_draft",
+            accept_stage4_supplement_for_draft,
             section,
+            section=section,
             paragraph_id=paragraph_id,
             title=title,
             doi=doi,
@@ -653,6 +747,10 @@ def create_server(profile: str = "local"):
             evidence_access=evidence_access,
             mcp_query=mcp_query,
             source=source,
+            publication_type=publication_type,
+            study_type=study_type,
+            research_article_priority=research_article_priority,
+            non_research_justification=non_research_justification,
             relation_to_section=relation_to_section,
             core_relevance=core_relevance,
             directness=directness,
@@ -686,8 +784,11 @@ def create_server(profile: str = "local"):
         auth_token: str = "",
     ) -> dict[str, Any]:
         """AI decision tool: queue a Step 8 fulltext_fetch plan through the local watcher. ScienceDirect/Elsevier DOI requests honor MCP/API-first before browser fallback."""
-        return request_stage4_fulltext_for_draft(
+        return _stage4_call(
+            "stage4_request_fulltext_for_draft",
+            request_stage4_fulltext_for_draft,
             section,
+            section=section,
             ref_or_doi=ref_or_doi,
             zotero_key=zotero_key,
             title=title,
@@ -716,8 +817,11 @@ def create_server(profile: str = "local"):
         auth_token: str = "",
     ) -> dict[str, Any]:
         """Mark a fulltext/PDF source as actually read and used in the current Stage4 draft."""
-        return mark_stage4_fulltext_used(
+        return _stage4_call(
+            "stage4_mark_fulltext_used",
+            mark_stage4_fulltext_used,
             section,
+            section=section,
             request_id=request_id,
             ref_or_doi=ref_or_doi,
             zotero_key=zotero_key,
@@ -728,14 +832,43 @@ def create_server(profile: str = "local"):
             auth_token=auth_token,
         )
 
+
+    @mcp.tool()
+    async def stage4_mark_supplement_manually_synced(
+        section: str,
+        candidate_id: str = "",
+        doi: str = "",
+        zotero_key: str = "",
+        title: str = "",
+        paragraph_id: str = "",
+        sync_note: str = "",
+        human_reviewer: str = "human",
+        auth_token: str = "",
+    ) -> dict[str, Any]:
+        """Record that a supplemental literature item has been manually synced/tagged/noted in remote Zotero; refreshes the Step 8 evidence-closure TODO table."""
+        return _stage4_call(
+            "stage4_mark_supplement_manually_synced",
+            mark_stage4_supplement_manually_synced,
+            section,
+            section=section,
+            candidate_id=candidate_id,
+            doi=doi,
+            zotero_key=zotero_key,
+            title=title,
+            paragraph_id=paragraph_id,
+            sync_note=sync_note,
+            human_reviewer=human_reviewer,
+            auth_token=auth_token,
+        )
+
     @mcp.tool()
     async def stage4_refresh_progress(section: str) -> dict[str, Any]:
-        """Refresh and return one Stage4 section progress JSON/Markdown after AI has written output files."""
-        return refresh_stage4_section_progress(section)
+        """Refresh Stage4 progress and return dashboard plus evidence_closure: remaining Step 8 blockers, manual fulltext needs, and next actions."""
+        return _stage4_call("stage4_refresh_progress", refresh_stage4_section_progress, section, section=section)
 
     if profile == "local":
         @mcp.tool()
-        async def execute_library_ops_plan(plan_id: str, prefer_browser: bool = False, auto_apply_zotero: bool = False, browser_cdp_url: str = "") -> dict[str, Any]:
+        async def execute_library_ops_plan(plan_id: str, prefer_browser: bool = False, auto_apply_zotero: bool = True, browser_cdp_url: str = "") -> dict[str, Any]:
             """Local-only on the MCP host: execute a library-ops plan and generate/apply the Zotero local JS bundle. Defaults to publisher/API direct routes before browser fallback."""
             pid = (plan_id or "").strip()
             if not pid:
@@ -768,6 +901,11 @@ def create_server(profile: str = "local"):
                 "auto_apply_message": artifacts.auto_apply_message,
                 "report": report,
             }
+
+        @mcp.tool()
+        async def apply_library_ops_execution(plan_id: str, dry_run_js: bool = False) -> dict[str, Any]:
+            """Local-only on the MCP host: attach/write back an already executed library-ops bundle to Zotero without re-downloading."""
+            return apply_existing_execution(plan_id, root=_queue_root_arg(), dry_run_js=dry_run_js)
 
         @mcp.tool()
         async def browser_login_status() -> dict[str, Any]:
@@ -831,7 +969,7 @@ def create_server(profile: str = "local"):
         @mcp.tool()
         async def browser_download_fulltext_for_plan(plan_id: str, browser_cdp_url: str = "") -> dict[str, Any]:
             """Local-only: execute one queued fulltext plan with browser preference and no blocking login prompt."""
-            return await execute_library_ops_plan(plan_id, prefer_browser=True, auto_apply_zotero=False, browser_cdp_url=browser_cdp_url)
+            return await execute_library_ops_plan(plan_id, prefer_browser=True, auto_apply_zotero=True, browser_cdp_url=browser_cdp_url)
 
     return mcp
 

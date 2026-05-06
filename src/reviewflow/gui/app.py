@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import glob
+import csv
 import json
 import os
 import platform
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from reviewflow.step10.merge_validate import merge_ai_outputs, validate_ai_table
@@ -21,7 +22,14 @@ from reviewflow.step10.promptpack import make_promptpack
 from reviewflow.step10.zotero_sync import sync_zotero
 from reviewflow.zotero.update_plan import make_update_plan
 from reviewflow.step07.section_pack import make_section_pack, section_prefix, section_slug
-from reviewflow.step07.stage4_workspace import build_stage4_index, make_all_stage4_workspaces, make_stage4_workspace, refresh_stage4_progress
+from reviewflow.step07.stage4_workspace import (
+    build_stage4_index,
+    make_all_stage4_workspaces,
+    make_stage4_workspace,
+    refresh_stage4_progress,
+    register_stage4_manual_fulltext_pdf,
+    register_stage4_manual_supplement_sync,
+)
 from reviewflow.step07.stage4_online_roundtrip import make_stage4_online_input_pack, merge_stage4_online_output
 from reviewflow.step07.merge_validate import merge_section_outputs, validate_section_analysis
 from reviewflow.gui.workflow import WORKFLOW_STEPS, WorkflowStep
@@ -134,6 +142,7 @@ class ReviewFlowApp(tk.Tk):
         self.vars["step07_stage4_min_refs"] = sv("4")
         self.vars["step07_stage4_mcp_profile"] = sv("local_or_public")
         self.vars["step07_stage4_online_phase"] = sv("AB")
+        self.vars["step07_stage4_todo_open_only"] = bv(True)
         self.vars["step07_queue_root"] = sv("runs/library_ops_queue")
         self.vars["step07_browser_profile_dir"] = sv(str(Path.home() / ".reviewflow/.reviewflow-playwright"))
         self.vars["step07_browser_session_enabled"] = bv(True)
@@ -440,11 +449,11 @@ class ReviewFlowApp(tk.Tk):
     def _render_stage4_prompts_tab(self, parent: ttk.Frame) -> None:
         card = self._card(parent)
         card.pack(fill="both", expand=True, padx=2, pady=2)
-        ttk.Label(card, text="本节写作主线：线上 A/B/C0 → 本地证据闭环 → C 逐段初稿", style="SectionTitle.TLabel").pack(anchor="w")
+        ttk.Label(card, text="本节写作主线：线上 A/B/C0 → Step 8 证据闭环待办表 → C 逐段初稿", style="SectionTitle.TLabel").pack(anchor="w")
         self._readonly_path_row(card, "当前章节工作区", "step07_stage4_workspace", command=lambda: self._open_path(self._stage4_section_dir()))
         info = tk.Label(
             card,
-            text="默认主线：线上 AI 用输入包完成 A 文献分析、B 段落大纲和 C0 待办；合并输出包后，身边 Mac 上的本地 AI 只通过远端 MCP 执行 Step 8 证据闭环（处理 [ONLINE_SUPP]、补文献入 Zotero、下载/读取全文、补标签和 AI章节分类记录、归一化引用准备），Step 9 才写 C 最终逐段初稿。本地 MCP 直写和单步 A/B/C 提示词保留为辅助路线。",
+            text="默认主线：线上 AI 用输入包完成 A 文献分析、B 段落大纲和 C0 待办；线上补文献以研究型论文为主。合并输出包后，身边 Mac 上的本地 AI 只通过远端 MCP 执行 Step 8 证据闭环；本地 AI、人工补全文/补文献、watcher 自动同步三条路径最终都以 evidence_closure_todo_register.csv 为总待办表核销。Step 9 才写 C 最终逐段初稿。本地 MCP 直写和单步 A/B/C 提示词保留为辅助路线。",
             bg=CARD_BG,
             fg=MUTED,
             font=("Microsoft YaHei UI", 10),
@@ -465,6 +474,7 @@ class ReviewFlowApp(tk.Tk):
         ttk.Button(main_actions, text="复制 Step 9 C 逐段写作", command=lambda: self._copy_stage4_prompt("09_PARAGRAPH_WRITING_PROMPT_TEMPLATE")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="刷新整篇进度表", command=self._refresh_stage4_index).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开线上往返目录", command=lambda: self._open_path(self._stage4_section_dir() / "07_online_roundtrip")).pack(side="left", padx=(10, 0))
+        ttk.Button(main_actions, text="打开证据闭环待办表", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "evidence_closure_todo_register.csv")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开本地AI待办", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "LOCAL_AI_TODO.md")).pack(side="left", padx=(10, 0))
         tk.Label(
             card,
@@ -481,7 +491,7 @@ class ReviewFlowApp(tk.Tk):
             card,
             text=(
                 "1 生成当前章节工作区；2 生成线上输入包 phase=AB；3 上传给线上 AI；4 线上 AI 返回输出包；"
-                "5 合并线上输出包；6 刷新本节进度；7 查看线上待本地处理/本地AI待办/证据缺口/全文请求；"
+                "5 合并线上输出包；6 刷新本节进度；7 优先查看证据闭环待办表，必要时再看线上待本地处理/本地AI待办/证据缺口/全文请求；"
                 "8 本地 AI/MCP 只做证据闭环：处理 [ONLINE_SUPP]、补文献入 Zotero、下载/读取全文、补标签和 AI章节分类记录、归一化引用准备，拿不到的全文登记为需人工补充并刷新显示；"
                 "9 本地 AI 才完成 C 逐段初稿；10 刷新本节进度和整篇进度表；11 人工审查事实引用、证据缺口、全文请求、线上补文献状态和段落论点整合。"
             ),
@@ -515,50 +525,123 @@ class ReviewFlowApp(tk.Tk):
     def _render_stage4_review_tab(self, parent: ttk.Frame) -> None:
         card = self._card(parent)
         card.pack(fill="both", expand=True, padx=2, pady=2)
-        ttk.Label(card, text="本节进度与人工审查", style="SectionTitle.TLabel").pack(anchor="w")
-        self._paragraph(card, "Step 7 查看线上待本地处理、本地AI待办、证据缺口和全文请求；Step 11 按事实引用、证据缺口、全文请求、补文献同步状态和段落论点整合做人工审查。")
+        ttk.Label(card, text="本节进度与证据闭环审查", style="SectionTitle.TLabel").pack(anchor="w")
+        self._paragraph(
+            card,
+            "本页直接显示 05_audit/evidence_closure_todo_register.csv。Step 8 的本地 AI、人工补 PDF/同步文献、watcher 自动同步三条路径都在这张表里核销；核销后点击刷新即可更新状态。",
+        )
         actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(12, 8))
-        ttk.Button(actions, text="刷新本节进度", style="Primary.TButton", command=self._refresh_stage4_progress).pack(side="left")
+        ttk.Button(actions, text="刷新本节进度/待办表", style="Primary.TButton", command=self._refresh_stage4_progress).pack(side="left")
         ttk.Button(actions, text="打开 Dashboard", command=lambda: self._open_path(self._stage4_section_dir() / "00_overview" / "STAGE4_DASHBOARD.md")).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开 Progress", command=lambda: self._open_path(self._stage4_section_dir() / "00_overview" / "STAGE4_PROGRESS.md")).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开整篇进度表", command=lambda: self._open_path(Path(self.vars["step07_stage4_outdir"].get()) / "stage4_sections_index.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开待办CSV", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "evidence_closure_todo_register.csv")).pack(side="left", padx=(10, 0))
 
         self.stage4_queue_status = tk.Label(
             card,
-            text="待办摘要：请点击“刷新本节进度”。",
+            text="待办摘要：请点击“刷新本节进度/待办表”。",
             bg="#FFF7ED",
             fg=WARNING,
             font=("Microsoft YaHei UI", 10, "bold"),
-            wraplength=900,
+            wraplength=980,
             justify="left",
             anchor="w",
             padx=12,
             pady=10,
         )
-        self.stage4_queue_status.pack(fill="x", pady=(4, 10))
+        self.stage4_queue_status.pack(fill="x", pady=(4, 6))
+
+        todo_toolbar = ttk.Frame(card, style="Card.TFrame"); todo_toolbar.pack(fill="x", pady=(4, 6))
+        tk.Checkbutton(
+            todo_toolbar,
+            text="只看未完成",
+            variable=self.vars["step07_stage4_todo_open_only"],
+            command=self._load_stage4_evidence_todo_table,
+            bg=CARD_BG,
+            fg=TEXT,
+            activebackground=CARD_BG,
+            selectcolor=CARD_BG,
+        ).pack(side="left")
+        ttk.Button(todo_toolbar, text="人工补PDF并登记", command=self._stage4_register_manual_pdf_from_selected_todo).pack(side="left", padx=(10, 0))
+        ttk.Button(todo_toolbar, text="登记文献已同步Zotero", command=self._stage4_register_manual_supplement_sync_from_selected_todo).pack(side="left", padx=(10, 0))
+        ttk.Button(todo_toolbar, text="复制选中待办给本地AI", command=self._copy_selected_stage4_todo_for_ai).pack(side="left", padx=(10, 0))
+        ttk.Button(todo_toolbar, text="打开选中源表", command=self._open_selected_stage4_todo_source).pack(side="left", padx=(10, 0))
+        ttk.Button(todo_toolbar, text="打开 audit", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit")).pack(side="left", padx=(10, 0))
+
+        table_wrap = tk.Frame(card, bg=CARD_BG, highlightbackground=BORDER, highlightthickness=1)
+        table_wrap.pack(fill="both", expand=True, pady=(0, 10))
+        columns = ("status", "task_type", "paragraph_id", "target", "title", "required_path", "blocking", "next_action")
+        self.stage4_todo_table = ttk.Treeview(table_wrap, columns=columns, show="headings", height=11, selectmode="browse")
+        headings = {
+            "status": "状态",
+            "task_type": "任务类型",
+            "paragraph_id": "段落",
+            "target": "DOI / Ref / Key",
+            "title": "标题/对象",
+            "required_path": "处理路径",
+            "blocking": "阻塞",
+            "next_action": "下一步",
+        }
+        widths = {
+            "status": 110,
+            "task_type": 180,
+            "paragraph_id": 64,
+            "target": 170,
+            "title": 260,
+            "required_path": 210,
+            "blocking": 90,
+            "next_action": 360,
+        }
+        for col in columns:
+            self.stage4_todo_table.heading(col, text=headings[col])
+            self.stage4_todo_table.column(col, width=widths[col], anchor="w", stretch=True)
+        yscroll = ttk.Scrollbar(table_wrap, orient="vertical", command=self.stage4_todo_table.yview)
+        xscroll = ttk.Scrollbar(table_wrap, orient="horizontal", command=self.stage4_todo_table.xview)
+        self.stage4_todo_table.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+        self.stage4_todo_table.grid(row=0, column=0, sticky="nsew")
+        yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll.grid(row=1, column=0, sticky="ew")
+        table_wrap.grid_rowconfigure(0, weight=1)
+        table_wrap.grid_columnconfigure(0, weight=1)
+        self.stage4_todo_table.bind("<Double-1>", lambda _event: self._open_selected_stage4_todo_source())
+
+        self.stage4_todo_detail = tk.Label(
+            card,
+            text="选中一条待办后，可在这里查看人工说明和下一步动作。",
+            bg="#F9FAFB",
+            fg=TEXT,
+            font=("Microsoft YaHei UI", 10),
+            wraplength=980,
+            justify="left",
+            anchor="w",
+            padx=12,
+            pady=10,
+        )
+        self.stage4_todo_detail.pack(fill="x", pady=(0, 8))
+        self.stage4_todo_table.bind("<<TreeviewSelect>>", lambda _event: self._update_stage4_todo_detail())
 
         self.stage4_dashboard_status = tk.Label(
             card,
-            text="Dashboard：请点击“刷新本节进度”。",
+            text="Dashboard：请点击“刷新本节进度/待办表”。",
             bg="#EFF6FF",
             fg=TEXT,
             font=("Microsoft YaHei UI", 10),
-            wraplength=900,
+            wraplength=980,
             justify="left",
             anchor="w",
             padx=12,
             pady=10,
         )
-        self.stage4_dashboard_status.pack(fill="x", pady=(0, 10))
+        self.stage4_dashboard_status.pack(fill="x", pady=(0, 8))
 
-        files = ttk.Frame(card, style="Card.TFrame"); files.pack(fill="x", pady=(6, 12))
+        files = ttk.Frame(card, style="Card.TFrame"); files.pack(fill="x", pady=(4, 8))
         ttk.Button(files, text="本节文献清单", command=lambda: self._open_path(self._stage4_section_dir() / "01_inputs" / f"SECTION_{self.vars['step07_section'].get().strip()}_selection.csv")).pack(side="left")
         ttk.Button(files, text="A 文献分析", command=lambda: self._open_path(self._stage4_section_dir() / "03_outputs" / "07_section_literature_analysis.md")).pack(side="left", padx=(10, 0))
         ttk.Button(files, text="B 段落大纲", command=lambda: self._open_path(self._stage4_section_dir() / "03_outputs" / "08_paragraph_outline.md")).pack(side="left", padx=(10, 0))
         ttk.Button(files, text="C 章节初稿", command=lambda: self._open_path(self._stage4_section_dir() / "03_outputs" / "09_section_draft.md")).pack(side="left", padx=(10, 0))
         ttk.Button(files, text="完成报告", command=lambda: self._open_path(self._stage4_section_dir() / "03_outputs" / "09_section_completion_report.md")).pack(side="left", padx=(10, 0))
 
-        audit = ttk.Frame(card, style="Card.TFrame"); audit.pack(fill="x", pady=(0, 12))
+        audit = ttk.Frame(card, style="Card.TFrame"); audit.pack(fill="x", pady=(0, 8))
         ttk.Button(audit, text="证据缺口", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "evidence_gap_register.csv")).pack(side="left")
         ttk.Button(audit, text="补文献记录", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "supplement_candidate_register.csv")).pack(side="left", padx=(10, 0))
         ttk.Button(audit, text="全文请求记录", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "fulltext_request_register.csv")).pack(side="left", padx=(10, 0))
@@ -566,22 +649,8 @@ class ReviewFlowApp(tk.Tk):
         ttk.Button(audit, text="本地AI待办", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "LOCAL_AI_TODO.md")).pack(side="left", padx=(10, 0))
         ttk.Button(audit, text="Zotero 写回计划", command=lambda: self._open_path(self._stage4_section_dir() / "06_zotero_writeback" / "zotero_stage4_writeback_plan.jsonl")).pack(side="left", padx=(10, 0))
 
-        checklist = tk.Label(
-            card,
-            text="Step 11 人工审查：1）具体事实是否都有 [REXXX] / [SUPP:DOI]；2）是否还有 unresolved evidence gap；3）是否还有全文请求没处理；4）线上补文献是否都已同步或拒绝；5）段落是否是论点整合，而不是文献堆砌。",
-            bg="#F9FAFB",
-            fg=TEXT,
-            font=("Microsoft YaHei UI", 10),
-            wraplength=900,
-            justify="left",
-            anchor="w",
-            padx=12,
-            pady=10,
-        )
-        checklist.pack(fill="x", pady=(6, 10))
-
-        ttk.Label(card, text="本节审查日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
-        self.log_stage4_review = self._log_box(card, height=9)
+        ttk.Label(card, text="本节审查日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(6, 4))
+        self.log_stage4_review = self._log_box(card, height=5)
         self._load_stage4_review_snapshot()
 
     def _render_step07_legacy_tab(self, parent: ttk.Frame) -> None:
@@ -651,7 +720,7 @@ class ReviewFlowApp(tk.Tk):
         ttk.Button(actions, text="生成补文献入库提议", command=self._step07_propose_ingest).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="生成补全文计划", style="Primary.TButton", command=self._step07_propose_fulltext).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="扫描 queue", command=self._step07_scan_queue).pack(side="left", padx=(10, 0))
-        ttk.Button(actions, text="执行计划", command=lambda: self._step07_execute_queue_plan(auto_apply=False, prefer_browser=True)).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="仅下载/生成 bundle", command=lambda: self._step07_execute_queue_plan(auto_apply=False, prefer_browser=True)).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开当前 DOI", command=self._step07_browser_session_open_current_doi).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="执行并自动挂回 Zotero", style="Primary.TButton", command=lambda: self._step07_execute_queue_plan(auto_apply=True, prefer_browser=True)).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开 queue", command=lambda: self._open_path(self.vars["step07_queue_root"].get())).pack(side="left", padx=(10, 0))
@@ -1470,15 +1539,251 @@ STEP06_FULL_RESULT.csv
         prefix = section_prefix(section)
         return self._stage4_section_dir() / "02_ai_prompts" / f"{prefix}_{marker}.md"
 
+    def _stage4_todo_csv_path(self) -> Path:
+        return self._stage4_section_dir() / "05_audit" / "evidence_closure_todo_register.csv"
+
+    def _read_stage4_evidence_todo_rows(self) -> list[dict[str, str]]:
+        path = self._stage4_todo_csv_path()
+        if not path.exists():
+            return []
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as f:
+                return [dict(row) for row in csv.DictReader(f)]
+        except Exception as exc:
+            self._append_log(self.log_stage4_review if hasattr(self, "log_stage4_review") else None, f"读取证据闭环待办表失败：{exc}")
+            return []
+
+    def _stage4_todo_is_open(self, row: dict[str, str]) -> bool:
+        status = (row.get("status") or "").strip().lower()
+        return status not in {"resolved", "closed", "done", "synced", "applied", "closed_rejected_or_deferred", "rejected", "deferred", "duplicate"}
+
+    def _stage4_todo_table_row_values(self, row: dict[str, str]) -> tuple[str, ...]:
+        return (
+            row.get("status", ""),
+            row.get("task_type", ""),
+            row.get("paragraph_id", ""),
+            row.get("target_ref_or_doi", ""),
+            row.get("title", ""),
+            row.get("required_path", ""),
+            row.get("blocking_level", ""),
+            row.get("next_action", ""),
+        )
+
+    def _load_stage4_evidence_todo_table(self) -> None:
+        if not hasattr(self, "stage4_todo_table"):
+            return
+        rows = self._read_stage4_evidence_todo_rows()
+        open_only = bool(self.vars.get("step07_stage4_todo_open_only") and self.vars["step07_stage4_todo_open_only"].get())
+        if open_only:
+            rows = [row for row in rows if self._stage4_todo_is_open(row)]
+        rows.sort(key=lambda r: (not self._stage4_todo_is_open(r), r.get("blocking_level", ""), r.get("task_type", ""), r.get("task_id", "")))
+        self.stage4_evidence_todo_rows = rows
+        for item in self.stage4_todo_table.get_children():
+            self.stage4_todo_table.delete(item)
+        for idx, row in enumerate(rows[:500]):
+            iid = f"todo-{idx}"
+            self.stage4_todo_table.insert("", "end", iid=iid, values=self._stage4_todo_table_row_values(row))
+        if hasattr(self, "stage4_todo_detail"):
+            if rows:
+                self.stage4_todo_detail.configure(text=f"已载入 {len(rows)} 条证据闭环待办。选中一条后，可人工补 PDF、登记文献同步、复制给本地 AI 或打开源表。")
+            else:
+                self.stage4_todo_detail.configure(text="当前没有未完成证据闭环待办。若刚合并线上包，请先刷新本节进度；若显示全部，也可查看已核销项。")
+
+    def _selected_stage4_todo_row(self) -> dict[str, str] | None:
+        if not hasattr(self, "stage4_todo_table"):
+            return None
+        selection = self.stage4_todo_table.selection()
+        if not selection:
+            messagebox.showwarning("未选择待办", "请先在证据闭环待办表中选中一条任务。")
+            return None
+        iid = selection[0]
+        try:
+            idx = int(iid.split("-", 1)[1])
+            return getattr(self, "stage4_evidence_todo_rows", [])[idx]
+        except Exception:
+            return None
+
+    def _update_stage4_todo_detail(self) -> None:
+        if not hasattr(self, "stage4_todo_detail"):
+            return
+        selection = self.stage4_todo_table.selection() if hasattr(self, "stage4_todo_table") else []
+        if not selection:
+            return
+        row = self._selected_stage4_todo_row()
+        if not row:
+            return
+        text = (
+            f"任务：{row.get('task_id', '')}\n"
+            f"状态：{row.get('status', '')}；证据状态：{row.get('evidence_state', '')}\n"
+            f"下一步：{row.get('next_action', '')}\n"
+            f"人工说明：{row.get('manual_instruction', '')}\n"
+            f"源表：{row.get('source_file', '')}；source_key：{row.get('source_key', '')}；plan：{row.get('related_plan_id', '')}"
+        )
+        self.stage4_todo_detail.configure(text=text)
+
+    def _open_selected_stage4_todo_source(self) -> None:
+        row = self._selected_stage4_todo_row()
+        if not row:
+            return
+        source_file = (row.get("source_file") or "").strip()
+        if not source_file:
+            messagebox.showinfo("没有源表", "这条待办没有 source_file 字段。")
+            return
+        self._open_path(self._stage4_section_dir() / source_file)
+
+    def _copy_selected_stage4_todo_for_ai(self) -> None:
+        row = self._selected_stage4_todo_row()
+        if not row:
+            return
+        text = f"""请处理这个 ReviewFlow Stage4 Step 8 单条证据闭环待办。
+
+先确认：你运行在用户身边 Mac，但项目 root / Zotero / MCP 在远端 Mac。不得在本机写项目副本；所有写回只能通过远端 MCP 的 stage4_* 工具进入 REVIEWFLOW_STAGE4_ROOT。Step 8 只做证据闭环，不写 09 段落或 section draft。
+
+待办字段：
+- task_id: {row.get('task_id', '')}
+- task_type: {row.get('task_type', '')}
+- paragraph_id: {row.get('paragraph_id', '')}
+- target_ref_or_doi: {row.get('target_ref_or_doi', '')}
+- title: {row.get('title', '')}
+- source_register: {row.get('source_register', '')}
+- source_key: {row.get('source_key', '')}
+- required_path: {row.get('required_path', '')}
+- blocking_level: {row.get('blocking_level', '')}
+- status: {row.get('status', '')}
+- evidence_state: {row.get('evidence_state', '')}
+- related_plan_id: {row.get('related_plan_id', '')}
+- next_action: {row.get('next_action', '')}
+- manual_instruction: {row.get('manual_instruction', '')}
+- source_file: {row.get('source_file', '')}
+
+执行顺序：
+1. 调用 stage4_get_workspace(section=当前section)、stage4_read_context(section=当前section)，核对远端 workspace。
+2. 读取 evidence_closure_todo_register.csv，但不要直接编辑它；应更新 source_register 或调用专用 MCP 工具，然后 stage4_refresh_progress。只处理未闭环状态：open/pending/queued/queued_for_watcher/waiting_for_watcher/manual_pdf_attached_needs_ai_read/local_ai_read_required/browser_login_needed/waiting_for_human_browser_login/failed_needs_manual_supply/manual_zotero_sync_needed/manual_zotero_synced_needs_verification。resolved/rejected/deferred 只记录。
+3. 对 failed_needs_manual_supply：只有用户已人工补 PDF、登记 Zotero 同步，或 todo 给出新的 MCP-readable path / Zotero key 时才继续核销；否则保留人工待办。
+4. 若有 related_plan_id，先查 plan 状态；已 applied/synced 只刷新核销，pending 且 MCP 支持时再 execute_library_ops_plan(auto_apply_zotero=true)，failed 写 failure_reason 和人工说明。
+5. 按 task_type 执行：
+   - supplement_zotero_sync_or_decision：DOI/title 查重 → Zotero/Scopus/ScienceDirect 核实 → 验证是否研究型论文 → duplicate/reject/defer 用 stage4_upsert_audit_row；adopt 用 stage4_accept_supplement_for_draft；已人工/watcher 同步 Zotero 时先验证 Zotero key/DOI/章节标签/AI章节分类记录，能验证才 stage4_mark_supplement_manually_synced，否则保留 manual_zotero_synced_needs_verification。
+   - research_article_type_validation：用 metadata/abstract/source type 核实 publication_type/study_type；非研究型 core/direct 文献必须降级、替换、defer 或 reject。
+   - fulltext_fetch_or_read：Zotero PDF/text first → resolve_fulltext_path(create_fetch_plan=true) 检查 direct/OA/Unpaywall/Crossref/browser candidates/plan_id → ScienceDirect/Elsevier/10.1016 必须 sciencedirect_fulltext_by_doi 或 API/direct/queue 优先，不先 browser → 非 Elsevier 先 direct/OA/Crossref/queue，再 browser fallback → 只有实际读取正文 PDF/fulltext 且确认不是 SI/ESI/MMC 后才 stage4_mark_fulltext_used；失败写 failed_needs_manual_supply/browser_login_needed/manual_instruction。
+   - evidence_gap_resolution：回看 A/B；按 workspace 配置 min_refs_per_paragraph、B 大纲 supporting_refs 和人工标准判断，不要为凑数引入边界外文献；证据足够则 upsert evidence_gap_register=resolved；仍缺则创建 supplement/fulltext 任务或标 waiting/defer/write_with_caveat。
+   - online_todo_need_local_fulltext：按全文任务处理，全文已读并 mark used 后才能 resolved。
+   - online_todo_need_local_zotero_sync：按补文献同步处理，Zotero 入库/标签/AI章节分类记录完成并可验证后才能 resolved。
+   - zotero_writeback_plan：先查 related_plan_id 状态；已完成只刷新，pending 才 execute_library_ops_plan(auto_apply_zotero=true)，failed 写人工说明；不能直接改 JSONL 冒充完成。
+6. 完成或转 pending 后先调用 stage4_refresh_progress；读取刷新后的 evidence_closure_todo_register/evidence_closure，必要时写 STEP8_EVIDENCE_RESOLUTION_REPORT.md，再调用 stage4_refresh_progress，并根据最后一次 evidence_closure 汇报 status、evidence_pending_total、remaining_actions、manual_fulltext_supply_needed。
+
+完成定义：supplement 需 duplicate/rejected/deferred 或 synced/manual_zotero_synced 且 Zotero 标签/AI章节分类记录可验证；fulltext 必须读到正文并 stage4_mark_fulltext_used；online_todo 只有其指向的真实任务完成后才可 resolved。工具名以当前远端 MCP 实际暴露为准，不存在的工具不要伪造调用结果。
+"""
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        messagebox.showinfo("已复制", "已复制选中待办给本地 AI。")
+
+    def _stage4_register_manual_pdf_from_selected_todo(self) -> None:
+        row = self._selected_stage4_todo_row()
+        if not row:
+            return
+        task_text = " ".join([row.get("task_type", ""), row.get("required_path", ""), row.get("source_register", ""), row.get("next_action", "")]).lower()
+        if "fulltext" not in task_text and "pdf" not in task_text:
+            if not messagebox.askyesno("确认人工补 PDF", "选中任务看起来不是全文/PDF 任务。仍要登记人工补 PDF 吗？"):
+                return
+        pdf = filedialog.askopenfilename(
+            title="选择已经人工补充/准备挂回 Zotero 的正文 PDF",
+            filetypes=(("PDF", "*.pdf"), ("All files", "*.*")),
+        )
+        if not pdf:
+            return
+        workspace = self._stage4_section_dir()
+        target = (row.get("target_ref_or_doi") or "").strip()
+        doi = target if target.lower().startswith("10.") or "/" in target else ""
+        zotero_key = "" if doi else target
+        def run() -> None:
+            payload = register_stage4_manual_fulltext_pdf(
+                workspace,
+                pdf_path=pdf,
+                request_id=row.get("source_key") or row.get("task_id") or "",
+                ref_or_doi=doi or target,
+                zotero_key=zotero_key,
+                title=row.get("title", ""),
+                paragraph_id=row.get("paragraph_id", ""),
+                library_ops_plan_id=row.get("related_plan_id", ""),
+                attach_report=f"registered_from_gui:{Path(pdf).name}",
+            )
+            progress = payload.get("progress") or {}
+            self._append_log(self.log_stage4_review if hasattr(self, "log_stage4_review") else None, f"已登记人工 PDF：{payload.get('request_id')}；状态：{payload.get('status')}")
+            self._update_stage4_review_widgets(progress)
+            self._load_stage4_evidence_todo_table()
+        self._safe(self.log_stage4_review if hasattr(self, "log_stage4_review") else None, run)
+
+    def _stage4_register_manual_supplement_sync_from_selected_todo(self) -> None:
+        row = self._selected_stage4_todo_row()
+        if not row:
+            return
+        task_text = " ".join([row.get("task_type", ""), row.get("required_path", ""), row.get("source_register", ""), row.get("next_action", "")]).lower()
+        if "supplement" not in task_text and "zotero" not in task_text and "文献" not in task_text:
+            if not messagebox.askyesno("确认登记文献同步", "选中任务看起来不是补文献/Zotero 同步任务。仍要登记文献已同步吗？"):
+                return
+        target = (row.get("target_ref_or_doi") or "").strip()
+        doi_initial = target if target.lower().startswith("10.") or (target.count("/") == 1 and any(ch.isdigit() for ch in target)) else ""
+        zotero_initial = "" if doi_initial else target
+        zotero_key = simpledialog.askstring("Zotero Key", "请输入远端 Zotero 条目 key（可留空，但建议填写）：", initialvalue=zotero_initial, parent=self)
+        if zotero_key is None:
+            return
+        note = simpledialog.askstring("同步说明", "请确认已在远端 Zotero 去重/入库/打章节标签/写 AI章节分类记录。可填写说明：", initialvalue="已在远端 Zotero 手动同步、打章节标签和 AI章节分类记录。", parent=self)
+        if note is None:
+            return
+        workspace = self._stage4_section_dir()
+        def run() -> None:
+            payload = register_stage4_manual_supplement_sync(
+                workspace,
+                candidate_id=row.get("source_key") or row.get("task_id") or "",
+                doi=doi_initial,
+                zotero_key=zotero_key.strip(),
+                title=row.get("title", ""),
+                paragraph_id=row.get("paragraph_id", ""),
+                sync_note=note.strip(),
+                human_reviewer="gui_manual",
+            )
+            progress = payload.get("progress") or {}
+            self._append_log(self.log_stage4_review if hasattr(self, "log_stage4_review") else None, f"已登记人工同步文献：{payload.get('candidate_id')}；状态：{payload.get('status')}")
+            self._update_stage4_review_widgets(progress)
+            self._load_stage4_evidence_todo_table()
+        self._safe(self.log_stage4_review if hasattr(self, "log_stage4_review") else None, run)
+
+    def _update_stage4_review_widgets(self, progress: dict) -> None:
+        if hasattr(self, "stage4_queue_status"):
+            self.stage4_queue_status.configure(
+                text=self._format_stage4_queue_summary(progress),
+                fg=(WARNING if (progress.get("queues") or {}).get("needs_attention") else SUCCESS),
+                bg=("#FFF7ED" if (progress.get("queues") or {}).get("needs_attention") else "#ECFDF5"),
+            )
+        if hasattr(self, "stage4_dashboard_status"):
+            dashboard = progress.get("dashboard") or {}
+            has_attention = dashboard.get("attention_level") in {"blocked", "review"}
+            self.stage4_dashboard_status.configure(
+                text=self._format_stage4_dashboard_summary(progress),
+                fg=(WARNING if has_attention else SUCCESS),
+                bg=("#EFF6FF" if has_attention else "#ECFDF5"),
+            )
+
     def _format_stage4_queue_summary(self, progress: dict) -> str:
         queues = progress.get("queues") or {}
         if not queues:
             return "待办摘要：暂无 queue 信息；请先刷新本节进度。"
-        pending = queues.get("pending_work") or {}
-        lines = ["待办摘要：" + str(queues.get("attention_text", ""))]
-        lines.append("证据使用规则：proposed/pending 只是待办；只有 fetched、accepted_for_draft、used_in_current_draft 或 synced/applied 才能作为本轮正文证据。")
-        for key, value in pending.items():
-            lines.append(f"- {key}: {value}")
+        et = queues.get("evidence_closure_todos") or {}
+        lines = [
+            "证据闭环待办表："
+            f"open {et.get('open', 0)} / total {et.get('total', 0)}；"
+            f"manual {et.get('manual_path_open', 0)}；"
+            f"watcher {et.get('watcher_path_open', 0)}；"
+            f"local AI {et.get('local_ai_path_open', 0)}。",
+            f"文件：{et.get('file', '05_audit/evidence_closure_todo_register.csv')}",
+            "规则：Step 8 只关闭证据闭环待办；proposed/pending/ONLINE_SUPP 不能作为最终正文证据。",
+        ]
+        top_open = et.get("top_open") or []
+        for row in top_open[:5]:
+            target = row.get("target_ref_or_doi") or row.get("title") or row.get("task_id")
+            lines.append(f"- {row.get('task_type')}: {target} · {row.get('required_path')} · {row.get('next_action')}")
+        if not top_open and not int(et.get('open', 0) or 0):
+            lines.append("当前证据闭环待办表没有 open 项；可进入 Step 9 前仍需人工终审。")
         return "\n".join(lines)
 
     def _format_stage4_dashboard_summary(self, progress: dict) -> str:
@@ -1532,6 +1837,7 @@ STEP06_FULL_RESULT.csv
                 fg=(WARNING if has_attention else SUCCESS),
                 bg=("#EFF6FF" if has_attention else "#ECFDF5"),
             )
+        self._load_stage4_evidence_todo_table()
 
     def _refresh_stage4_summary(self) -> None:
         if not hasattr(self, "stage4_status"):
@@ -1557,7 +1863,7 @@ STEP06_FULL_RESULT.csv
             )
         else:
             msg = "等待生成当前章节工作区。请先完成 06，并选择 step06_ai_classification_merged.csv。"
-            self.stage4_status.configure(text=msg)
+        self.stage4_status.configure(text=msg)
 
     def _generate_stage4_workspace(self) -> None:
         def run() -> None:
@@ -1654,6 +1960,7 @@ STEP06_FULL_RESULT.csv
                     fg=(WARNING if has_attention else SUCCESS),
                     bg=("#EFF6FF" if has_attention else "#ECFDF5"),
                 )
+            self._load_stage4_evidence_todo_table()
             self._refresh_stage4_summary()
         self._safe(self.log_stage4_prompts if hasattr(self, "log_stage4_prompts") else None, run)
 
@@ -1712,6 +2019,7 @@ STEP06_FULL_RESULT.csv
             if hasattr(self, "stage4_queue_status"):
                 queue_summary = self._format_stage4_queue_summary(result.progress)
                 self.stage4_queue_status.configure(text=queue_summary, fg=(WARNING if (result.progress.get("queues") or {}).get("needs_attention") else SUCCESS), bg=("#FFF7ED" if (result.progress.get("queues") or {}).get("needs_attention") else "#ECFDF5"))
+            self._load_stage4_evidence_todo_table()
             self._refresh_stage4_summary()
         self._safe(self.log_stage4_prompts if hasattr(self, "log_stage4_prompts") else None, run)
 

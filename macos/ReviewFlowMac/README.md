@@ -71,9 +71,10 @@ portable app 会把这些内容打进 bundle：
 Contents/MacOS/ReviewFlowMac
 Contents/Resources/reviewflow-backend/
 Contents/Resources/reviewflow-backend/reviewflow-python/
+Contents/Resources/ms-playwright/
 ```
 
-默认的 portable build 会使用 `uv` 在 app 内安装一份独立 Python runtime，再把 ReviewFlow 后端依赖装入这个 runtime。这样目标 Mac 不需要预先安装项目源码或 Python 虚拟环境。若只是本机开发调试，可显式使用普通 venv：
+默认的 portable build 会使用 `uv` 在 app 内安装一份独立 Python runtime，再把 ReviewFlow 后端依赖和 Playwright Chromium 装入 bundle。这样目标 Mac 不需要预先安装项目源码、Python 虚拟环境或 Playwright 浏览器。若只是本机开发调试，可显式使用普通 venv：
 
 ```bash
 scripts/build_macos_app.sh --portable --python-runtime venv --configuration release
@@ -81,15 +82,17 @@ scripts/build_macos_app.sh --portable --python-runtime venv --configuration rele
 
 敏感与本地内容不会被打包：`~/.reviewflow/.env.local`、`~/.reviewflow/.reviewflow-playwright`、`config.yaml`、`runs/`、Zotero 数据库、cookies、下载 PDF。首次在新机器上运行时，用户仍需要配置自己的工作目录、`~/.reviewflow/.env.local`、Zotero 7 和机构访问环境。
 
-如果需要把 Playwright Chromium 也放进 app，用：
+如果临时需要做一个小体积包、并接受 browser fallback 依赖机器上另装的 Playwright 浏览器，可用：
 
 ```bash
-scripts/build_macos_app.sh --portable --with-playwright-browsers --configuration release
+scripts/build_macos_app.sh --portable --without-playwright-browsers --configuration release
 ```
 
-这是推荐的发布打包命令。脚本会把当前 `src/reviewflow` 后端打进 bundle，因此 Stage4 的 `stage4_*` MCP 文件写回工具也会随 app 一起打包；portable build 结束前会 smoke test `reviewflow.step07.cli`、`reviewflow.mcp.research_gateway` 和 `reviewflow.library_ops.cli`。
+推荐的发布打包命令仍是 `scripts/build_macos_app.sh --portable --configuration release`。脚本会把当前 `src/reviewflow` 后端打进 bundle，因此 Stage4 的 `stage4_*` MCP 文件写回工具也会随 app 一起打包；portable build 结束前会 smoke test `reviewflow.step07.cli`、`reviewflow.mcp.research_gateway`、`reviewflow.library_ops.cli` 和 bundled Chromium 路径。
 
 ## 当前接入的功能
+
+Stage4 的“人工审查”页会在合并线上 AI 输出并刷新进度后，直接显示 `05_audit/evidence_closure_todo_register.csv`。全文待办可以直接点“补PDF”，app 会校验该文件不是 Supporting Information / Supplementary Material / ESI / MMC，再通过 Zotero 本地 JS 挂回对应条目，并把 `fulltext_request_register.csv` 更新为 `manual_pdf_attached_needs_ai_read`。补文献/Zotero 同步待办可以点“同步文献”，用于登记用户已经在远端 Zotero 去重、入库、打章节标签并写入 `AI章节分类记录`。这些入口最终都刷新并核销同一张证据闭环待办表；PDF 到位只表示等待本地 AI 读取 Zotero PDF text，仍需调用 `stage4_mark_fulltext_used` 后才真正闭环。
 
 已接入 Step 06 `section_classification`：
 

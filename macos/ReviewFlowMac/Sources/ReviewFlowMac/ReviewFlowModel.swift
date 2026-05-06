@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct SectionClassificationSettings: Codable {
     var projectRoot: String = FileManager.default.currentDirectoryPath
@@ -76,10 +77,40 @@ struct MCPSettings: Codable {
     var localTransport: String = "sse"
     var localHost: String = "127.0.0.1"
     var localPort: String = "8020"
-    var remoteTransport: String = "sse"
-    var remoteHost: String = "10.77.0.2"
+    var remoteTransport: String = "streamable-http"
+    var remoteHost: String = "127.0.0.1"
     var remotePort: String = "8021"
-    var remotePublicURL: String = "https://mcp.cayflower.top/sse/"
+    var remotePublicURL: String = "https://mcp.cayflower.top/mcp"
+    var remoteSSHTunnelEnabled: Bool = true
+    var remoteSSHTunnelHost: String = "dmit"
+    var remoteSSHTunnelBindHost: String = "127.0.0.1"
+    var remoteSSHTunnelBindPort: String = "18021"
+
+    enum CodingKeys: String, CodingKey {
+        case localEnabled, remoteEnabled, localTransport, localHost, localPort
+        case remoteTransport, remoteHost, remotePort, remotePublicURL
+        case remoteSSHTunnelEnabled, remoteSSHTunnelHost, remoteSSHTunnelBindHost, remoteSSHTunnelBindPort
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let defaults = MCPSettings()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        localEnabled = try c.decodeIfPresent(Bool.self, forKey: .localEnabled) ?? defaults.localEnabled
+        remoteEnabled = try c.decodeIfPresent(Bool.self, forKey: .remoteEnabled) ?? defaults.remoteEnabled
+        localTransport = try c.decodeIfPresent(String.self, forKey: .localTransport) ?? defaults.localTransport
+        localHost = try c.decodeIfPresent(String.self, forKey: .localHost) ?? defaults.localHost
+        localPort = try c.decodeIfPresent(String.self, forKey: .localPort) ?? defaults.localPort
+        remoteTransport = try c.decodeIfPresent(String.self, forKey: .remoteTransport) ?? defaults.remoteTransport
+        remoteHost = try c.decodeIfPresent(String.self, forKey: .remoteHost) ?? defaults.remoteHost
+        remotePort = try c.decodeIfPresent(String.self, forKey: .remotePort) ?? defaults.remotePort
+        remotePublicURL = try c.decodeIfPresent(String.self, forKey: .remotePublicURL) ?? defaults.remotePublicURL
+        remoteSSHTunnelEnabled = try c.decodeIfPresent(Bool.self, forKey: .remoteSSHTunnelEnabled) ?? defaults.remoteSSHTunnelEnabled
+        remoteSSHTunnelHost = try c.decodeIfPresent(String.self, forKey: .remoteSSHTunnelHost) ?? defaults.remoteSSHTunnelHost
+        remoteSSHTunnelBindHost = try c.decodeIfPresent(String.self, forKey: .remoteSSHTunnelBindHost) ?? defaults.remoteSSHTunnelBindHost
+        remoteSSHTunnelBindPort = try c.decodeIfPresent(String.self, forKey: .remoteSSHTunnelBindPort) ?? defaults.remoteSSHTunnelBindPort
+    }
 
     static func defaultPath(for transport: String) -> String {
         transport == "streamable-http" ? "/mcp" : "/sse/"
@@ -146,7 +177,7 @@ struct LibraryOpsWatcherSettings: Codable {
     var interval: String = "5"
     var limit: String = "10"
     var autoApplyZotero: Bool = true
-    var ignoreExisting: Bool = true
+    var ignoreExisting: Bool = false
     var allowBrowserFallback: Bool = true
     var allowMissingTargetCollection: Bool = false
 }
@@ -200,6 +231,75 @@ struct RemoteProjectSyncSettings: Codable {
     var localProjectDir: String = ""
     var mirrorDelete: Bool = false
     var lastStatus: String = "尚未同步。"
+}
+
+struct Stage4EvidenceTodo: Identifiable, Equatable {
+    enum Kind: String {
+        case fulltext = "全文"
+        case supplement = "补文献"
+        case onlineTodo = "线上待办"
+        case evidenceGap = "证据缺口"
+        case zoteroWriteback = "Zotero写回"
+    }
+
+    var id: String
+    var kind: Kind
+    var title: String
+    var detail: String
+    var status: String
+    var paragraphID: String
+    var refOrDoi: String
+    var zoteroKey: String
+    var requestID: String
+    var planID: String
+    var sourceFile: String
+    var actionHint: String
+    var canAttachPDF: Bool
+    var isBlocking: Bool
+    var sourceKey: String = ""
+    var manualInstruction: String = ""
+    var canManualSync: Bool = false
+    var primaryAction: String = ""
+
+    var isOpen: Bool {
+        let status = Self.normalized(status)
+        if status.isEmpty || status == "template" { return false }
+        if Self.isOpenStatus(status) { return true }
+        if ["resolved", "closed", "done", "synced", "applied", "closed_rejected_or_deferred", "rejected", "duplicate", "deferred", "not_needed"].contains(status) {
+            return false
+        }
+        return !["resolved", "closed", "synced", "applied", "reject", "duplicate", "defer", "not_needed"].contains { status.contains($0) }
+    }
+
+    private static func isOpenStatus(_ status: String) -> Bool {
+        let openStatuses: Set<String> = [
+            "open", "pending", "queued", "queued_for_watcher", "waiting_for_watcher",
+            "manual_pdf_attached_needs_ai_read", "local_ai_read_required",
+            "browser_login_needed", "waiting_for_human_browser_login",
+            "failed_needs_manual_supply", "manual_zotero_sync_needed",
+            "manual_zotero_synced_needs_verification", "fetched_needs_ai_read",
+            "ai_read_required"
+        ]
+        if openStatuses.contains(status) { return true }
+        return [
+            "needs_ai_read",
+            "ai_read_required",
+            "needs_verification",
+            "manual_zotero_sync_needed",
+            "failed_needs_manual_supply",
+            "browser_login_needed",
+            "waiting_for",
+            "queued",
+            "pending"
+        ].contains { status.contains($0) }
+    }
+
+    private static func normalized(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "-", with: "_")
+    }
 }
 
 enum ProjectSyncDirection: Equatable {
@@ -303,8 +403,17 @@ final class ReviewFlowModel: ObservableObject {
     @Published var zoteroSyncStatus: String = "尚未运行 Zotero Web API 预演或同步。"
     @Published var stage4QueueStatus: String = "待办摘要：请点击刷新本节进度。"
     @Published var stage4DashboardStatus: String = "Dashboard：请点击刷新本节进度。"
+    @Published var stage4EvidenceClosureStatus: String = "证据闭环：请先刷新本节进度。"
+    @Published var stage4EvidenceTodos: [Stage4EvidenceTodo] = []
+    @Published var stage4ShowOpenTodosOnly: Bool = true {
+        didSet {
+            guard oldValue != stage4ShowOpenTodosOnly else { return }
+            stage4EvidenceTodos = loadStage4EvidenceTodos()
+        }
+    }
     @Published var localMCPStatus: String = "未启动"
     @Published var remoteMCPStatus: String = "未启动"
+    @Published var remoteSSHTunnelStatus: String = "未启动"
 
     private var localMCPProcess: Process?
     private var localMCPStdout: Pipe?
@@ -312,6 +421,9 @@ final class ReviewFlowModel: ObservableObject {
     private var remoteMCPProcess: Process?
     private var remoteMCPStdout: Pipe?
     private var remoteMCPStderr: Pipe?
+    private var remoteSSHTunnelProcess: Process?
+    private var remoteSSHTunnelStdout: Pipe?
+    private var remoteSSHTunnelStderr: Pipe?
     private var watcherProcess: Process?
     private var watcherStdout: Pipe?
     private var watcherStderr: Pipe?
@@ -359,10 +471,30 @@ final class ReviewFlowModel: ObservableObject {
             material.outlinePath = "runs/demo_step10/outline.md"
         }
         fulltext.migrateLegacyPaths()
+        let migratedRemoteMCP = migrateRemoteMCPReverseTunnelDefaults()
         mcp.remotePublicURL = MCPSettings.normalizedPublicURL(mcp.remotePublicURL, transport: mcp.remoteTransport)
         appendLog("ReviewFlow Mac 已启动。项目目录：\(root)")
         appendLog("机器级环境文件：\(Self.sharedEnvLocalPath())；浏览器 profile 默认：\(FulltextBrowserSettings.defaultBrowserProfileDir())。")
-        appendLog("Research MCP 默认：local=\(mcp.localHost):\(mcp.localPort)，remote=\(mcp.remoteHost):\(mcp.remotePort)")
+        appendLog("Research MCP 默认：local=\(mcp.localHost):\(mcp.localPort)，remote=\(mcp.remoteHost):\(mcp.remotePort)，ssh-reverse=\(mcp.remoteSSHTunnelHost) \(mcp.remoteSSHTunnelBindHost):\(mcp.remoteSSHTunnelBindPort)")
+        if migratedRemoteMCP {
+            appendLog("已将远程 MCP 默认网络从 WireGuard 迁移为 SSH 反向隧道。")
+            savePersistedSettings(showLog: false)
+        }
+    }
+
+    private func migrateRemoteMCPReverseTunnelDefaults() -> Bool {
+        var changed = false
+        if mcp.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines) == "10.77.0.2" {
+            mcp.remoteHost = "127.0.0.1"
+            changed = true
+        }
+        if mcp.remoteTransport == "sse",
+           mcp.remotePublicURL.trimmingCharacters(in: .whitespacesAndNewlines) == "https://mcp.cayflower.top/sse/" {
+            mcp.remoteTransport = "streamable-http"
+            mcp.remotePublicURL = "https://mcp.cayflower.top/mcp"
+            changed = true
+        }
+        return changed
     }
 
     func savePersistedSettings(showLog: Bool = true) {
@@ -897,6 +1029,8 @@ STEP06_FULL_RESULT.csv
               let queues = obj["queues"] as? [String: Any] else {
             stage4QueueStatus = "待办摘要：暂无 queue 信息；请先刷新本节进度。"
             stage4DashboardStatus = "Dashboard：暂无解析结果；请先刷新本节进度。"
+            stage4EvidenceClosureStatus = "证据闭环：暂无解析结果；请先刷新本节进度。"
+            stage4EvidenceTodos = []
             return
         }
         let text = (queues["attention_text"] as? String) ?? "暂无待办摘要。"
@@ -919,6 +1053,21 @@ STEP06_FULL_RESULT.csv
         lines.append("规则：proposed/pending 只是待办；只有 fetched、accepted_for_draft、used_in_current_draft 或 synced/applied 才能作为本轮正文证据。")
         stage4QueueStatus = lines.joined(separator: "\n")
         stage4DashboardStatus = formatStage4Dashboard(obj["dashboard"] as? [String: Any])
+        stage4EvidenceClosureStatus = formatStage4EvidenceClosure(obj["evidence_closure"] as? [String: Any])
+        stage4EvidenceTodos = loadStage4EvidenceTodos()
+    }
+
+    private func formatStage4EvidenceClosure(_ closure: [String: Any]?) -> String {
+        guard let closure else {
+            return "证据闭环：暂无解析结果；请先刷新本节进度。"
+        }
+        let status = closure["status"] as? String ?? "unknown"
+        let pending = closure["evidence_pending_total"] ?? 0
+        let message = closure["message"] as? String ?? ""
+        if status == "evidence_closed" {
+            return "证据闭环：已关闭 · pending \(pending)。可以进入 Step 9，但仍需人工终审。"
+        }
+        return "证据闭环：未完成 · pending \(pending)。\(message)"
     }
 
     private func formatStage4Dashboard(_ dashboard: [String: Any]?) -> String {
@@ -950,6 +1099,304 @@ STEP06_FULL_RESULT.csv
             lines.append("下一步：\(first)")
         }
         return lines.joined(separator: "\n")
+    }
+
+    private func loadStage4EvidenceTodos() -> [Stage4EvidenceTodo] {
+        let workspace = stage4WorkspaceDir()
+        let canonicalPath = pathJoin(workspace, "05_audit/evidence_closure_todo_register.csv")
+        let hasCanonical = FileManager.default.fileExists(atPath: absolutePath(canonicalPath))
+        let canonical = loadStage4CanonicalEvidenceClosureTodos(path: canonicalPath)
+        let todos: [Stage4EvidenceTodo]
+        if hasCanonical {
+            todos = canonical
+        } else {
+            // Fallback for older workspaces before evidence_closure_todo_register.csv existed.
+            var fallback: [Stage4EvidenceTodo] = []
+            fallback.append(contentsOf: loadStage4FulltextTodos(workspace: workspace))
+            fallback.append(contentsOf: loadStage4OnlineTodos(workspace: workspace))
+            fallback.append(contentsOf: loadStage4EvidenceGapTodos(workspace: workspace))
+            fallback.append(contentsOf: loadStage4SupplementTodos(workspace: workspace))
+            fallback.append(contentsOf: loadStage4ZoteroWritebackTodos(workspace: workspace))
+            todos = fallback
+        }
+        return todos.sorted { lhs, rhs in
+            if lhs.isBlocking != rhs.isBlocking { return lhs.isBlocking && !rhs.isBlocking }
+            if lhs.kind.rawValue != rhs.kind.rawValue { return lhs.kind.rawValue < rhs.kind.rawValue }
+            return lhs.id < rhs.id
+        }
+    }
+
+    private func loadStage4CanonicalEvidenceClosureTodos(path: String) -> [Stage4EvidenceTodo] {
+        let rows = readCSVRows(path)
+        return rows.compactMap { row in
+            let status = normalizedStatus(row["status"] ?? "")
+            if status == "template" { return nil }
+            if stage4ShowOpenTodosOnly && isClosedStage4TodoStatus(status) { return nil }
+            let taskType = row["task_type"] ?? ""
+            let requiredPath = row["required_path"] ?? ""
+            let sourceFile = row["source_file"] ?? "05_audit/evidence_closure_todo_register.csv"
+            let target = row["target_ref_or_doi"] ?? ""
+            let title = row["title"] ?? ""
+            let taskID = row["task_id"] ?? (row["source_key"] ?? title + target)
+            let combined = normalizedStatus("\(taskType) \(requiredPath) \(sourceFile) \(row["ui_primary_action"] ?? "")")
+            let kind = stage4TodoKind(taskType: taskType, sourceFile: sourceFile)
+            let canPDF = normalizedStatus(row["ui_manual_pdf_enabled"] ?? "") == "yes" || combined.contains("fulltext") || combined.contains("pdf")
+            let canSync = normalizedStatus(row["ui_manual_supp_sync_enabled"] ?? "") == "yes" || combined.contains("supplement") || combined.contains("zotero_writeback") || combined.contains("zotero_sync")
+            let isDOI = target.lowercased().hasPrefix("10.") || (target.contains("/") && target.rangeOfCharacter(from: .decimalDigits) != nil)
+            return Stage4EvidenceTodo(
+                id: taskID,
+                kind: kind,
+                title: title.isEmpty ? (target.isEmpty ? taskID : target) : title,
+                detail: row["manual_instruction"] ?? "",
+                status: row["status"] ?? "",
+                paragraphID: row["paragraph_id"] ?? "",
+                refOrDoi: target,
+                zoteroKey: isDOI ? "" : target,
+                requestID: row["source_key"] ?? taskID,
+                planID: row["related_plan_id"] ?? "",
+                sourceFile: sourceFile,
+                actionHint: row["next_action"] ?? "",
+                canAttachPDF: canPDF,
+                isBlocking: normalizedStatus(row["blocking_level"] ?? "").contains("block") || combined.contains("manual_fulltext"),
+                sourceKey: row["source_key"] ?? "",
+                manualInstruction: row["manual_instruction"] ?? "",
+                canManualSync: canSync,
+                primaryAction: row["ui_primary_action"] ?? ""
+            )
+        }
+    }
+
+    private func stage4TodoKind(taskType: String, sourceFile: String) -> Stage4EvidenceTodo.Kind {
+        let combined = normalizedStatus("\(taskType) \(sourceFile)")
+        if combined.contains("fulltext") || combined.contains("pdf") { return .fulltext }
+        if combined.contains("supplement") || combined.contains("research_article") { return .supplement }
+        if combined.contains("evidence_gap") { return .evidenceGap }
+        if combined.contains("zotero") || combined.contains("writeback") { return .zoteroWriteback }
+        return .onlineTodo
+    }
+
+    private func isClosedStage4TodoStatus(_ status: String) -> Bool {
+        if isOpenStage4TodoStatus(status) { return false }
+        if ["resolved", "closed", "done", "synced", "applied", "closed_rejected_or_deferred", "rejected", "duplicate", "deferred", "not_needed"].contains(status) {
+            return true
+        }
+        return ["resolved", "closed", "synced", "applied", "reject", "duplicate", "defer", "not_needed"].contains { status.contains($0) }
+    }
+
+    private func isOpenStage4TodoStatus(_ status: String) -> Bool {
+        let normalized = status.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "-", with: "_")
+        let openStatuses: Set<String> = [
+            "open", "pending", "queued", "queued_for_watcher", "waiting_for_watcher",
+            "manual_pdf_attached_needs_ai_read", "local_ai_read_required",
+            "browser_login_needed", "waiting_for_human_browser_login",
+            "failed_needs_manual_supply", "manual_zotero_sync_needed",
+            "manual_zotero_synced_needs_verification", "fetched_needs_ai_read",
+            "ai_read_required"
+        ]
+        if openStatuses.contains(normalized) { return true }
+        return [
+            "needs_ai_read",
+            "ai_read_required",
+            "needs_verification",
+            "manual_zotero_sync_needed",
+            "failed_needs_manual_supply",
+            "browser_login_needed",
+            "waiting_for",
+            "queued",
+            "pending"
+        ].contains { normalized.contains($0) }
+    }
+
+    private func loadStage4FulltextTodos(workspace: String) -> [Stage4EvidenceTodo] {
+        let rows = readCSVRows(pathJoin(workspace, "05_audit/fulltext_request_register.csv"))
+        return rows.compactMap { row in
+            let status = normalizedStatus(row["status"] ?? "")
+            if status == "template" || status.contains("used") { return nil }
+            let used = normalizedStatus(row["used_in_current_draft"] ?? "")
+            if ["yes", "true", "used", "已用"].contains(used) { return nil }
+            let ref = row["ref_or_doi"] ?? ""
+            let title = row["title"] ?? ""
+            let rid = row["request_id"] ?? ""
+            let key = row["zotero_key"] ?? ""
+            if [ref, title, rid, key].allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { return nil }
+            let failed = status.contains("failed") || status.contains("error") || status.contains("manual_supply")
+            let attached = status.contains("manual_pdf_attached") || status.contains("fetched") || status.contains("downloaded") || status.contains("available")
+            let action = attached
+                ? "让本地 AI 读取 Zotero PDF text，确认正文后标记 used。"
+                : (failed ? "补正文 PDF 并挂回 Zotero；不能用 Supporting Information 顶替。" : "执行全文队列 / 等 watcher；也可手动补正文 PDF。")
+            return Stage4EvidenceTodo(
+                id: "fulltext:\(rid.isEmpty ? ref + key + title : rid)",
+                kind: .fulltext,
+                title: title.isEmpty ? (ref.isEmpty ? rid : ref) : title,
+                detail: row["reason"] ?? "",
+                status: row["status"] ?? "",
+                paragraphID: row["paragraph_id"] ?? "",
+                refOrDoi: ref,
+                zoteroKey: key,
+                requestID: rid,
+                planID: (row["library_ops_plan_id"] ?? "").isEmpty ? (row["plan_id"] ?? "") : (row["library_ops_plan_id"] ?? ""),
+                sourceFile: "05_audit/fulltext_request_register.csv",
+                actionHint: action,
+                canAttachPDF: true,
+                isBlocking: (row["blocking_level"] ?? "").lowercased().contains("block") || failed || !attached
+            )
+        }
+    }
+
+    private func loadStage4OnlineTodos(workspace: String) -> [Stage4EvidenceTodo] {
+        readCSVRows(pathJoin(workspace, "05_audit/online_todo_register.csv")).compactMap { row in
+            let status = normalizedStatus(row["status"] ?? "")
+            if status == "template" || isResolvedStage4Status(status) || isRejectedStage4Status(status) { return nil }
+            let target = row["target_ref_or_doi"] ?? ""
+            let title = row["title"] ?? target
+            if [target, title, row["todo_id"] ?? ""].allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { return nil }
+            return Stage4EvidenceTodo(
+                id: "online:\(row["todo_id"] ?? target + title)",
+                kind: .onlineTodo,
+                title: title.isEmpty ? target : title,
+                detail: row["reason"] ?? "",
+                status: row["status"] ?? "",
+                paragraphID: row["paragraph_id"] ?? "",
+                refOrDoi: target,
+                zoteroKey: "",
+                requestID: row["todo_id"] ?? "",
+                planID: "",
+                sourceFile: "05_audit/online_todo_register.csv",
+                actionHint: "交给本地 AI/MCP 核销；完成后刷新进度。",
+                canAttachPDF: normalizedStatus(row["todo_type"] ?? "").contains("fulltext"),
+                isBlocking: (row["blocking_level"] ?? "").lowercased().contains("block")
+            )
+        }
+    }
+
+    private func loadStage4EvidenceGapTodos(workspace: String) -> [Stage4EvidenceTodo] {
+        readCSVRows(pathJoin(workspace, "05_audit/evidence_gap_register.csv")).compactMap { row in
+            let status = normalizedStatus(row["status"] ?? "")
+            if status == "template" || isResolvedStage4Status(status) || isRejectedStage4Status(status) { return nil }
+            let claim = row["core_claim"] ?? ""
+            if claim.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+            return Stage4EvidenceTodo(
+                id: "gap:\(row["paragraph_id"] ?? ""):\(claim)",
+                kind: .evidenceGap,
+                title: claim,
+                detail: row["action_plan"] ?? row["gap_type"] ?? "",
+                status: row["status"] ?? "",
+                paragraphID: row["paragraph_id"] ?? "",
+                refOrDoi: row["current_refs"] ?? "",
+                zoteroKey: "",
+                requestID: "",
+                planID: row["plan_id"] ?? "",
+                sourceFile: "05_audit/evidence_gap_register.csv",
+                actionHint: "补足证据、补文献或让 AI 明确 reject/defer。",
+                canAttachPDF: false,
+                isBlocking: true
+            )
+        }
+    }
+
+    private func loadStage4SupplementTodos(workspace: String) -> [Stage4EvidenceTodo] {
+        readCSVRows(pathJoin(workspace, "05_audit/supplement_candidate_register.csv")).compactMap { row in
+            let status = normalizedStatus(row["status"] ?? "")
+            let decision = normalizedStatus(row["decision"] ?? "")
+            let sync = normalizedStatus(row["zotero_sync_status"] ?? "")
+            let combined = "\(status) \(decision) \(sync)"
+            if combined.contains("reject") || combined.contains("duplicate") || combined.contains("defer") || combined.contains("synced") || combined.contains("applied") { return nil }
+            let title = row["title"] ?? ""
+            let doi = row["doi"] ?? ""
+            if [title, doi, row["candidate_id"] ?? ""].allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { return nil }
+            let accepted = combined.contains("accept") || combined.contains("used")
+            return Stage4EvidenceTodo(
+                id: "supp:\(row["candidate_id"] ?? doi + title)",
+                kind: .supplement,
+                title: title.isEmpty ? doi : title,
+                detail: row["support_claim"] ?? row["why_needed"] ?? "",
+                status: row["status"] ?? row["decision"] ?? "",
+                paragraphID: row["paragraph_id"] ?? "",
+                refOrDoi: doi,
+                zoteroKey: "",
+                requestID: row["candidate_id"] ?? "",
+                planID: (row["library_ops_plan_id"] ?? "").isEmpty ? (row["zotero_plan_id"] ?? "") : (row["library_ops_plan_id"] ?? ""),
+                sourceFile: "05_audit/supplement_candidate_register.csv",
+                actionHint: accepted ? "已采用，等待/执行 Zotero 同步；启动 watcher 或检查 apply report。" : "让 AI 判定 adopt / reject / defer。",
+                canAttachPDF: accepted && normalizedStatus(row["fulltext_requirement"] ?? "").contains("required"),
+                isBlocking: normalizedStatus(row["must_fetch_before_step9"] ?? "").contains("yes") || normalizedStatus(row["blocking_level"] ?? "").contains("block")
+            )
+        }
+    }
+
+    private func loadStage4ZoteroWritebackTodos(workspace: String) -> [Stage4EvidenceTodo] {
+        let path = absolutePath(pathJoin(workspace, "06_zotero_writeback/zotero_stage4_writeback_plan.jsonl"))
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+        return text.split(whereSeparator: \.isNewline).compactMap { rawLine in
+            guard
+                let data = String(rawLine).data(using: .utf8),
+                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return nil }
+            let status = normalizedStatus(String(describing: obj["status"] ?? ""))
+            if isResolvedStage4Status(status) || isRejectedStage4Status(status) { return nil }
+            let planID = String(describing: obj["library_ops_plan_id"] ?? obj["plan_id"] ?? obj["zotero_plan_id"] ?? "")
+            let title = String(describing: obj["title"] ?? obj["doi"] ?? planID)
+            if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && planID.isEmpty { return nil }
+            return Stage4EvidenceTodo(
+                id: "writeback:\(planID.isEmpty ? title : planID)",
+                kind: .zoteroWriteback,
+                title: title,
+                detail: String(describing: obj["action"] ?? obj["reason"] ?? ""),
+                status: status,
+                paragraphID: String(describing: obj["paragraph_id"] ?? ""),
+                refOrDoi: String(describing: obj["doi"] ?? ""),
+                zoteroKey: String(describing: obj["zotero_key"] ?? ""),
+                requestID: "",
+                planID: planID,
+                sourceFile: "06_zotero_writeback/zotero_stage4_writeback_plan.jsonl",
+                actionHint: "启动 watcher 或重放 apply bundle，直到 Zotero apply report 成功。",
+                canAttachPDF: false,
+                isBlocking: true
+            )
+        }
+    }
+
+    private func readCSVRows(_ path: String) -> [[String: String]] {
+        let absolute = absolutePath(path)
+        guard let text = try? String(contentsOfFile: absolute, encoding: .utf8) else { return [] }
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        guard let headerLine = lines.first else { return [] }
+        let headers = parseCSVLine(headerLine).map { $0.replacingOccurrences(of: "\u{feff}", with: "") }
+        return lines.dropFirst().compactMap { line in
+            let values = parseCSVLine(line)
+            var row: [String: String] = [:]
+            for (index, key) in headers.enumerated() {
+                row[key] = index < values.count ? values[index] : ""
+            }
+            return row
+        }
+    }
+
+    private func normalizedStatus(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "-", with: "_")
+    }
+
+    private func isResolvedStage4Status(_ status: String) -> Bool {
+        ["resolved", "closed", "done", "fetched", "downloaded", "available", "used", "used_in_current_draft", "accepted_for_draft", "synced", "applied"].contains(status)
+            || status.contains("used")
+            || status.contains("synced")
+            || status.contains("applied")
+            || status.contains("resolved")
+    }
+
+    private func isRejectedStage4Status(_ status: String) -> Bool {
+        ["rejected", "duplicate", "deferred", "failed", "error", "not_needed"].contains(status)
+            || status.contains("reject")
+            || status.contains("duplicate")
+            || status.contains("defer")
+            || status.contains("failed")
+            || status.contains("error")
     }
 
     func copyStage4MasterPrompt() { copyStage4Prompt(marker: "AI_MASTER_PROMPT") }
@@ -1068,7 +1515,13 @@ STEP06_FULL_RESULT.csv
     }
 
     func copyRemoteMCPCommand() {
-        let text = mcpShellCommand(profile: "public", transport: mcp.remoteTransport, host: mcp.remoteHost, port: mcp.remotePort, includeWriteTokenHint: true)
+        var parts = [
+            mcpShellCommand(profile: "public", transport: mcp.remoteTransport, host: mcp.remoteHost, port: mcp.remotePort, includeWriteTokenHint: true)
+        ]
+        if mcp.remoteSSHTunnelEnabled {
+            parts.append("# 另开一个终端启动 SSH 反向隧道：\n\(remoteSSHTunnelShellCommand())")
+        }
+        let text = parts.joined(separator: "\n\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         appendLog("远程 MCP 启动命令已复制到剪贴板。")
@@ -1214,6 +1667,136 @@ STEP06_FULL_RESULT.csv
         })
     }
 
+    func chooseManualPDFForStage4Todo(_ todo: Stage4EvidenceTodo) {
+        guard todo.canAttachPDF else { return }
+        if todo.refOrDoi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && todo.zoteroKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showAlert(title: "缺少 DOI 或 ZoteroKey", message: "这个待办没有 DOI/ZoteroKey。为避免误建重复条目，请先让 AI/Zotero 补齐定位信息，或打开 CSV 人工修正。", style: .warning)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "选择正文 PDF，不要选择 Supporting Information / Supplementary Material"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.pdf]
+        panel.directoryURL = URL(fileURLWithPath: libraryOpsQueueRoot(workspaceRoot: section.projectRoot))
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        attachManualPDFForStage4Todo(todo, pdfPath: url.path)
+    }
+
+    private func attachManualPDFForStage4Todo(_ todo: Stage4EvidenceTodo, pdfPath: String) {
+        let workspace = stage4WorkspaceDir()
+        let queueRoot = libraryOpsQueueRoot(workspaceRoot: inferProjectRoot())
+        let safeID = sanitizeFilenameComponent(todo.requestID.isEmpty ? todo.refOrDoi + todo.zoteroKey : todo.requestID)
+        let reportOut = pathJoin(pathJoin(workspace, "05_audit"), "manual_pdf_attach_\(safeID).json")
+        let collection = firstNonEmpty(material.stage4TargetCollection, watcher.targetCollection, fulltext.targetCollection)
+        let tags = firstNonEmpty(fulltext.targetTags, "#\(material.targetSection),全文已补")
+        var args = [
+            "attach-pdf",
+            "--pdf", pdfPath,
+            "--queue-root", queueRoot,
+            "--target-tags", tags,
+            "--out", reportOut,
+            "--auto-apply-zotero",
+        ]
+        if !collection.isEmpty { args.append(contentsOf: ["--target-collection", collection]) }
+        if !todo.refOrDoi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--doi", todo.refOrDoi]) }
+        if !todo.zoteroKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--item-key", todo.zoteroKey]) }
+        if !todo.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--title", todo.title]) }
+        runReviewFlowCLI(args, label: "补 PDF 并挂回 Zotero", module: "reviewflow.library_ops.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            let payload = self.readJSONDict(reportOut)
+            let planID = payload["plan_id"] as? String ?? ""
+            let attachReport = payload["report_json"] as? String ?? reportOut
+            self.registerManualPDFForStage4Todo(todo, pdfPath: pdfPath, libraryOpsPlanID: planID, attachReport: attachReport)
+        })
+    }
+
+    private func registerManualPDFForStage4Todo(_ todo: Stage4EvidenceTodo, pdfPath: String, libraryOpsPlanID: String, attachReport: String) {
+        var args = [
+            "stage4-register-manual-fulltext-pdf",
+            "--workspace", stage4WorkspaceDir(),
+            "--pdf", pdfPath,
+            "--attach-report", attachReport,
+        ]
+        if !todo.requestID.isEmpty { args.append(contentsOf: ["--request-id", todo.requestID]) }
+        if !todo.refOrDoi.isEmpty { args.append(contentsOf: ["--ref-or-doi", todo.refOrDoi]) }
+        if !todo.zoteroKey.isEmpty { args.append(contentsOf: ["--zotero-key", todo.zoteroKey]) }
+        if !todo.title.isEmpty { args.append(contentsOf: ["--title", todo.title]) }
+        if !todo.paragraphID.isEmpty { args.append(contentsOf: ["--paragraph-id", todo.paragraphID]) }
+        if !libraryOpsPlanID.isEmpty { args.append(contentsOf: ["--library-ops-plan-id", libraryOpsPlanID]) }
+        runReviewFlowCLI(args, label: "登记人工 PDF 并刷新证据闭环", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            self?.loadStage4QueueStatus()
+        })
+    }
+
+    func markSupplementSyncedForStage4Todo(_ todo: Stage4EvidenceTodo) {
+        guard todo.canManualSync else { return }
+        let target = todo.refOrDoi.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDOI = target.lowercased().hasPrefix("10.") || (target.contains("/") && target.rangeOfCharacter(from: .decimalDigits) != nil)
+        if target.isEmpty && todo.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && todo.sourceKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showAlert(title: "缺少文献定位信息", message: "这条待办没有 DOI、标题或 source_key。请先打开源表补齐后再登记同步。", style: .warning)
+            return
+        }
+        var args = [
+            "stage4-register-manual-supplement-sync",
+            "--workspace", stage4WorkspaceDir(),
+            "--sync-note", "已在远端 Zotero 手动同步、去重、打章节标签并写入 AI章节分类记录。",
+            "--human-reviewer", "macos_gui_manual"
+        ]
+        let candidate = firstNonEmpty(todo.sourceKey, todo.requestID, todo.id)
+        if !candidate.isEmpty { args.append(contentsOf: ["--candidate-id", candidate]) }
+        if isDOI { args.append(contentsOf: ["--doi", target]) }
+        if !todo.zoteroKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--zotero-key", todo.zoteroKey]) }
+        if !todo.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--title", todo.title]) }
+        if !todo.paragraphID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args.append(contentsOf: ["--paragraph-id", todo.paragraphID]) }
+        runReviewFlowCLI(args, label: "登记人工文献同步并刷新证据闭环", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            self?.loadStage4QueueStatus()
+        })
+    }
+
+    func openStage4TodoSource(_ todo: Stage4EvidenceTodo) {
+        openURLFromPath(pathJoin(stage4WorkspaceDir(), todo.sourceFile))
+    }
+
+    func copyStage4TodoForAI(_ todo: Stage4EvidenceTodo) {
+        let text = """
+请处理这个 ReviewFlow Stage4 Step 8 单条证据闭环待办。
+
+先确认：本地 AI 在用户身边 Mac，项目 root/Zotero/MCP 在远端 Mac；不得在本机写项目副本。所有写回只能通过远端 stage4_* MCP 工具。Step 8 只做证据闭环，不写 09 段落或 section draft。
+
+待办字段：
+- type: \(todo.kind.rawValue)
+- title: \(todo.title)
+- paragraph_id: \(todo.paragraphID)
+- ref_or_doi: \(todo.refOrDoi)
+- zotero_key: \(todo.zoteroKey)
+- request_id: \(todo.requestID)
+- plan_id: \(todo.planID)
+- status: \(todo.status)
+- action: \(todo.actionHint)
+
+执行顺序：
+1. 调用 stage4_get_workspace、stage4_read_context，核对远端 workspace。
+2. 读取 evidence_closure_todo_register.csv，但不要直接编辑它；应更新 source_register 或调用专用 MCP 工具，然后 stage4_refresh_progress。只处理未闭环状态：open/pending/queued/queued_for_watcher/waiting_for_watcher/manual_pdf_attached_needs_ai_read/local_ai_read_required/browser_login_needed/waiting_for_human_browser_login/failed_needs_manual_supply/manual_zotero_sync_needed/manual_zotero_synced_needs_verification。resolved/rejected/deferred 只记录。
+3. 对 failed_needs_manual_supply：只有用户已人工补 PDF、登记 Zotero 同步，或 todo 给出新的 MCP-readable path / Zotero key 时才继续核销；否则保留人工待办。
+4. 若有 related_plan_id，先查 plan 状态；已 applied/synced 只刷新核销，pending 且 MCP 支持时再 execute_library_ops_plan(auto_apply_zotero=true)，failed 写 failure_reason 和人工说明。
+5. 按 task_type 执行：
+   - supplement_zotero_sync_or_decision：查重 → Zotero/Scopus/ScienceDirect 核实 → 验证研究型论文 → duplicate/reject/defer 用 stage4_upsert_audit_row；adopt 用 stage4_accept_supplement_for_draft；已同步时先验证 Zotero key/DOI/章节标签/AI章节分类记录，能验证才 stage4_mark_supplement_manually_synced，否则保留 manual_zotero_synced_needs_verification。
+   - research_article_type_validation：用 metadata/abstract/source type 核实；非研究型 core/direct 文献降级、替换、defer 或 reject。
+   - fulltext_fetch_or_read：Zotero PDF/text first → resolve_fulltext_path(create_fetch_plan=true) 检查 direct/OA/Unpaywall/Crossref/browser candidates/plan_id → ScienceDirect/Elsevier/10.1016 必须 API/direct/queue 优先，不先 browser → 非 Elsevier 先 direct/OA/Crossref/queue，再 browser fallback → 只有实际读取正文 PDF/fulltext 且确认不是 SI/ESI/MMC 后才 stage4_mark_fulltext_used；失败写 failed_needs_manual_supply/browser_login_needed/manual_instruction。
+   - evidence_gap_resolution：按 workspace min_refs_per_paragraph、B 大纲 supporting_refs 和人工标准判断，不要为凑数引入边界外文献；证据足够则 evidence_gap_register=resolved；仍缺则创建 supplement/fulltext 任务或标 waiting/defer/write_with_caveat。
+   - online_todo_*：先完成其指向的真实 supplement/fulltext/evidence action，再核销 online_todo_register。
+   - zotero_writeback_plan：先查 related plan 状态；已完成只刷新，pending 才 execute_library_ops_plan(auto_apply_zotero=true)，failed 写人工说明。
+6. 完成或转 pending 后先调用 stage4_refresh_progress；读取刷新后的 evidence_closure_todo_register/evidence_closure，必要时写 STEP8_EVIDENCE_RESOLUTION_REPORT.md，再调用 stage4_refresh_progress，并根据最后一次 evidence_closure 汇报 status、evidence_pending_total、remaining_actions、manual_fulltext_supply_needed。
+
+完成定义：supplement 需 duplicate/rejected/deferred 或 synced/manual_zotero_synced 且 Zotero 标签/AI章节分类记录可验证；fulltext 必须读到正文并 stage4_mark_fulltext_used；online_todo 只有其指向的真实任务完成后才可 resolved。工具名以当前远端 MCP 实际暴露为准，不存在的工具不要伪造调用结果。
+"""
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        appendLog("已复制待办给 AI：\(todo.title)")
+    }
+
     func openFulltextBrowserLogin() {
         let root = inferProjectRoot()
         section.projectRoot = root
@@ -1292,8 +1875,19 @@ STEP06_FULL_RESULT.csv
         let root = inferProjectRoot()
         section.projectRoot = root
         let label = isRemote ? "远程 MCP" : "本地 MCP"
+        let stage4Root = stage4RootForMCP(workspaceRoot: root)
+        let queueRoot = libraryOpsQueueRoot(workspaceRoot: root)
+        let sectionCode = material.targetSection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "2.1" : material.targetSection
+        let currentStage4Manifest = pathJoin(pathJoin(stage4Root, stage4SectionSlug(sectionCode)), "stage4_manifest.json")
         let command = mcpShellCommand(profile: profile, transport: transport, host: host, port: port, includeWriteTokenHint: isRemote)
         appendLog("▶︎ 启动\(label)：\(transport) \(host):\(port)")
+        appendLog("\(label) 自动注入 REVIEWFLOW_STAGE4_ROOT=\(stage4Root)")
+        appendLog("\(label) 自动注入 REVIEWFLOW_PLAN_QUEUE_DIR=\(queueRoot)")
+        if FileManager.default.fileExists(atPath: currentStage4Manifest) {
+            appendLog("\(label) 当前章节工作区已就绪：\(currentStage4Manifest)")
+        } else {
+            appendLog("WARNING: \(label) 当前章节工作区尚未生成：\(currentStage4Manifest)。MCP 会启动；请先在 Stage4 中生成当前章节工作区，或生成全部章节工作区。")
+        }
 
         let process = Process()
         let stdout = Pipe()
@@ -1329,6 +1923,7 @@ STEP06_FULL_RESULT.csv
                     self.mcp.remoteEnabled = false
                     self.remoteMCPStatus = finished.terminationStatus == 0 ? "已停止" : "已退出（\(finished.terminationStatus)）"
                     self.appendLog("■ 远程 MCP 退出码：\(finished.terminationStatus)")
+                    self.stopRemoteSSHTunnel()
                 } else {
                     guard let process, self.localMCPProcess === process else { return }
                     self.localMCPStdout?.fileHandleForReading.readabilityHandler = nil
@@ -1351,6 +1946,7 @@ STEP06_FULL_RESULT.csv
                 remoteMCPStderr = stderr
                 mcp.remoteEnabled = true
                 remoteMCPStatus = "运行中"
+                startRemoteSSHTunnelIfNeeded()
             } else {
                 localMCPProcess = process
                 localMCPStdout = stdout
@@ -1373,6 +1969,7 @@ STEP06_FULL_RESULT.csv
 
     private func stopMCPService(isRemote: Bool) {
         if isRemote {
+            stopRemoteSSHTunnel()
             guard let process = remoteMCPProcess else {
                 mcp.remoteEnabled = false
                 remoteMCPStatus = "未启动"
@@ -1395,6 +1992,82 @@ STEP06_FULL_RESULT.csv
         }
     }
 
+    private func startRemoteSSHTunnelIfNeeded() {
+        guard mcp.remoteSSHTunnelEnabled else {
+            remoteSSHTunnelStatus = "未启用"
+            return
+        }
+        if remoteSSHTunnelProcess != nil {
+            appendLog("远程 MCP SSH 反向隧道已在运行。")
+            return
+        }
+
+        let command = remoteSSHTunnelShellCommand()
+        appendLog("▶︎ 启动远程 MCP SSH 反向隧道：\(mcp.remoteSSHTunnelHost) \(mcp.remoteSSHTunnelBindHost):\(mcp.remoteSSHTunnelBindPort) -> \(mcp.remoteHost):\(mcp.remotePort)")
+
+        let process = Process()
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-lc", command]
+        process.currentDirectoryURL = URL(fileURLWithPath: inferProjectRoot())
+        process.environment = ProcessInfo.processInfo.environment
+        process.standardOutput = stdout
+        process.standardError = stderr
+
+        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor in self?.appendRemoteSSHTunnelOutput(text) }
+        }
+        stderr.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor in self?.appendRemoteSSHTunnelOutput(text) }
+        }
+
+        process.terminationHandler = { [weak self, weak process] finished in
+            Task { @MainActor in
+                guard let self, let process, self.remoteSSHTunnelProcess === process else { return }
+                self.remoteSSHTunnelStdout?.fileHandleForReading.readabilityHandler = nil
+                self.remoteSSHTunnelStderr?.fileHandleForReading.readabilityHandler = nil
+                self.remoteSSHTunnelProcess = nil
+                self.remoteSSHTunnelStdout = nil
+                self.remoteSSHTunnelStderr = nil
+                self.remoteSSHTunnelStatus = finished.terminationStatus == 0 ? "已停止" : "已退出（\(finished.terminationStatus)）"
+                if self.remoteMCPProcess != nil, finished.terminationStatus != 0 {
+                    self.remoteMCPStatus = "运行中（隧道已退出）"
+                }
+                self.appendLog("■ 远程 MCP SSH 反向隧道退出码：\(finished.terminationStatus)")
+            }
+        }
+
+        do {
+            try process.run()
+            remoteSSHTunnelProcess = process
+            remoteSSHTunnelStdout = stdout
+            remoteSSHTunnelStderr = stderr
+            remoteSSHTunnelStatus = "运行中"
+            appendLog("远程 MCP SSH 反向隧道已启动。")
+        } catch {
+            remoteSSHTunnelStatus = "启动失败"
+            remoteMCPStatus = "运行中（隧道启动失败）"
+            appendLog("ERROR: 远程 MCP SSH 反向隧道启动失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func stopRemoteSSHTunnel() {
+        guard let process = remoteSSHTunnelProcess else {
+            if remoteSSHTunnelStatus != "已停止" {
+                remoteSSHTunnelStatus = mcp.remoteSSHTunnelEnabled ? "未启动" : "未启用"
+            }
+            return
+        }
+        appendLog("停止远程 MCP SSH 反向隧道。")
+        remoteSSHTunnelStatus = "正在停止"
+        process.terminate()
+    }
+
     func startLibraryOpsWatcher() {
         guard !isWatcherRunning else {
             appendLog("library-ops watcher 已在运行。")
@@ -1410,6 +2083,12 @@ STEP06_FULL_RESULT.csv
         let display = "reviewflow-library-ops " + args.map(shellQuote).joined(separator: " ")
         appendLog("▶︎ 启动自动同步 watcher")
         appendLog(display)
+        if watcher.ignoreExisting {
+            let pendingCount = pendingLibraryOpsPlanCount()
+            if pendingCount > 0 {
+                appendLog("WARNING: 当前 queue 已有 \(pendingCount) 个 pending plan，但已启用“忽略启动前已有 plan”；这些 plan 不会被本次 watcher 挂回 Zotero。")
+            }
+        }
 
         let process = Process()
         let stdout = Pipe()
@@ -1422,6 +2101,7 @@ STEP06_FULL_RESULT.csv
         env["PYTHONPATH"] = URL(fileURLWithPath: watcherBackend).appendingPathComponent("src").standardizedFileURL.path
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONNOUSERSITE"] = "1"
+        env["REVIEWFLOW_PLAN_QUEUE_DIR"] = libraryOpsQueueRoot(workspaceRoot: section.projectRoot)
         if let browsersPath = bundledPlaywrightBrowsersPath() {
             env["PLAYWRIGHT_BROWSERS_PATH"] = browsersPath
         }
@@ -1494,6 +2174,7 @@ STEP06_FULL_RESULT.csv
         cd \(shellQuote(section.projectRoot))
         [ -f .venv/bin/activate ] && source .venv/bin/activate
         if [ -f \(shellQuote(Self.sharedEnvLocalPath())) ]; then set -a; source \(shellQuote(Self.sharedEnvLocalPath())); set +a; fi
+        export REVIEWFLOW_PLAN_QUEUE_DIR=\(shellQuote(libraryOpsQueueRoot(workspaceRoot: section.projectRoot)))
         export REVIEWFLOW_TARGET_COLLECTION=\(shellQuote(watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines)))
         reviewflow-library-ops \(args.map(shellQuote).joined(separator: " "))
         """
@@ -2023,12 +2704,21 @@ STEP06_FULL_RESULT.csv
         let cleaned = text.trimmingCharacters(in: .newlines)
         guard !cleaned.isEmpty else { return }
         appendLog(cleaned)
+        if cleaned.contains("processed:") || cleaned.contains("failed:") || cleaned.contains("Auto apply:") {
+            refreshStage4Progress()
+        }
     }
 
     private func appendMCPOutput(_ text: String, isRemote: Bool) {
         let cleaned = text.trimmingCharacters(in: .newlines)
         guard !cleaned.isEmpty else { return }
         appendLog("\(isRemote ? "远程 MCP" : "本地 MCP"): \(cleaned)")
+    }
+
+    private func appendRemoteSSHTunnelOutput(_ text: String) {
+        let cleaned = text.trimmingCharacters(in: .newlines)
+        guard !cleaned.isEmpty else { return }
+        appendLog("远程 MCP SSH 隧道: \(cleaned)")
     }
 
     private func absolutePath(_ path: String) -> String {
@@ -2040,6 +2730,54 @@ STEP06_FULL_RESULT.csv
 
     private func pathJoin(_ base: String, _ child: String) -> String {
         URL(fileURLWithPath: base).appendingPathComponent(child).path
+    }
+
+    private func firstNonEmpty(_ values: String...) -> String {
+        for value in values {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    private func sanitizeFilenameComponent(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitized = trimmed.replacingOccurrences(of: "[^0-9A-Za-z._-]+", with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return sanitized.isEmpty ? "todo" : sanitized
+    }
+
+    private func readJSONDict(_ path: String) -> [String: Any] {
+        let absolute = absolutePath(path)
+        guard
+            let data = FileManager.default.contents(atPath: absolute),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [:] }
+        return obj
+    }
+
+    private func stage4RootForMCP(workspaceRoot: String? = nil) -> String {
+        let raw = material.stage4OutDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "runs/stage4_sections" : material.stage4OutDir
+        if raw.hasPrefix("/") {
+            return URL(fileURLWithPath: raw).standardizedFileURL.path
+        }
+        let root = workspaceRoot ?? inferProjectRoot()
+        return URL(fileURLWithPath: root).appendingPathComponent(raw).standardizedFileURL.path
+    }
+
+    private func libraryOpsQueueRoot(workspaceRoot: String? = nil) -> String {
+        let raw = watcher.queueRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "runs/library_ops_queue" : watcher.queueRoot
+        if raw.hasPrefix("/") {
+            return URL(fileURLWithPath: raw).standardizedFileURL.path
+        }
+        let root = workspaceRoot ?? inferProjectRoot()
+        return URL(fileURLWithPath: root).appendingPathComponent(raw).standardizedFileURL.path
+    }
+
+    private func pendingLibraryOpsPlanCount() -> Int {
+        let dir = URL(fileURLWithPath: libraryOpsQueueRoot(workspaceRoot: section.projectRoot)).appendingPathComponent("plans")
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return 0 }
+        return urls.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".status.json") }.count
     }
 
     private func watcherArguments() -> [String] {
@@ -2078,12 +2816,14 @@ STEP06_FULL_RESULT.csv
         let backend = backendRoot(forWorkspaceRoot: resolvedRoot)
         let root = shellQuote(resolvedRoot)
         let collection = shellQuote(watcher.targetCollection.trimmingCharacters(in: .whitespacesAndNewlines))
+        let queueRoot = shellQuote(libraryOpsQueueRoot(workspaceRoot: resolvedRoot))
         let python = shellQuote(pythonExecutable(workspaceRoot: resolvedRoot, backendRoot: backend))
         let pythonPath = shellQuote(URL(fileURLWithPath: backend).appendingPathComponent("src").standardizedFileURL.path)
         let commandArgs = arguments.map(shellQuote).joined(separator: " ")
         var commands = [
             "cd \(root)",
             "test -x \(python)",
+            "export REVIEWFLOW_PLAN_QUEUE_DIR=\(queueRoot)",
             "export REVIEWFLOW_TARGET_COLLECTION=\(collection)",
             "export PYTHONDONTWRITEBYTECODE=1",
             "export PYTHONNOUSERSITE=1",
@@ -2104,13 +2844,15 @@ STEP06_FULL_RESULT.csv
         let root = shellQuote(resolvedRoot)
         let python = shellQuote(pythonExecutable(workspaceRoot: resolvedRoot, backendRoot: backend))
         let pythonPath = shellQuote(URL(fileURLWithPath: backend).appendingPathComponent("src").standardizedFileURL.path)
-        let stage4Root = material.stage4OutDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "runs/stage4_sections" : material.stage4OutDir
+        let stage4Root = stage4RootForMCP(workspaceRoot: resolvedRoot)
+        let queueRoot = libraryOpsQueueRoot(workspaceRoot: resolvedRoot)
         var lines = [
             "cd \(root)",
             "export PYTHONDONTWRITEBYTECODE=1",
             "export PYTHONNOUSERSITE=1",
             "export PYTHONPATH=\(pythonPath)${PYTHONPATH:+:$PYTHONPATH}",
-            "export REVIEWFLOW_STAGE4_ROOT=\(shellQuote(stage4Root))"
+            "export REVIEWFLOW_STAGE4_ROOT=\(shellQuote(stage4Root))",
+            "export REVIEWFLOW_PLAN_QUEUE_DIR=\(shellQuote(queueRoot))"
         ]
         lines.insert(contentsOf: sourceEnvShellLines(), at: 1)
         if includeWriteTokenHint {
@@ -2118,6 +2860,26 @@ STEP06_FULL_RESULT.csv
         }
         lines.append("\(python) -m reviewflow.mcp.research_gateway --profile \(shellQuote(profile)) --transport \(shellQuote(transport)) --host \(shellQuote(host)) --port \(shellQuote(port))")
         return lines.joined(separator: "\n")
+    }
+
+    private func remoteSSHTunnelShellCommand() -> String {
+        let sshHost = mcp.remoteSSHTunnelHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "dmit" : mcp.remoteSSHTunnelHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bindHost = mcp.remoteSSHTunnelBindHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "127.0.0.1" : mcp.remoteSSHTunnelBindHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bindPort = mcp.remoteSSHTunnelBindPort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "18021" : mcp.remoteSSHTunnelBindPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetHost = mcp.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "127.0.0.1" : mcp.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetPort = mcp.remotePort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "8021" : mcp.remotePort.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteForward = "\(bindHost):\(bindPort):\(targetHost):\(targetPort)"
+        return [
+            "exec /usr/bin/ssh",
+            "-N",
+            "-T",
+            "-o BatchMode=yes",
+            "-o ExitOnForwardFailure=yes",
+            "-o ServerAliveInterval=30",
+            "-o ServerAliveCountMax=3",
+            "-R \(shellQuote(remoteForward))",
+            shellQuote(sshHost)
+        ].joined(separator: " ")
     }
 
     private func pythonExecutable(workspaceRoot: String, backendRoot: String) -> String {

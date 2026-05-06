@@ -221,7 +221,7 @@ stage4_accept_supplement_for_draft(section, paragraph_id, title, doi="", metadat
 1. 把候选登记为 adopted_by_ai / used_in_current_draft
 2. 创建 runs/library_ops_queue/plans/ingest_candidate_*.json
 3. 写入 06_zotero_writeback/zotero_stage4_writeback_plan.jsonl
-4. 准备标签：section、stage4:section、AI补充、AI章节分类记录
+4. 准备标签：直接相关 / core 文献用 `#{section}`，间接相关 / context 文献用 `##{section}`；并可补 `stage4:{section}`、`AI补充`、`AI章节分类记录`。不得写入字面量 `#section`、`##section`、`stage4:section` 或裸章节号。
 5. 准备 AI章节分类记录 note
 ```
 
@@ -316,7 +316,7 @@ stage4_progress.json
 
 ## Stage4 queue summary
 
-`stage4_get_queue_summary(section)` 会返回当前 section 的证据缺口、补文献采用/同步、全文请求和 Zotero 同步队列计数。它与 GUI 的“待办摘要”和 `00_overview/STAGE4_PROGRESS.md` 使用同一套规则：AI 在 A/B/C 中决定 adopt/reject/defer；`proposed/pending/queued_for_watcher` 不是已读取证据；只有 `accepted_for_draft`、`used_in_current_draft` 或 `synced/applied` 的资料才能作为本轮 A/B/C 写作依据。
+`stage4_get_queue_summary(section)` 会返回当前 section 的证据缺口、补文献采用/同步、全文请求和 Zotero 同步队列计数。它与 GUI 的“待办摘要”和 `00_overview/STAGE4_PROGRESS.md` 使用同一套规则：AI 在 A/B/C 中决定 adopt/reject/defer；`proposed/pending/queued_for_watcher` 不是已读取证据；只有 `accepted_for_draft`、`used_in_current_draft` 或 `synced/applied` 的资料才能作为本轮 A/B/C 写作依据。Supporting Information / Supplementary Material / ESI / MMC 不能替代正文全文；如果 library-ops 报告 `supplementary_pdf_rejected=true`，该全文请求仍应视为未闭环。
 
 
 ## 4. Step 8 / Step 9 边界

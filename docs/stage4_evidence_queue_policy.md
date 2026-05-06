@@ -45,7 +45,7 @@ stage4_accept_supplement_for_draft(...)
 1. 在 supplement_candidate_register.csv 中登记 adopted_by_ai / used_in_current_draft
 2. 创建 runs/library_ops_queue/plans/ingest_candidate_*.json
 3. 在 zotero_stage4_writeback_plan.jsonl 写入本 section 的同步账本
-4. 自动附加标签：section、stage4:section、AI补充、AI章节分类记录
+4. 自动附加标签：直接相关 / core 文献用 `#{section}`，间接相关 / context 文献用 `##{section}`；并可附加 `stage4:{section}`、`AI补充`、`AI章节分类记录`。不得写入字面量 `#section`、`##section`、`stage4:section` 或裸章节号。
 5. 自动生成 AI章节分类记录 note
 6. 刷新本节进度
 ```
@@ -56,8 +56,7 @@ stage4_accept_supplement_for_draft(...)
 reviewflow-library-ops watch \
   --queue-root runs/library_ops_queue \
   --auto-apply-zotero \
-  --require-target-collection "APRreview" \
-  --ignore-existing
+  --require-target-collection "APRreview"
 ```
 
 那么这些被 AI 采用的补充文献会自动入库、打标签、写 note。用户不需要再手动确认。
@@ -91,6 +90,8 @@ used_in_current_draft=no
 
 注意：**全文排队下载不等于 AI 已经读取全文。**
 
+注意：Supporting Information / Supplementary Material / ESI / MMC 只能作为补充材料，不能顶替正文全文。library-ops 会跳过明显的补充材料候选；如果下载后的 PDF 首页语义显示为补充材料，会标记 `supplementary_pdf_rejected=true`，不挂回 Zotero，也不能调用 `stage4_mark_fulltext_used` 作为正文全文证据。
+
 只有当 AI 实际通过 Zotero PDF text、ScienceDirect fulltext 或其他 MCP 工具读到了足够内容，并调用：
 
 ```text
@@ -107,6 +108,16 @@ stage4_mark_fulltext_used(...)
 stage4_progress.json
 00_overview/STAGE4_PROGRESS.md
 ```
+
+
+
+Step 8 复制给本地 AI 的闭环提示词现在按 `task_type` 明确分流，不再只给原则性要求。本地 AI 应把 `evidence_closure_todo_register.csv` 作为只读总视图，按 `blocking_level` 优先级逐项处理：`supplement_zotero_sync_or_decision` 走补文献检索/去重/同步，`research_article_type_validation` 走研究型论文核验，`fulltext_fetch_or_read` 走 Zotero → DOI resolver/Unpaywall/Crossref/direct candidates → publisher/API/queue → browser fallback → 读取/mark used，`evidence_gap_resolution` 走段落证据缺口判断，`online_todo_*` 先完成它指向的真实补文献或全文动作，`zotero_writeback_plan` 优先 watcher/`execute_library_ops_plan` 或人工登记。完成状态只能通过 source register 或专用 MCP 工具写回，再刷新进度自动核销，不能直接编辑总待办表。
+
+
+
+全文任务的具体路由必须在 Step 8 提示词中交代清楚：先 `zotero_fetch(include_pdf_text=true)`；没有可读正文时调用 `resolve_fulltext_path(create_fetch_plan=true)`，读取 `recommended_route`、`unpaywall`、`crossref.links`、`candidates`、`browser_landing_url` 和 `plan_id`；ScienceDirect/Elsevier/`10.1016/*` 必须先 `sciencedirect_fulltext_by_doi` 或 direct/API/queue，不能 browser 优先；非 Elsevier 先 direct/OA/Crossref/queue，失败后才使用 `browser_session_start`、`browser_session_open_doi` 或 `browser_download_fulltext_for_plan`。浏览器或 watcher 下载到 PDF 后仍需本地 AI 实际读取正文并 `stage4_mark_fulltext_used`，否则不能核销全文待办。
+
+Stage4 人工审查页现在直接读取 `05_audit/evidence_closure_todo_register.csv`。该表由刷新进度自动汇总，不再要求用户分别理解 `fulltext_request_register.csv`、`online_todo_register.csv`、`evidence_gap_register.csv`、`supplement_candidate_register.csv` 和 Zotero 写回计划。全文待办提供“补PDF”入口：用户可选择正文 PDF，app 校验非 SI/ESI/MMC 后自动挂回 Zotero，并把该请求更新为 `manual_pdf_attached_needs_ai_read`。补文献/Zotero 写回待办提供“同步文献”入口：用户确认已在远端 Zotero 去重、入库、打章节标签、写入 `AI章节分类记录` 后，app 会登记 `manual_zotero_synced`。这些人工登记会刷新并核销同一张证据闭环待办表；PDF 到位仍只是 `needs_ai_read`，下一步必须由本地 AI 读取 PDF text 并调用 `stage4_mark_fulltext_used`。
 
 并显示类似：
 
@@ -149,3 +160,13 @@ stage4_progress.json
 4. watcher 是否处理成功；失败项再人工干预。
 5. 全文请求是否真的被读取后才用于正文。
 ```
+
+## Step 8 prompt simplification policy — 2026-05-05
+
+Step 8 复制给本地 AI 的闭环提示词已改成执行型 runbook：先确认远端 MCP workspace，再读取 `evidence_closure_todo_register.csv`，按 `blocking_level` 排序处理 open/pending/queued/manual/browser 任务，逐条映射到 `task_type` 子流程，最后刷新进度自动核销。全文路线不再散落在多处说明中，而集中为一个 Fulltext subroutine：Zotero first → DOI resolver / direct / OA / Crossref candidates → Elsevier/ScienceDirect API/direct/queue 特殊优先 → plan 执行 → browser fallback → manual supply。提示词强调：总待办表只读，不直接编辑；source register 或专用 MCP 工具才是写回入口；只下载或只挂 PDF 不算全文闭环，必须读到正文并 `stage4_mark_fulltext_used`。
+
+### Step 8 prompt final hardening — 2026-05-05
+
+Step 8 闭环提示词进一步补齐了容易误核销的边界：本地 AI 现在明确只处理 `open/pending/queued/queued_for_watcher/waiting_for_watcher/manual_pdf_attached_needs_ai_read/local_ai_read_required/browser_login_needed/waiting_for_human_browser_login/failed_needs_manual_supply/manual_zotero_sync_needed/manual_zotero_synced_needs_verification` 等未闭环状态；`resolved/rejected/deferred` 只记录。`failed_needs_manual_supply` 不再被要求每次从头自动重试，只有用户已经人工补 PDF、登记 Zotero 同步，或出现新的远端 MCP 可读路径 / Zotero key 时才继续核销。人工同步文献也区分“已登记”和“已验证”：本地 AI 应用 Zotero metadata、标签和 `AI章节分类记录` 验证后才关闭，否则保留 `manual_zotero_synced_needs_verification`。
+
+报告流程也调整为“先刷新、再写报告、再刷新”：本地 AI 完成一轮处理后先 `stage4_refresh_progress`，读取最新 `evidence_closure_todo_register.csv` 和 `evidence_closure`，再写 `STEP8_EVIDENCE_RESOLUTION_REPORT.md`，最后再次刷新并按最后一次返回值汇报。这样报告里的 TODO snapshot 不会停留在处理前的旧状态。`zotero_writeback_plan` 任务要求先查询 plan 状态，已 applied/synced 则只刷新核销，pending 才执行，failed 则写清人工同步说明，避免重复执行或直接改 JSONL 冒充 watcher 完成。

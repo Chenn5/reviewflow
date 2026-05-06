@@ -179,6 +179,16 @@ function _rfCompactDoi(doi) {
   return _rfString(doi).toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//, '').replace(/^doi:\s*/, '').replace(/[^a-z0-9]+/g, '');
 }
 
+function _rfBasename(path) {
+  const p = _rfString(path);
+  if (!p) return "";
+  try {
+    if (typeof PathUtils !== "undefined" && PathUtils.filename) return PathUtils.filename(p);
+  } catch (e) {}
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : p;
+}
+
 async function _rfAttachFile(parentItem, filePath, title, sha256, doi) {
   const p = _rfString(filePath);
   if (!p) return { status: 'skipped', key: '' };
@@ -204,13 +214,13 @@ async function _rfAttachFile(parentItem, filePath, title, sha256, doi) {
         return { status: 'already_present', key: child.key || '', warning: 'duplicate_doi_filename' };
       }
     }
-    if (cpath.endsWith(PathUtils.filename(p)) || (title && ctitle === _rfString(title))) {
+    if (cpath.endsWith(_rfBasename(p)) || (title && ctitle === _rfString(title))) {
       return { status: 'already_present', key: child.key || '' };
     }
   }
   if (REVIEWFLOW_DRY_RUN) return { status: 'dry-run', key: '' };
   const file = _rfFile(p);
-  const att = await Zotero.Attachments.importFromFile({ file, libraryID: parentItem.libraryID, parentItemID: parentItem.id, title: _rfString(title) || PathUtils.filename(p) });
+  const att = await Zotero.Attachments.importFromFile({ file, libraryID: parentItem.libraryID, parentItemID: parentItem.id, title: _rfString(title) || _rfBasename(p) });
   if (att && (hashTag || doiTag)) {
     if (hashTag) att.addTag(hashTag);
     if (doiTag) att.addTag(doiTag);

@@ -45,10 +45,19 @@ AUDIT_TARGETS = {
     "supplement_candidate_register": "05_audit/supplement_candidate_register.csv",
     "fulltext_request_register": "05_audit/fulltext_request_register.csv",
     "online_todo_register": "05_audit/online_todo_register.csv",
+    "evidence_closure_todo_register": "05_audit/evidence_closure_todo_register.csv",
     "step8_evidence_resolution_report": "05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md",
     "local_ai_todo": "05_audit/LOCAL_AI_TODO.md",
     "human_review_checklist": "05_audit/human_review_checklist.md",
 }
+
+
+EVIDENCE_CLOSURE_TODO_HEADERS = [
+    "task_id", "task_type", "paragraph_id", "target_ref_or_doi", "title", "source_register",
+    "source_key", "required_path", "blocking_level", "status", "resolved_by", "resolved_at",
+    "related_plan_id", "evidence_state", "next_action", "manual_instruction", "source_file",
+    "ui_primary_action", "ui_manual_pdf_enabled", "ui_manual_supp_sync_enabled", "ui_copy_ai_enabled",
+]
 
 PROMPT_TARGETS = {
     "master": "02_ai_prompts/{prefix}_AI_MASTER_PROMPT.md",
@@ -301,10 +310,444 @@ def build_stage4_index(
     return out
 
 
-OPEN_QUEUE_STATUSES = {"", "open", "pending", "proposed", "candidate", "requested", "planned", "plan_created", "todo", "needs_action", "needs_review", "queued", "queued_for_watcher", "watcher_queued", "in_progress", "auto_sync_pending"}
+OPEN_QUEUE_STATUSES = {"", "open", "pending", "proposed", "candidate", "requested", "planned", "plan_created", "todo", "needs_action", "needs_review", "queued", "queued_for_watcher", "watcher_queued", "waiting_for_watcher", "in_progress", "auto_sync_pending", "manual_pdf_attached_needs_ai_read", "local_ai_read_required", "browser_login_needed", "waiting_for_human_browser_login", "failed_needs_manual_supply", "manual_zotero_sync_needed", "manual_zotero_synced_needs_verification", "fetched_needs_ai_read", "ai_read_required"}
 RESOLVED_QUEUE_STATUSES = {"resolved", "closed", "done", "fetched", "downloaded", "available", "used", "used_in_current_draft", "accepted_for_draft", "synced", "applied"}
 REJECTED_QUEUE_STATUSES = {"rejected", "reject", "duplicate", "deferred", "defer", "not_needed", "failed", "error"}
 
+
+def reconcile_stage4_evidence_closure(section_dir: str | Path) -> dict[str, Any]:
+    """Reconcile Stage4 evidence-closure registers from AI, manual, and watcher paths.
+
+    Refreshing progress should not merely count stale rows. This function reads
+    library-ops status files and updates the Stage4 audit registers so tasks
+    finished by the local AI, by a human manual supply/sync, or by the watcher
+    are reflected as resolved/needs_next_action before dashboard generation.
+    """
+    sec_dir = Path(section_dir)
+    if not sec_dir.exists():
+        return {"changed": False, "updates": []}
+    audit = sec_dir / "05_audit"
+    updates: list[str] = []
+
+    supp_path = audit / "supplement_candidate_register.csv"
+    supp_rows = _read_csv_dicts(supp_path)
+    changed = False
+    for row in supp_rows:
+        if clean_text(row.get("status", "")).lower() == "template":
+            continue
+        plan_id = clean_text(row.get("library_ops_plan_id") or row.get("zotero_plan_id") or "")
+        plan_status = _library_ops_effective_status(plan_id) if plan_id else ""
+        if plan_status in {"synced", "applied"}:
+            changed |= _set_if_changed(row, "status", "synced")
+            changed |= _set_if_changed(row, "zotero_sync_status", "synced_or_applied")
+            changed |= _set_if_changed(row, "resolved_by", "watcher")
+            changed |= _set_if_missing(row, "resolved_at", datetime.now().isoformat(timespec="seconds"))
+            updates.append(f"supplement:{row.get('doi') or row.get('title')} synced by watcher")
+        elif plan_status == "processed_not_applied":
+            changed |= _set_if_changed(row, "zotero_sync_status", "processed_needs_zotero_apply_or_verify")
+            changed |= _set_if_changed(row, "status", "zotero_apply_pending")
+        elif plan_status == "failed":
+            status_payload = _library_ops_status_payload(plan_id)
+            report_payload = _library_ops_execution_report(plan_id)
+            failure = clean_text(status_payload.get("error") or status_payload.get("failure_reason") or report_payload.get("failure_reason") or "watcher_sync_failed")
+            next_step = clean_text(status_payload.get("recommended_next_step") or report_payload.get("recommended_next_step") or "请人工确认远端 Zotero 中是否已存在该文献；如已手动同步，请登记 manual_zotero_synced；否则修复 queue 后重跑 watcher。")
+            changed |= _set_if_changed(row, "status", "sync_failed_needs_manual_sync")
+            changed |= _set_if_changed(row, "zotero_sync_status", "failed")
+            changed |= _set_if_changed(row, "failure_reason", failure)
+            changed |= _set_if_changed(row, "manual_sync_instruction", next_step)
+            updates.append(f"supplement:{row.get('doi') or row.get('title')} watcher failed")
+        elif plan_status:
+            zstatus = "queued_for_watcher" if plan_status == "queued" else plan_status
+            changed |= _set_if_changed(row, "zotero_sync_status", zstatus)
+    if changed:
+        _write_csv_dicts(supp_path, supp_rows)
+
+    ft_path = audit / "fulltext_request_register.csv"
+    ft_rows = _read_csv_dicts(ft_path)
+    ft_changed = False
+    for row in ft_rows:
+        if clean_text(row.get("status", "")).lower() == "template":
+            continue
+        plan_id = clean_text(row.get("library_ops_plan_id") or row.get("plan_id") or "")
+        plan_status = _library_ops_effective_status(plan_id) if plan_id else ""
+        used_flag = _truthy_cell(row.get("used_in_current_draft", ""))
+        if plan_status == "failed":
+            status_payload = _library_ops_status_payload(plan_id)
+            report_payload = _library_ops_execution_report(plan_id)
+            failure = clean_text(status_payload.get("error") or status_payload.get("failure_reason") or report_payload.get("failure_reason") or "fulltext_fetch_failed")
+            next_step = clean_text(status_payload.get("recommended_next_step") or report_payload.get("recommended_next_step") or row.get("manual_supply_instruction") or _default_manual_fulltext_instruction())
+            ft_changed |= _set_if_changed(row, "status", "failed_needs_manual_supply")
+            ft_changed |= _set_if_changed(row, "evidence_access", "not_available_manual_supply_required")
+            ft_changed |= _set_if_changed(row, "failure_reason", failure)
+            ft_changed |= _set_if_changed(row, "manual_supply_instruction", next_step)
+            updates.append(f"fulltext:{row.get('ref_or_doi') or row.get('title')} failed -> manual supply")
+        elif plan_status in {"synced", "applied", "processed_not_applied"} and not used_flag:
+            report_payload = _library_ops_execution_report(plan_id)
+            status_payload = _library_ops_status_payload(plan_id)
+            pdf_valid = report_payload.get("pdf_valid") is True or status_payload.get("pdf_valid") is True
+            downloaded = clean_text(report_payload.get("downloaded_file") or status_payload.get("downloaded_file") or "")
+            extracted = clean_text(report_payload.get("text_excerpt_path") or report_payload.get("extracted_text") or "")
+            if pdf_valid or downloaded or extracted or plan_status == "processed_not_applied":
+                note = extracted or downloaded or clean_text(report_payload.get("report_json") or status_payload.get("report_json") or "")
+                ft_changed |= _set_if_changed(row, "status", "fetched_needs_ai_read")
+                ft_changed |= _set_if_changed(row, "evidence_access", "pdf_or_fulltext_available_needs_ai_read")
+                ft_changed |= _set_if_changed(row, "resolved_file_or_note", note)
+                ft_changed |= _set_if_changed(row, "manual_supply_instruction", "全文/PDF 已由 watcher 获取或生成 Zotero apply bundle；下一步让本地 AI 读取 PDF text/fulltext，确认不是 SI/ESI/MMC 后调用 stage4_mark_fulltext_used。")
+                updates.append(f"fulltext:{row.get('ref_or_doi') or row.get('title')} fetched -> AI read needed")
+        elif plan_status:
+            watcher_status = "queued_for_watcher" if plan_status == "queued" else plan_status
+            ft_changed |= _set_if_changed(row, "watcher_status", watcher_status)
+    if ft_changed:
+        _write_csv_dicts(ft_path, ft_rows)
+
+    todo_path = audit / "online_todo_register.csv"
+    todo_rows = _read_csv_dicts(todo_path)
+    todo_changed = _reconcile_online_todos(sec_dir, todo_rows, supp_rows, ft_rows)
+    if todo_changed:
+        _write_csv_dicts(todo_path, todo_rows)
+        updates.append("online_todo_register reconciled")
+
+    return {"changed": bool(changed or ft_changed or todo_changed), "updates": updates[:50]}
+
+
+def register_stage4_manual_supplement_sync(
+    section_dir: str | Path,
+    *,
+    candidate_id: str = "",
+    doi: str = "",
+    zotero_key: str = "",
+    title: str = "",
+    paragraph_id: str = "",
+    sync_note: str = "",
+    human_reviewer: str = "human",
+) -> dict[str, Any]:
+    """Record that a user manually synced a supplemental literature item in remote Zotero.
+
+    This closes the Zotero-sync part of Step 8, but not any required fulltext
+    reading task. The user should have applied section tags and AI章节分类记录 in
+    the remote Zotero library before calling this function.
+    """
+    sec_dir = Path(section_dir).expanduser().resolve()
+    audit_path = sec_dir / AUDIT_TARGETS["supplement_candidate_register"]
+    cid = clean_text(candidate_id) or f"SUPP:{clean_text(doi) or clean_text(zotero_key) or clean_text(title)}"
+    row = {
+        "candidate_id": cid,
+        "doi": clean_text(doi),
+        "zotero_key": clean_text(zotero_key),
+        "title": clean_text(title),
+        "paragraph_id": clean_text(paragraph_id),
+        "status": "manual_zotero_synced",
+        "zotero_sync_status": "manual_synced",
+        "sync_policy": "human_manual_remote_zotero_sync",
+        "resolved_by": human_reviewer or "human",
+        "resolved_at": datetime.now().isoformat(timespec="seconds"),
+        "manual_sync_instruction": "用户已在远端 Mac Zotero 手动同步该文献；请本地 AI 在 Step 8 读取 metadata/abstract/fulltext 状态，必要时继续请求全文，然后核销相关 TODO。",
+        "ai_section_note": sync_note,
+        "human_review": "manual_sync_recorded",
+    }
+    _upsert_stage4_csv_row(audit_path, row, key_fields=["candidate_id", "doi", "zotero_key", "title"])
+    _append_stage4_action_log(
+        sec_dir,
+        phase="manual_supplement_sync",
+        action="manual_zotero_supplement_synced",
+        target=doi or zotero_key or title or cid,
+        reason=sync_note or "User manually synced supplemental literature into remote Zotero.",
+        output_file_or_plan_id=zotero_key or cid,
+        human_review="recorded",
+    )
+    progress = refresh_stage4_progress(sec_dir)
+    return {"status": "manual_zotero_synced", "candidate_id": cid, "progress": progress}
+
+
+
+def _evidence_closure_task_id(prefix: str, *parts: Any) -> str:
+    raw = ":".join(clean_text(part) for part in parts if clean_text(part)) or prefix
+    safe = re.sub(r"[^A-Za-z0-9_.:/-]+", "_", raw).strip("_:")
+    return f"{prefix}:{safe[:120]}"
+
+
+def _is_research_like_supplement(row: dict[str, Any]) -> bool:
+    text = " ".join(
+        clean_text(row.get(key, "")).lower().replace(" ", "_").replace("-", "_")
+        for key in ["publication_type", "study_type", "research_article_priority", "item_type", "type"]
+    )
+    research_tokens = {
+        "original_research", "research_article", "journal_article", "methods_paper",
+        "dataset_or_resource", "data_descriptor", "benchmark", "experimental",
+        "computational", "clinical", "field_study", "research_preprint",
+        "preferred_research_article", "acceptable_research_preprint",
+    }
+    if any(token in text for token in research_tokens):
+        return True
+    non_research_tokens = {
+        "review", "meta_analysis", "perspective", "editorial", "comment", "news",
+        "blog", "patent", "book", "white_paper", "protocol", "supplement_only",
+    }
+    if any(token in text for token in non_research_tokens):
+        return False
+    return False
+
+
+def _build_evidence_closure_todo_rows(
+    *,
+    evidence_rows: list[dict[str, str]],
+    supplement_rows: list[dict[str, str]],
+    fulltext_rows: list[dict[str, str]],
+    online_todo_rows: list[dict[str, str]],
+    writeback_rows: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """Build a canonical Step 8 evidence-closure todo table.
+
+    The source registers remain the source of truth, but this synthesized table
+    gives the UI and local AI one place to see which evidence-closure tasks are
+    still open, which route can close them, and which path closed them already:
+    local AI/MCP, human manual supply/sync, or library-ops watcher.
+    """
+    rows: list[dict[str, str]] = []
+
+    def add(
+        *,
+        task_id: str,
+        task_type: str,
+        paragraph_id: str = "",
+        target: str = "",
+        title: str = "",
+        source_register: str = "",
+        source_key: str = "",
+        required_path: str = "local_ai_mcp",
+        blocking_level: str = "",
+        status: str = "open",
+        resolved_by: str = "",
+        resolved_at: str = "",
+        related_plan_id: str = "",
+        evidence_state: str = "",
+        next_action: str = "",
+        manual_instruction: str = "",
+        source_file: str = "",
+        ui_primary_action: str = "",
+        ui_manual_pdf_enabled: str = "",
+        ui_manual_supp_sync_enabled: str = "",
+        ui_copy_ai_enabled: str = "yes",
+    ) -> None:
+        rows.append(
+            {
+                "task_id": task_id,
+                "task_type": task_type,
+                "paragraph_id": clean_text(paragraph_id),
+                "target_ref_or_doi": clean_text(target),
+                "title": clean_text(title),
+                "source_register": source_register,
+                "source_key": clean_text(source_key),
+                "required_path": required_path,
+                "blocking_level": clean_text(blocking_level),
+                "status": clean_text(status) or "open",
+                "resolved_by": clean_text(resolved_by),
+                "resolved_at": clean_text(resolved_at),
+                "related_plan_id": clean_text(related_plan_id),
+                "evidence_state": clean_text(evidence_state),
+                "next_action": clean_text(next_action),
+                "manual_instruction": clean_text(manual_instruction),
+                "source_file": source_file,
+                "ui_primary_action": clean_text(ui_primary_action),
+                "ui_manual_pdf_enabled": clean_text(ui_manual_pdf_enabled),
+                "ui_manual_supp_sync_enabled": clean_text(ui_manual_supp_sync_enabled),
+                "ui_copy_ai_enabled": clean_text(ui_copy_ai_enabled) or "yes",
+            }
+        )
+
+    for row in evidence_rows:
+        status = _queue_status(row.get("status", ""))
+        paragraph_id = clean_text(row.get("paragraph_id", ""))
+        source_key = clean_text(row.get("plan_id") or row.get("gap_id") or row.get("core_claim") or paragraph_id)
+        add(
+            task_id=_evidence_closure_task_id("EG", paragraph_id, source_key),
+            task_type="evidence_gap_resolution",
+            paragraph_id=paragraph_id,
+            target=clean_text(row.get("current_refs", "")),
+            title=clean_text(row.get("core_claim", "")),
+            source_register="evidence_gap_register",
+            source_key=source_key,
+            required_path="local_ai_mcp_or_human_review",
+            blocking_level=clean_text(row.get("blocking_level") or row.get("priority") or ""),
+            status="resolved" if status == "resolved" else ("closed_rejected_or_deferred" if status == "rejected" else "open"),
+            resolved_by=clean_text(row.get("resolved_by", "")),
+            resolved_at=clean_text(row.get("resolved_at", "")),
+            evidence_state=clean_text(row.get("status", "")),
+            next_action=clean_text(row.get("action_plan") or "本地 AI/MCP 补证据或明确 defer/reject 后核销。"),
+            source_file="05_audit/evidence_gap_register.csv",
+            ui_primary_action="copy_to_ai",
+        )
+
+    for row in supplement_rows:
+        category = _supplement_category(row)
+        paragraph_id = clean_text(row.get("paragraph_id", ""))
+        target = clean_text(row.get("doi") or row.get("candidate_id") or row.get("online_ref") or row.get("title", ""))
+        title = clean_text(row.get("title", ""))
+        plan_id = clean_text(row.get("library_ops_plan_id") or row.get("zotero_plan_id") or "")
+        source_key = clean_text(row.get("candidate_id") or target or title)
+        if category == "synced":
+            status = "resolved"
+            required_path = "watcher_or_human_manual_zotero_sync"
+            next_action = "Zotero 同步已完成；如 core/direct 仍需全文，请查看全文任务。"
+        elif category in {"accepted", "used"}:
+            status = "open"
+            required_path = "watcher_or_human_manual_zotero_sync"
+            next_action = "等待 library-ops watcher 自动入库/打标签，或人工在远端 Zotero 同步后登记 manual_zotero_synced。"
+        elif category == "rejected":
+            status = "closed_rejected_or_deferred"
+            required_path = "local_ai_decision"
+            next_action = "本轮不采用或重复，已关闭。"
+        else:
+            status = "open"
+            required_path = "local_ai_mcp_decision"
+            next_action = "本地 AI/MCP 检索去重，决定 adopt/reject/defer；线上补充应优先研究型论文。"
+        add(
+            task_id=_evidence_closure_task_id("SUPP", source_key),
+            task_type="supplement_zotero_sync_or_decision",
+            paragraph_id=paragraph_id,
+            target=target,
+            title=title,
+            source_register="supplement_candidate_register",
+            source_key=source_key,
+            required_path=required_path,
+            blocking_level=clean_text(row.get("blocking_level", "")),
+            status=status,
+            resolved_by=clean_text(row.get("resolved_by", "watcher" if category == "synced" else "")),
+            resolved_at=clean_text(row.get("resolved_at", "")),
+            related_plan_id=plan_id,
+            evidence_state=clean_text(row.get("status") or row.get("decision") or category),
+            next_action=next_action,
+            manual_instruction=clean_text(row.get("manual_sync_instruction") or "如 watcher 未自动完成，请在远端 Mac Zotero 手动添加/去重/打章节标签和 AI章节分类记录，再登记 manual_zotero_synced。"),
+            source_file="05_audit/supplement_candidate_register.csv",
+            ui_primary_action="manual_supp_sync" if category in {"accepted", "used"} else "copy_to_ai",
+            ui_manual_supp_sync_enabled="yes" if category in {"accepted", "used"} else "",
+        )
+        if category in {"accepted", "used", "synced"} and not _is_research_like_supplement(row):
+            add(
+                task_id=_evidence_closure_task_id("RESEARCH_TYPE", source_key),
+                task_type="research_article_type_validation",
+                paragraph_id=paragraph_id,
+                target=target,
+                title=title,
+                source_register="supplement_candidate_register",
+                source_key=source_key,
+                required_path="local_ai_mcp_decision",
+                blocking_level=clean_text(row.get("blocking_level") or ("blocks_step9" if clean_text(row.get("decision", "")).lower() == "core_direct_adopt" else "")),
+                status="open" if category != "rejected" else "closed_rejected_or_deferred",
+                related_plan_id=plan_id,
+                evidence_state="publication_type_uncertain_or_non_research",
+                next_action="核实该线上补文献是否为研究型论文。非研究型文献只能做背景/方法边界；不能作为 core 直接证据，必要时替换为 original research paper。",
+                manual_instruction="人工可在远端 Zotero 条目中补 metadata 后重跑刷新；仍非研究型则由本地 AI 标为 context/defer/reject。",
+                source_file="05_audit/supplement_candidate_register.csv",
+                ui_primary_action="copy_to_ai",
+            )
+
+    for row in fulltext_rows:
+        category = _fulltext_category(row)
+        paragraph_id = clean_text(row.get("paragraph_id", ""))
+        target = clean_text(row.get("ref_or_doi") or row.get("zotero_key") or row.get("request_id") or row.get("title", ""))
+        title = clean_text(row.get("title", ""))
+        plan_id = clean_text(row.get("library_ops_plan_id") or row.get("plan_id") or "")
+        source_key = clean_text(row.get("request_id") or target or title)
+        if category == "used":
+            status = "resolved"
+            required_path = "local_ai_mcp_fulltext_read"
+            next_action = "全文已读取并标记 used_in_current_draft。"
+        elif category == "fetched":
+            status = "open"
+            required_path = "local_ai_reads_fulltext_then_marks_used"
+            next_action = "全文/PDF 已可用，等待本地 AI 读取正文并调用 stage4_mark_fulltext_used 核销。"
+        elif category == "failed":
+            status = "open"
+            required_path = "human_manual_fulltext_supply_then_local_ai_read"
+            next_action = "全文自动获取失败，需要人工补充正文 PDF：把 PDF 加到远端 Zotero 或远端 MCP 可读路径，然后登记/重跑 Step 8。"
+        else:
+            status = "open"
+            required_path = "watcher_or_local_ai_mcp_fulltext_fetch"
+            next_action = "等待 watcher/API 获取全文；ScienceDirect/Elsevier 必须 MCP/API/direct first，失败才 browser/人工。"
+        add(
+            task_id=_evidence_closure_task_id("FT", source_key),
+            task_type="fulltext_fetch_or_read",
+            paragraph_id=paragraph_id,
+            target=target,
+            title=title,
+            source_register="fulltext_request_register",
+            source_key=source_key,
+            required_path=required_path,
+            blocking_level=clean_text(row.get("blocking_level", "")),
+            status=status,
+            resolved_by=clean_text(row.get("resolved_by") or ("local_ai" if category == "used" else "")),
+            resolved_at=clean_text(row.get("resolved_at", "")),
+            related_plan_id=plan_id,
+            evidence_state=clean_text(row.get("status") or category),
+            next_action=next_action,
+            manual_instruction=clean_text(row.get("manual_supply_instruction") or (_default_manual_fulltext_instruction() if category == "failed" else "")),
+            source_file="05_audit/fulltext_request_register.csv",
+            ui_primary_action="manual_pdf" if category == "failed" else ("copy_to_ai" if category == "fetched" else "watcher_or_ai"),
+            ui_manual_pdf_enabled="yes" if category != "used" else "",
+        )
+
+    for row in online_todo_rows:
+        qstatus = _queue_status(row.get("status", ""))
+        status = "resolved" if qstatus == "resolved" else ("closed_rejected_or_deferred" if qstatus == "rejected" else "open")
+        target = clean_text(row.get("target_ref_or_doi") or row.get("todo_id") or row.get("title", ""))
+        add(
+            task_id=_evidence_closure_task_id("ONLINE_TODO", row.get("todo_id") or target),
+            task_type=clean_text(row.get("todo_type") or "online_local_todo"),
+            paragraph_id=clean_text(row.get("paragraph_id", "")),
+            target=target,
+            title=clean_text(row.get("title", "")),
+            source_register="online_todo_register",
+            source_key=clean_text(row.get("todo_id") or target),
+            required_path=clean_text(row.get("required_local_tool") or "local_ai_mcp_or_human_or_watcher"),
+            blocking_level=clean_text(row.get("blocking_level", "")),
+            status=status,
+            resolved_by=clean_text(row.get("resolved_by", "")),
+            resolved_at=clean_text(row.get("resolved_at", "")),
+            evidence_state=clean_text(row.get("status", "")),
+            next_action=clean_text(row.get("reason") or "处理线上输出包留下的本地待办。"),
+            source_file="05_audit/online_todo_register.csv",
+            ui_primary_action="manual_pdf" if "fulltext" in clean_text(row.get("todo_type") or row.get("required_local_tool") or "").lower() else ("manual_supp_sync" if "supp" in clean_text(row.get("todo_type") or row.get("required_local_tool") or "").lower() or "zotero" in clean_text(row.get("todo_type") or row.get("required_local_tool") or "").lower() else "copy_to_ai"),
+            ui_manual_pdf_enabled="yes" if "fulltext" in clean_text(row.get("todo_type") or row.get("required_local_tool") or "").lower() else "",
+            ui_manual_supp_sync_enabled="yes" if "supp" in clean_text(row.get("todo_type") or row.get("required_local_tool") or "").lower() or "zotero" in clean_text(row.get("todo_type") or row.get("required_local_tool") or "").lower() else "",
+        )
+
+    for obj in writeback_rows:
+        plan_id = clean_text(obj.get("library_ops_plan_id") or obj.get("plan_id") or obj.get("zotero_plan_id") or "")
+        plan_status = _library_ops_effective_status(plan_id) if plan_id else ""
+        qstatus = _queue_status(obj.get("status", ""))
+        status = "resolved" if plan_status in {"synced", "applied"} or qstatus == "resolved" else ("closed_rejected_or_deferred" if plan_status == "failed" or qstatus == "rejected" else "open")
+        add(
+            task_id=_evidence_closure_task_id("ZWB", plan_id or obj.get("target") or obj.get("doi") or obj.get("title")),
+            task_type="zotero_writeback_plan",
+            paragraph_id=clean_text(obj.get("paragraph_id", "")),
+            target=clean_text(obj.get("doi") or obj.get("zotero_key") or obj.get("target") or plan_id),
+            title=clean_text(obj.get("title", "")),
+            source_register="zotero_stage4_writeback_plan",
+            source_key=plan_id,
+            required_path="library_ops_watcher_or_manual_zotero_writeback",
+            blocking_level=clean_text(obj.get("blocking_level", "")),
+            status=status,
+            resolved_by="watcher" if plan_status in {"synced", "applied"} else "",
+            related_plan_id=plan_id,
+            evidence_state=plan_status or clean_text(obj.get("status", "")),
+            next_action="等待 watcher 自动写回 Zotero；若失败则人工在远端 Zotero 应用标签/笔记后登记。",
+            source_file="06_zotero_writeback/zotero_stage4_writeback_plan.jsonl",
+            ui_primary_action="manual_supp_sync" if status == "open" else "",
+            ui_manual_supp_sync_enabled="yes" if status == "open" else "",
+        )
+
+    # Deduplicate by task_id, keeping the last and most up-to-date row.
+    deduped: dict[str, dict[str, str]] = {}
+    for row in rows:
+        tid = row.get("task_id", "")
+        if not tid:
+            continue
+        prev = deduped.get(tid)
+        if prev and _queue_status(prev.get("status", "")) == "resolved" and _queue_status(row.get("status", "")) != "resolved":
+            continue
+        deduped[tid] = row
+    return list(deduped.values())
 
 def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
     """Summarise evidence gaps, fulltext requests, supplemental papers and Zotero writeback plans.
@@ -388,6 +831,20 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
         else:
             writeback_pending.append(obj)
 
+    evidence_todo_rows = _build_evidence_closure_todo_rows(
+        evidence_rows=evidence_rows,
+        supplement_rows=supplement_rows,
+        fulltext_rows=fulltext_rows,
+        online_todo_rows=online_todo_rows,
+        writeback_rows=writeback_rows,
+    )
+    evidence_todo_open = [r for r in evidence_todo_rows if _queue_status(r.get("status", "")) == "open"]
+    evidence_todo_resolved = [r for r in evidence_todo_rows if _queue_status(r.get("status", "")) == "resolved"]
+    evidence_todo_closed = [r for r in evidence_todo_rows if _queue_status(r.get("status", "")) == "rejected"]
+    evidence_todo_manual = [r for r in evidence_todo_open if "manual" in clean_text(r.get("required_path", "")).lower() or "manual" in clean_text(r.get("status", "")).lower()]
+    evidence_todo_watcher = [r for r in evidence_todo_open if "watcher" in clean_text(r.get("required_path", "")).lower()]
+    evidence_todo_local_ai = [r for r in evidence_todo_open if "local_ai" in clean_text(r.get("required_path", "")).lower()]
+
     pending_work = {
         "open_evidence_gaps": len(evidence_open),
         "proposed_supplements": len(supplement_proposed),
@@ -444,10 +901,22 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
         )
 
     return {
-        "policy": "AI decides adoption during A/B/C. Proposed rows are not evidence; adopted supplemental papers are queued to library-ops watcher for automatic Zotero sync. Fulltext must be resolved in Step 8 before Step 9; failed fulltext rows need manual supply and remain blocking until marked used.",
-        "needs_attention": needs_attention,
+        "policy": "AI decides adoption during A/B/C. Proposed rows are not evidence; adopted supplemental papers are queued to library-ops watcher for automatic Zotero sync. Fulltext must be resolved in Step 8 before Step 9; failed fulltext rows need manual supply and remain blocking until marked used. The canonical UI table for this phase is evidence_closure_todo_register.csv; local AI, human manual actions, and watcher results can all close its tasks after refresh.",
+        "needs_attention": needs_attention or bool(evidence_todo_open),
         "attention_text": attention_text,
         "pending_work": pending_work,
+        "evidence_closure_todos": {
+            "total": len(evidence_todo_rows),
+            "open": len(evidence_todo_open),
+            "resolved": len(evidence_todo_resolved),
+            "closed_rejected_or_deferred": len(evidence_todo_closed),
+            "manual_path_open": len(evidence_todo_manual),
+            "watcher_path_open": len(evidence_todo_watcher),
+            "local_ai_path_open": len(evidence_todo_local_ai),
+            "file": "05_audit/evidence_closure_todo_register.csv",
+            "top_open": evidence_todo_open[:20],
+        },
+        "_evidence_closure_todo_rows": evidence_todo_rows,
         "evidence_gaps": {
             "total": len(evidence_rows),
             "open": len(evidence_open),
@@ -632,8 +1101,11 @@ def refresh_stage4_progress(section_dir: str | Path, *, write: bool = True) -> d
         overall = "in_progress"
     else:
         overall = "not_started"
+    if write and sec_dir.exists():
+        reconcile_stage4_evidence_closure(sec_dir)
     queue_summary = summarize_stage4_queues(sec_dir)
     dashboard = build_stage4_markdown_dashboard(sec_dir, output_status=output_status, queue_summary=queue_summary)
+    evidence_closure = build_stage4_evidence_closure_summary(queue_summary, dashboard)
     progress = {
         "workflow_step": STAGE4_WORKFLOW_STEP,
         "section": manifest.get("section") or sec_dir.name,
@@ -644,13 +1116,150 @@ def refresh_stage4_progress(section_dir: str | Path, *, write: bool = True) -> d
         "audit": {name: _audit_status(sec_dir / rel) for name, rel in AUDIT_TARGETS.items()},
         "queues": queue_summary,
         "dashboard": dashboard,
+        "evidence_closure": evidence_closure,
         "workspace": str(sec_dir),
     }
     if write and sec_dir.exists():
+        evidence_todo_rows = queue_summary.get("_evidence_closure_todo_rows") or []
+        _write_csv_dicts(sec_dir / AUDIT_TARGETS["evidence_closure_todo_register"], evidence_todo_rows, EVIDENCE_CLOSURE_TODO_HEADERS)
         (sec_dir / "stage4_progress.json").write_text(json.dumps(progress, ensure_ascii=False, indent=2), encoding="utf-8")
         _write_progress_markdown(sec_dir, progress)
         _write_stage4_dashboard_markdown(sec_dir, progress)
     return progress
+
+
+def register_stage4_manual_fulltext_pdf(
+    section_dir: str | Path,
+    *,
+    pdf_path: str | Path,
+    request_id: str = "",
+    ref_or_doi: str = "",
+    zotero_key: str = "",
+    title: str = "",
+    paragraph_id: str = "",
+    library_ops_plan_id: str = "",
+    attach_report: str = "",
+) -> dict[str, Any]:
+    """Record that a user supplied and attached a PDF, pending AI reading."""
+    sec_dir = Path(section_dir).expanduser().resolve()
+    (sec_dir / "00_overview").mkdir(parents=True, exist_ok=True)
+    audit_path = sec_dir / AUDIT_TARGETS["fulltext_request_register"]
+    rid = clean_text(request_id) or f"FT:{clean_text(ref_or_doi) or clean_text(zotero_key) or Path(pdf_path).stem}"
+    row = {
+        "request_id": rid,
+        "ref_or_doi": clean_text(ref_or_doi),
+        "zotero_key": clean_text(zotero_key),
+        "title": clean_text(title),
+        "paragraph_id": clean_text(paragraph_id),
+        "requested_tool": "manual_pdf_supply_via_app",
+        "plan_id": clean_text(library_ops_plan_id),
+        "library_ops_plan_id": clean_text(library_ops_plan_id),
+        "status": "manual_pdf_attached_needs_ai_read",
+        "evidence_access": "pdf_attached_needs_ai_read",
+        "used_in_current_draft": "no",
+        "resolved_file_or_note": clean_text(attach_report) or str(Path(pdf_path).expanduser().resolve()),
+        "failure_reason": "",
+        "manual_supply_instruction": "PDF 已通过 ReviewFlow app 挂回 Zotero；下一步让本地 AI 调用 zotero_fetch(include_pdf_text=true) 或等价工具读取正文，成功后调用 stage4_mark_fulltext_used 并刷新进度。",
+        "sync_policy": "manual_pdf_attached_then_ai_reads",
+    }
+    _upsert_stage4_csv_row(audit_path, row, key_fields=["request_id", "ref_or_doi", "zotero_key"])
+    _append_stage4_action_log(
+        sec_dir,
+        phase="manual_fulltext_supply",
+        action="manual_pdf_attached_needs_ai_read",
+        target=ref_or_doi or zotero_key or title or rid,
+        reason="User supplied a PDF through ReviewFlow app; evidence is not closed until AI reads PDF text and marks used.",
+        output_file_or_plan_id=library_ops_plan_id or attach_report or str(pdf_path),
+        human_review="pending_ai_read",
+    )
+    progress = refresh_stage4_progress(sec_dir)
+    return {
+        "status": "manual_pdf_attached_needs_ai_read",
+        "request_id": rid,
+        "library_ops_plan_id": library_ops_plan_id,
+        "progress": progress,
+    }
+
+
+def build_stage4_evidence_closure_summary(queue_summary: dict[str, Any], dashboard: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return the Step 8 evidence-closure state in a compact MCP-friendly form."""
+    pending = queue_summary.get("pending_work") or {}
+    dashboard = dashboard or {}
+    todo_summary = queue_summary.get("evidence_closure_todos") or {}
+    top_open = todo_summary.get("top_open") or []
+    remaining_actions: list[str] = []
+
+    for row in top_open[:12]:
+        target = clean_text(row.get("target_ref_or_doi") or row.get("title") or row.get("task_id"))
+        path = clean_text(row.get("required_path") or "local_ai_mcp")
+        action = clean_text(row.get("next_action") or "处理并刷新证据闭环待办表。")
+        remaining_actions.append(f"{row.get('task_type', 'evidence_task')}: {target}｜path={path}｜{action}")
+
+    if not remaining_actions:
+        def add_action(count_key: str, message: str) -> None:
+            try:
+                count = int(pending.get(count_key, 0) or 0)
+            except Exception:
+                count = 0
+            if count > 0:
+                remaining_actions.append(message.format(count=count))
+
+        add_action("pending_online_local_todos", "处理 {count} 个 online/local TODO：核销 LOCAL_AI_TODO.md 与 online_todo_register.csv。")
+        add_action("open_evidence_gaps", "关闭 {count} 个证据缺口：补充可引用文献、全文或将缺口标为 rejected/deferred 并说明原因。")
+        add_action("proposed_supplements", "判定 {count} 个补文献候选：adopt/reject/defer；采用项需进入 Zotero 同步队列。")
+        add_action("accepted_or_used_supplements_pending_zotero", "等待或执行 {count} 个已采用补文献的 Zotero 同步：启动 watcher 或检查 apply report。")
+        add_action("pending_fulltext_requests", "处理 {count} 个全文请求：执行 fulltext queue，读取 PDF/fulltext 后调用 stage4_mark_fulltext_used。")
+        add_action("failed_fulltext_manual_supply", "人工补充 {count} 个失败全文：把 PDF 加到远端 Zotero 条目或 MCP 可读位置后重新读取并标记 used。")
+        add_action("pending_zotero_writeback_plans", "处理 {count} 个 Zotero 写回计划：启动 watcher、重放 apply bundle 或检查 Zotero apply 错误。")
+
+    fulltext = queue_summary.get("fulltext_requests") or {}
+    try:
+        fetched_not_used = int(fulltext.get("fetched_not_marked_used", 0) or 0)
+    except Exception:
+        fetched_not_used = 0
+    if fetched_not_used:
+        remaining_actions.append(f"已有 {fetched_not_used} 个全文下载/获取完成但未被 AI 标记使用：读取 PDF text 后调用 stage4_mark_fulltext_used。")
+
+    manual_supply = list(fulltext.get("failed_details") or [])
+    risk_flags = list(dashboard.get("risk_flags") or [])
+    pending_total_keys = [
+        "pending_online_local_todos",
+        "open_evidence_gaps",
+        "proposed_supplements",
+        "accepted_or_used_supplements_pending_zotero",
+        "pending_fulltext_requests",
+        "failed_fulltext_manual_supply",
+        "pending_zotero_writeback_plans",
+    ]
+    if todo_summary:
+        evidence_pending_total = int(todo_summary.get("open", 0) or 0)
+    else:
+        evidence_pending_total = sum(int(pending.get(k, 0) or 0) for k in pending_total_keys) + fetched_not_used
+    status = "evidence_closed" if evidence_pending_total == 0 else "evidence_open"
+    if status == "evidence_closed":
+        message = "证据闭环未解析出剩余阻塞项；可进入 Step 9 写 C 段落，仍需人工终审。"
+    else:
+        message = f"证据闭环仍有 {evidence_pending_total} 个待处理项；先处理 remaining_actions 和 manual_fulltext_supply_needed。"
+
+    return {
+        "status": status,
+        "evidence_pending_total": evidence_pending_total,
+        "attention_text": queue_summary.get("attention_text", ""),
+        "pending_work": pending,
+        "remaining_actions": remaining_actions,
+        "manual_fulltext_supply_needed": manual_supply,
+        "risk_flags": risk_flags[:12],
+        "message": message,
+        "source_files": {
+            "progress": "00_overview/STAGE4_PROGRESS.md",
+            "dashboard": "00_overview/STAGE4_DASHBOARD.md",
+            "fulltext_requests": "05_audit/fulltext_request_register.csv",
+            "supplement_candidates": "05_audit/supplement_candidate_register.csv",
+            "online_todos": "05_audit/online_todo_register.csv",
+            "evidence_closure_todos": "05_audit/evidence_closure_todo_register.csv",
+            "step8_report": "05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md",
+        },
+    }
 
 
 def _write_inputs(
@@ -806,7 +1415,8 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
     _write_csv_if_missing(
         audit / "supplement_candidate_register.csv",
         [
-            "candidate_id", "paragraph_id", "title", "doi", "source", "why_needed", "support_claim", "mcp_query",
+            "candidate_id", "paragraph_id", "title", "doi", "source", "publication_type", "study_type",
+            "research_article_priority", "non_research_justification", "why_needed", "support_claim", "mcp_query",
             "decision", "status", "relation_to_section", "core_relevance", "directness", "fulltext_requirement",
             "fulltext_reason", "must_fetch_before_step9", "recommended_local_action", "evidence_access",
             "used_in_current_draft", "zotero_plan_id", "library_ops_plan_id", "zotero_sync_status", "sync_policy",
@@ -826,6 +1436,10 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
         audit / "online_todo_register.csv",
         ["todo_id", "paragraph_id", "todo_type", "target_ref_or_doi", "title", "reason", "required_local_tool", "blocking_level", "status", "resolved_by", "source_package"],
     )
+    _write_csv_if_missing(
+        audit / "evidence_closure_todo_register.csv",
+        EVIDENCE_CLOSURE_TODO_HEADERS,
+    )
     step8_report = audit / "STEP8_EVIDENCE_RESOLUTION_REPORT.md"
     if not step8_report.exists():
         step8_report.write_text(
@@ -836,7 +1450,7 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
 ## Required at Step 8 completion
 
 - [ ] 所有采用的 `[ONLINE_SUPP:*]` 已检索、去重、同步或排除。
-- [ ] 采用的补充文献已打 `{section}` / `stage4:{section}` / `AI补充` / `AI章节分类记录` 标签，并写入 AI章节分类记录。
+- [ ] 采用的补充文献已按既有文献库规则打标签：直接相关 / core 文献用 `#{section}`，间接相关 / 背景上下文文献用 `##{section}`；可额外打 `stage4:{section}`、`AI补充`、`AI章节分类记录`，并写入 AI章节分类记录。
 - [ ] `core_direct_adopt` 或 `required_before_step9` 的全文已下载/读取并挂到远端 Zotero，或登记为 `failed_needs_manual_supply`。
 - [ ] ScienceDirect/Elsevier 全文已优先走 MCP/API 或 direct resolver，不先走浏览器。
 - [ ] 每段进入 Step 9 前的 confirmed_refs、adopted_supplements、fulltext_used、still_missing 已列出。
@@ -858,7 +1472,8 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
 
 ## Typical TODO types
 
-- online_supp_sync：把 `[ONLINE_SUPP:*]` 检索、去重、同步到 Zotero，并补 `#section` / `stage4:section` / `AI补充` / `AI章节分类记录`。
+- evidence_closure_todo：以 `05_audit/evidence_closure_todo_register.csv` 为 Step 8 总待办表；本地 AI、人工补全文/补文献、watcher 自动同步完成后刷新本节进度即可核销。
+- online_supp_sync：把 `[ONLINE_SUPP:*]` 检索、去重、同步到 Zotero，并补本节真实相关性标签：直接相关 / core 用 `#{section}`，间接相关 / context 用 `##{section}`；可额外补 `stage4:{section}`、`AI补充`、`AI章节分类记录`；不要写入字面量 `#section`、`##section`、`stage4:section` 或裸 `{section}`。
 - fulltext_fetch：下载或读取 Zotero PDF / ScienceDirect 全文；ScienceDirect 必须先走 MCP/API，失败后才 browser/manual；实际使用后标记 `used_in_current_draft`。
 - citation_normalize：把线上临时引用改成 `[REXXX]` 或 `[SUPP:DOI]`。
 - manual_fulltext_supply：MCP/API 与 watcher 都拿不到全文时，由用户把 PDF 人工加入远端 Mac 的 Zotero 条目或远端项目可读位置，再让本地 AI 重新读取并核销。
@@ -898,7 +1513,8 @@ def _write_zotero_writeback_template(sec_dir: Path, section: str, title: str, ta
             "doi": "",
             "title": "",
             "target_collection": target_collection or "",
-            "tags": [section, f"stage4:{section}", "AI章节分类记录"],
+            "tags": [f"#{section}", f"stage4:{section}", "AI章节分类记录"],
+            "tag_policy": f"Use #{section} for direct/core relevance; use ##{section} for indirect/context relevance. Do not use bare {section} or placeholder #section/##section/stage4:section.",
             "note_title": "AI章节分类记录",
             "note_body": f"Stage4 section {section} {title}: 补充文献/现有文献的章节用途、段落用途和证据类型写在这里。",
             "source_output": "05_audit/supplement_candidate_register.csv",
@@ -1026,15 +1642,18 @@ def _stage8_9_boundary_policy(ctx: dict[str, Any]) -> str:
 
 
 def _fulltext_route_policy(ctx: dict[str, Any]) -> str:
-    return """## Fulltext route policy — especially ScienceDirect / Elsevier
+    return """## Fulltext route policy — DOI / Crossref / browser-aware route map
 
-全文获取必须按证据优先级执行，不能直接跳到浏览器下载：
+全文获取必须按证据优先级执行，不能直接跳到浏览器下载。对每个 required/core/direct 全文任务，除非 Zotero 已有可读正文 PDF，否则应先跑 DOI resolver：
 
-1. 先查 Zotero 是否已有附件、notes、PDF text 或可读全文片段。
-2. 对 Elsevier / ScienceDirect 文献，拿到 DOI 后必须优先通过 MCP/API：`sciencedirect_fulltext_by_doi`、`resolve_fulltext_path` 或由 `stage4_request_fulltext_for_draft` 创建的 library-ops 计划。不要先走浏览器，也不要把浏览器下载当作 ScienceDirect 默认路径。
-3. 只有在 ScienceDirect MCP/API 明确失败、无权限、无 DOI 或无可用正文时，才允许进入 browser / institutional login fallback；失败原因必须写入 `fulltext_request_register.csv` 的 `failure_reason` / `resolved_file_or_note` / `manual_supply_instruction`。
-4. 对非 ScienceDirect 文献，仍应先走 Zotero、publisher/API/direct candidate、Unpaywall/Crossref，再走浏览器 fallback。
-5. `queued_for_watcher`、`pending`、`failed`、`online_todo_need_local_fulltext` 都不是可引用证据。只有实际读到 PDF text / fulltext 并调用 `stage4_mark_fulltext_used` 后，才能在 C 段落使用全文细节。
+1. **Zotero first**：先查远端 Zotero 是否已有附件、notes、PDF text 或可读全文片段。若已有正文 PDF，读取正文后再 `stage4_mark_fulltext_used`。
+2. **DOI resolver second**：调用 `resolve_fulltext_path(doi, create_fetch_plan=true)` 或等价 MCP 工具，检查 `recommended_route`、`candidates`、`unpaywall`、`crossref.links`、`browser_landing_url` 和自动创建的 `plan_id`。Crossref 在这里主要用于 publisher metadata、DOI landing URL、license/link 候选；它不是“已读全文”的证明。
+3. **Elsevier / ScienceDirect special case**：对 Elsevier / ScienceDirect / `10.1016/*`，拿到 DOI 后必须优先通过 `sciencedirect_fulltext_by_doi`、`resolve_fulltext_path` 的 Elsevier direct/API candidates，或由 `stage4_request_fulltext_for_draft` 创建的 library-ops 计划。不要先走浏览器，也不要把浏览器下载当作 ScienceDirect 默认路径。
+4. **Non-Elsevier direct/OA/Crossref path**：对非 ScienceDirect 文献，先走 publisher/API/direct candidate、Unpaywall/OA、Crossref fulltext/link candidates，再执行或等待 fulltext_fetch plan。Crossref link 若只是 landing page 或 metadata，不得当成 PDF/fulltext。
+5. **Browser / institutional login fallback**：只有在 Zotero、publisher/API/direct、Unpaywall/Crossref、library-ops queue 均不可用或失败后，才进入 browser fallback。优先复用远端 Mac 的持久浏览器会话；必要时调用 `browser_session_start` / `browser_session_open_logins` / `browser_session_open_doi` / `browser_download_fulltext_for_plan`。若需要人工机构登录、验证码或付费访问，标记为 browser/manual pending 或 `failed_needs_manual_supply`，不要假装完成。
+6. **Manual supply**：仍失败时，要求用户把正文 PDF 加到远端 Mac 的 Zotero 条目，或放到远端 MCP 可读位置，然后重跑 Step 8；不要依赖本地 AI 客户端 Mac 的文件副本。
+7. Supporting Information / Supplementary Material / ESI / MMC 不能替代正文全文；如果执行报告出现 `supplementary_pdf_rejected=true` 或 `failure_reason=supplementary_pdf:*` / `supplementary_candidate:*`，必须把该全文请求标为 `failed_needs_manual_supply` 或继续寻找正文 PDF，不能调用 `stage4_mark_fulltext_used`。
+8. `queued_for_watcher`、`pending`、`failed`、`browser_login_needed`、`waiting_for_human_browser_login`、`manual_pdf_attached_needs_ai_read`、`local_ai_read_required`、`online_todo_need_local_fulltext` 都不是可引用证据。只有实际读到正文 PDF text / fulltext 并调用 `stage4_mark_fulltext_used` 后，才能在 C 段落使用全文细节。
 """
 
 
@@ -1400,11 +2019,15 @@ def build_online_roundtrip_static_prompt(ctx: dict[str, Any]) -> str:
 - 你可以基于自身可访问数据库补充文献和提出引用建议，但这些文献在本项目内仍是 `needs_local_mcp_sync`，必须交给 Step 8 本地 AI/MCP 归一化。
 - 你认为需要全文时，不要直接让浏览器优先处理 ScienceDirect。请在 TODO 中指定：本地 Step 8 先走 Zotero，Elsevier/ScienceDirect DOI 再走 MCP/API `sciencedirect_fulltext_by_doi` 或 fulltext queue，失败后才人工/browser。
 
+## Online supplement policy
+
+线上 AI 可以受控补文献，但必须 `local-library-first`，且补充文献应以研究型论文为主：original research article、methods paper、benchmark paper、dataset/resource paper、data descriptor 或高质量研究型 preprint。Review/meta-analysis 只能作为背景或综述定位，默认不能作为本节 core/direct evidence；perspective/editorial/comment/news/blog/company white paper/patent/book chapter/protocol-only/supplement-only 不应作为 core 直接证据。每条 `[ONLINE_SUPP:*]` 都必须写 `publication_type`、`study_type`、`research_article_priority`，非研究型必须写 `non_research_justification` 并交给本地 Step 8 判断。
+
 ## Citation rules in online mode
 
 1. 本地已有 seed 文献必须沿用 `[REXXX]`，不得改号。
 2. 你根据自身数据库或常识补充的文献必须用 `[ONLINE_SUPP:DOI]`；无 DOI 时用 `[ONLINE_SUPP:NO_DOI:短标题]`。
-3. `[ONLINE_SUPP:*]` 不能等同于已入 Zotero，也没有 `#section` / `stage4:section` 标签。本地合并后必须由本地 AI/MCP 检索、去重、同步到 Zotero，并生成 `AI章节分类记录`。
+3. `[ONLINE_SUPP:*]` 不能等同于已入 Zotero，也没有合法章节相关性标签。本地合并后必须由本地 AI/MCP 检索、去重、同步到 Zotero，并按既有文献库规则打 `#{ctx['section']}`（直接/core）或 `##{ctx['section']}`（间接/context），同时生成 `AI章节分类记录`。不得写入字面量 `#section`、`##section`、`stage4:section` 或裸章节号。
 4. 摘要中没有、且没有全文/PDF 片段支撑的信息，不得写成确定事实；写入 `fulltext_request_register.csv` 或 `online_todo_register.csv`。
 
 ## Required output package structure
@@ -1488,73 +2111,125 @@ todo_id,paragraph_id,todo_type,target_ref_or_doi,title,reason,required_local_too
 """
 
 
+
+def _stage8_task_type_playbook(ctx: dict[str, Any]) -> str:
+    return f"""## Evidence-closure TODO execution playbook
+
+`05_audit/evidence_closure_todo_register.csv` 是 Step 8 的**总待办视图**。它由 evidence_gap / supplement / fulltext / online_todo / Zotero writeback 等源表在刷新进度时自动合成。**不要直接编辑这张表**来“改状态”；必须更新对应 source register，或调用专用 MCP 工具，然后调用 `stage4_refresh_progress(section="{ctx['section']}")` 让系统重新核销。
+
+### 0. Driver loop — 本地 AI 必须按这个循环执行
+
+1. **确认远端工作区**：调用 `stage4_get_workspace(section="{ctx['section']}")` 和 `stage4_read_context(section="{ctx['section']}")`，确认返回的 `stage4_root` 与 `workspace` 是远端项目路径，并与提示词中的预期路径匹配。
+2. **读取总待办**：调用 `stage4_read_file(section="{ctx['section']}", file_key="evidence_closure_todo_register")` 或 `stage4_get_queue_summary(section="{ctx['section']}")`。把这张表当作执行清单，不要直接改它。
+3. **只处理未闭环状态**：`open`、`pending`、`queued`、`queued_for_watcher`、`waiting_for_watcher`、`manual_pdf_attached_needs_ai_read`、`local_ai_read_required`、`browser_login_needed`、`waiting_for_human_browser_login`、`failed_needs_manual_supply`、`manual_zotero_sync_needed`、`manual_zotero_synced_needs_verification`。`resolved`、`closed_rejected_or_deferred`、`duplicate`、`rejected`、`deferred` 只在报告中记录，不要重复处理。
+4. **排序处理**：先 `blocking_level=blocks_step9`，再 `required_before_step9`，最后 recommended/context。若同一对象同时有 supplement 与 fulltext 任务，先完成 Zotero 去重/同步/标签/`AI章节分类记录`，再处理全文读取。
+5. **失败项处理规则**：对 `failed_needs_manual_supply`，只有用户已人工补 PDF、人工登记 Zotero 同步，或 todo 中出现新的 MCP-readable path / Zotero key / manual supply evidence 时，才继续读取和核销；否则保留为人工待办，不要无意义地从头重试。
+6. **按 task_type 执行**：使用下面的 task_type 手册。能通过 MCP 完成的要主动完成；不能完成的转为 watcher/manual pending，写清下一步，不能假装 resolved。
+7. **工具可用性规则**：下表工具名是推荐工具。执行前以当前远端 MCP 实际暴露的工具为准；若某工具不存在，不要编造调用结果，改用等价 MCP 工具，或在 Step 8 报告中标为 `unavailable_tool` / `needs_manual_or_watcher`。
+8. **plan 状态规则**：如果有 `related_plan_id`，先查 library-ops plan 状态（如 `get_library_ops_plan` / `library_ops_plan_status` / `fetch_library_ops_plan` / `list_library_ops_queue` 等等价工具）。已 applied/synced 则刷新核销；pending 且 MCP 支持时再执行 `execute_library_ops_plan(plan_id, auto_apply_zotero=true)`；failed 则写 failure_reason 与人工同步/补全文说明。不要重复执行已完成 plan，也不要直接改 JSONL 冒充 watcher 完成。
+9. **刷新—报告—再刷新**：完成一轮处理后，先调用 `stage4_refresh_progress(section="{ctx['section']}")`，读取刷新后的 `evidence_closure_todo_register.csv` / `evidence_closure`。基于刷新后的状态写 `STEP8_EVIDENCE_RESOLUTION_REPORT.md`，然后再次调用 `stage4_refresh_progress(section="{ctx['section']}")`，最终按最后一次 refresh 返回的 `evidence_closure` 汇报。
+
+### 1. task_type → actions / tools / completion criteria
+
+| task_type | 执行要点 | 推荐 MCP 工具 | 完成标准 |
+|---|---|---|---|
+| `supplement_zotero_sync_or_decision` | 用 DOI/title/ONLINE_SUPP 查重；先查 existing DOI 与 Zotero，再查 Scopus/ScienceDirect；核实是否研究型论文；决定 duplicate / reject / defer / adopt。若用户已登记 Zotero 同步，先验证 Zotero key、DOI、章节标签和 `AI章节分类记录`。 | `zotero_search`, `zotero_fetch`, `scopus_search`, `sciencedirect_search`, `find_supplemental_papers`, `stage4_accept_supplement_for_draft`, `stage4_mark_supplement_manually_synced`, `stage4_upsert_audit_row` | duplicate/reject/defer：upsert `supplement_candidate_register` 写状态和理由。adopt：调用 `stage4_accept_supplement_for_draft`，带 publication type、study type、research priority、core/direct、fulltext requirement、章节标签、AI章节分类记录。人工/watcher 已同步且可验证时，调用 `stage4_mark_supplement_manually_synced`；不能验证则保留 `manual_zotero_synced_needs_verification`。 |
+| `research_article_type_validation` | 核实 publication_type / item type / study type，不要只凭标题猜。优先 original research、methods、benchmark、dataset/resource、data descriptor、research preprint。 | `zotero_search`, `zotero_fetch`, `scopus_search`, `sciencedirect_search`, `stage4_upsert_audit_row` | 研究型：补 `publication_type`, `study_type`, `research_article_priority=yes`。非研究型且被标为 core/direct：降级为 context、defer/reject，或新增替代研究型候选；不确定则保持 open 并写人工核验说明。 |
+| `fulltext_fetch_or_read` | 先定位 Zotero item/DOI/request_id；按下面“全文获取子流程”执行。人工补 PDF 后也只是 `manual_pdf_attached_needs_ai_read`，仍需读取正文并 mark used。 | `zotero_search`, `zotero_fetch(include_pdf_text=true)`, `resolve_fulltext_path(create_fetch_plan=true)`, `sciencedirect_fulltext_by_doi`, `stage4_request_fulltext_for_draft`, `execute_library_ops_plan(auto_apply_zotero=true)`, `browser_session_*`, `browser_download_fulltext_for_plan`, `stage4_mark_fulltext_used`, `stage4_upsert_audit_row` | 只有实际读取正文 PDF/fulltext，并确认不是 SI/ESI/MMC 后，才能调用 `stage4_mark_fulltext_used`。只下载、只挂 Zotero、只得到 Crossref link、只看到摘要都不算完成。失败则 upsert `fulltext_request_register` 为 `failed_needs_manual_supply` / `browser_login_needed` / `waiting_for_watcher`，写清人工补 PDF 或登录说明。 |
+| `evidence_gap_resolution` | 回看 A/B，判断缺的是 ref 数量、core/direct 证据、全文、引用归一化，还是段落本身应降级。段落证据数量以 workspace 配置的 `min_refs_per_paragraph`、B 大纲 supporting_refs 和人工标准为准；若无配置，可参考默认值，但不得为了凑数引入边界外文献。 | `stage4_read_file`, `zotero_search`, `zotero_fetch`, `stage4_accept_supplement_for_draft`, `stage4_request_fulltext_for_draft`, `stage4_upsert_audit_row` | 证据足够：upsert `evidence_gap_register` 为 `resolved`，写 confirmed refs/fulltexts。仍缺：创建 supplement/fulltext 任务并保持 open/waiting。无法解决：defer/reject 或 `write_with_caveat`，写理由。Step 8 不写 C 正文。 |
+| `online_todo_need_local_fulltext` 或含 fulltext 的 online todo | 当作全文任务处理，并把 online_todo 与 fulltext_request 关联。 | `stage4_request_fulltext_for_draft`, `stage4_mark_fulltext_used`, `stage4_upsert_audit_row`, `stage4_refresh_progress` | 全文已读并 mark used 后，才能把 `online_todo_register` 置为 resolved。只创建下载 plan 时只能标 `waiting_for_watcher` 或保持 open。 |
+| `online_todo_need_local_zotero_sync` 或含 supp/zotero 的 online todo | 当作补文献同步任务处理。若用户已手动同步 Zotero，先验证 Zotero key/DOI/标签/note。 | `zotero_search`, `zotero_fetch`, `stage4_accept_supplement_for_draft`, `stage4_mark_supplement_manually_synced`, `stage4_upsert_audit_row` | Zotero 已入库/去重，并完成章节标签、`AI章节分类记录`、段落用途后，才能核销 online todo。若只能创建 ingest/tag plan，则标 `waiting_for_watcher`。core/direct 文献同步后仍要检查是否另有全文任务。 |
+| `zotero_writeback_plan` | 先查 `related_plan_id` 的 library-ops 状态；已完成则只刷新核销，pending 才执行，failed 写人工说明。 | `get_library_ops_plan`, `library_ops_plan_status`, `fetch_library_ops_plan`, `list_library_ops_queue`, `execute_library_ops_plan`, `apply_library_ops_execution`, `stage4_mark_supplement_manually_synced`, `stage4_refresh_progress` | plan 已 applied/synced，或人工确认远端 Zotero 已完成并登记后，刷新进度核销。不要直接改 JSONL 冒充 watcher 完成，不要重复执行已完成 plan。 |
+| 其他 `online_local_todo` | 根据 `next_action` / `required_path` 映射到 supplement、fulltext、evidence_gap 或人工审查。 | `stage4_upsert_audit_row` 与上述对应工具 | 处理真实源问题后，再把 `online_todo_register` upsert 为 `resolved` / `deferred` / `waiting_for_watcher` / `failed_needs_manual_supply`。不确定时保持 open，并写清用户、watcher 或本地 AI 下一步。 |
+
+### 2. Fulltext subroutine — required/core/direct 全文必须走完
+
+对每个 required/core/direct 全文任务，按顺序尝试；不要直接跳到浏览器。
+
+1. **Zotero first**：`zotero_search` / `zotero_fetch(include_pdf_text=true)`。若远端 Zotero 已有或用户已人工补充正文 PDF，读取正文，确认不是 SI/ESI/MMC，再 `stage4_mark_fulltext_used`。
+2. **DOI resolver second**：无可读正文时调用 `resolve_fulltext_path(doi, title=..., publisher_hint=..., create_fetch_plan=true)`，检查 `recommended_route`、`plan_id`、`candidates`、`unpaywall`、`crossref.links`、`browser_landing_url`。Crossref 只是 metadata/link/candidate，不是全文已读证明。
+3. **Elsevier / ScienceDirect / `10.1016/*`**：必须优先 `sciencedirect_fulltext_by_doi`、Elsevier direct/API candidate 或 `stage4_request_fulltext_for_draft` / library-ops queue；不要先 browser，即使某处有 `prefer_browser=true`。
+4. **非 Elsevier**：按 resolver 返回顺序尝试 publisher/API/direct、Unpaywall/OA、Crossref fulltext/link candidates，再创建/执行 `fulltext_fetch` plan。
+5. **执行 plan**：若有 `related_plan_id` 或 resolver 新建 `plan_id`，先查 plan 状态；pending 且 MCP 暴露 `execute_library_ops_plan(plan_id, auto_apply_zotero=true)` 时执行一次；之后重新 `zotero_fetch(include_pdf_text=true)` 读取正文，再 mark used。
+6. **Browser fallback**：只有 Zotero、direct/API、OA/Crossref、queue 均失败后，才用 `browser_session_start` / `browser_session_open_logins` / `browser_session_open_doi` / `browser_download_fulltext_for_plan`。需要人工机构登录、验证码或付费权限时，标 `browser_login_needed`、`waiting_for_human_browser_login` 或 `failed_needs_manual_supply`。
+7. **Manual supply**：仍失败时，upsert `fulltext_request_register`：`status=failed_needs_manual_supply`，写 `failure_reason` 和 `manual_supply_instruction`：用户应在远端 Mac 的 Zotero 条目附加正文 PDF，或放到远端 MCP 可读位置；之后重跑 Step 8 读取并 mark used。没有新的人工补充线索时，保持人工待办，不要反复自动重试。
+
+### 3. Completion definitions — 不能提前核销
+
+- `supplement`：已 duplicate/rejected/deferred，或已 synced/manual_zotero_synced，且章节标签、`AI章节分类记录`、段落用途已写入；人工登记后还要能通过 Zotero metadata/tag/note 验证，否则保留 `manual_zotero_synced_needs_verification`。
+- `fulltext`：本地 AI 已实际读取正文 PDF/fulltext，并调用 `stage4_mark_fulltext_used`。只下载、只挂附件、只看到摘要/Crossref link 都不算完成。
+- `evidence_gap`：该段有足够 verified refs/fulltext support，或已明确 `write_with_caveat` / `defer` / `reject`，并写回源表。
+- `online_todo`：它指向的真实 supplement/fulltext/evidence action 已完成或合理 defer/reject，才可 resolved。
+- `watcher/manual`：watcher applied/synced，或人工补 PDF/同步文献已登记并被验证；全文 PDF 仍必须由本地 AI 读取并 mark used 后才关闭全文任务。
+"""
 def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
-    return f"""# Stage 4 Step 8 local evidence resolver prompt — after online A/B
+    return f"""# Stage 4 Step 8 local evidence resolver — evidence-closure executor
 
 目标 section：`{ctx['section']} {ctx['section_title']}`
 
-此提示词用于线上 AI 输出包合并后，由**本地 AI + 远端 MCP/Zotero**继续完成 Step 8 证据闭环。你的任务不是重写 A/B，也不是写 C 正式初稿；你的任务是把线上输出中的待办、`[ONLINE_SUPP:*]`、全文需求和段落证据缺口转化为本地可引用证据，并生成 Step 8 证据解析报告。Step 9 才写 C 逐段初稿。
+你的任务是执行 Step 8 证据闭环：把线上 A/B 输出中的 `[ONLINE_SUPP:*]`、全文请求、Zotero 同步、online todo 和段落证据缺口，转成远端项目中可追踪、可刷新、可核销的证据状态。**不要重写 A/B，不要写 C 正式初稿；Step 9 才写 `09_paragraphs/Pxx.md` 和 `09_section_draft.md`。**
 
 {_remote_mcp_write_policy(ctx)}
 
 {_stage8_9_boundary_policy(ctx)}
 
-{_fulltext_route_policy(ctx)}
+## What to read first
 
-## Step 8 scope — allowed / not allowed
+开始后按顺序读取：
 
-Allowed in this step:
+1. `stage4_get_workspace(section="{ctx['section']}")` 与 `stage4_read_context(section="{ctx['section']}")`。
+2. `05_audit/evidence_closure_todo_register.csv`。这是本次执行的主任务清单。
+3. 相关源表：`supplement_candidate_register.csv`、`fulltext_request_register.csv`、`online_todo_register.csv`、`evidence_gap_register.csv`、`LOCAL_AI_TODO.md`、`01_inputs/*_existing_dois.txt`、A 分析与 B 大纲。
 
-1. 读取 A/B、online todo、补文献候选、全文请求、已有 DOI、Zotero 状态。
-2. 处理 `[ONLINE_SUPP:DOI]` / `[ONLINE_SUPP:NO_DOI:*]`：检索、去重、决定 adopt/reject/defer。
-3. 对 adopt 的补文献调用 `stage4_accept_supplement_for_draft(...)`，创建 Zotero 同步计划并补 `#section`、`stage4:section`、`AI补充`、`AI章节分类记录`。
-4. 对需要全文的文献先查 Zotero 附件；ScienceDirect/Elsevier DOI 必须先走 `sciencedirect_fulltext_by_doi` 或 fulltext MCP/API 队列；非 Elsevier 再按 direct/API/OA/browser fallback 顺序处理。
-5. 实际读到 PDF text / fulltext 后调用 `stage4_mark_fulltext_used(...)`。
-6. 对拿不到的全文，使用 `stage4_upsert_audit_row(...)` 把 `fulltext_request_register.csv` 标为 `failed_needs_manual_supply` 或 `queued_for_watcher`，写清 `failure_reason` 和 `manual_supply_instruction`。
-7. 使用 `stage4_upsert_audit_row(...)` 核销 `online_todo_register.csv` 中已解决的事项；必要时用 `stage4_write_audit_markdown(..., audit_key="local_ai_todo")` 更新 `LOCAL_AI_TODO.md`。
-8. 输出 `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`，并调用 `stage4_refresh_progress(section="{ctx['section']}")`。
+如果 MCP 不可用或 workspace 不匹配，停止写入，只在聊天中列出待执行的远端 MCP 调用计划。
 
-Not allowed in this step:
+{_stage8_task_type_playbook(ctx)}
 
-- 不写 `03_outputs/09_paragraphs/Pxx.md`。
-- 不写 `03_outputs/09_section_draft.md`。
-- 不把 `[ONLINE_SUPP:*]` 直接留在 C 正文。
-- 不在本机文件系统写项目副本。
+## Step 8 allowed writes
 
-## Required workflow
+只允许通过远端 MCP 写这些 Step 8 结果：
 
-1. 调用 `stage4_read_context(section="{ctx['section']}")` 读取本节工作区、A/B 输出和 audit 队列。
-2. 读取 `05_audit/LOCAL_AI_TODO.md`、`05_audit/online_todo_register.csv`、`supplement_candidate_register.csv`、`fulltext_request_register.csv`、`01_inputs/*_existing_dois.txt`。
-3. 对每条 `[ONLINE_SUPP:*]` 或线上建议文献：
-   - 先查 existing DOI，避免重复。
-   - 用 `zotero_search` / `scopus_search` / `find_supplemental_papers` 核实。
-   - 若决定本轮采用，调用 `stage4_accept_supplement_for_draft(...)`。
-   - 若不采用，调用 `stage4_upsert_audit_row(..., audit_key="supplement_candidate_register", key_fields_csv="doi,candidate_id,title")` 更新为 `rejected` / `duplicate` / `deferred`。
-4. 对每条 `online_todo_need_local_fulltext` 或 A/B 标记的 `needs_local_fulltext`：
-   - 先通过 ZoteroKey/DOI 定位文献。
-   - 如果已有 Zotero PDF/附件，读取 PDF text 并视情况 `stage4_mark_fulltext_used(...)`。
-   - 如果是 ScienceDirect/Elsevier DOI，先调用 `sciencedirect_fulltext_by_doi`；需要排队则调用 `stage4_request_fulltext_for_draft(...)`，不要先走浏览器。
-   - 如果 MCP/API/队列失败，再允许 browser/institutional fallback；仍失败则标 `failed_needs_manual_supply`，写人工补充方法。
-5. 逐段检查 B 大纲：每段是否至少有 {ctx['min_paragraph_refs']} 篇可引用证据，是否有全文已读支撑关键事实。
-6. 生成段落级 Step 8 结果：`confirmed_refs`、`adopted_supplements`、`fulltext_used`、`still_missing`、`step9_decision=evidence_closed/write_with_caveat/pause_for_local_evidence`。
-7. 写入 `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`；如可调用工具，使用：
-   `stage4_write_audit_markdown(section="{ctx['section']}", audit_key="step8_evidence_resolution_report", content=..., append=False)`。
-8. 最后调用 `stage4_refresh_progress(section="{ctx['section']}")`。刷新后如果仍有 `failed_needs_manual_supply` 或 pending fulltext，dashboard 必须显示阻塞项，供人工补充。
+- `supplement_candidate_register.csv`：补文献 duplicate/adopt/reject/defer/manual_zotero_synced 等状态。
+- `fulltext_request_register.csv`：全文 queued/used/failed/manual/browser pending 等状态。
+- `online_todo_register.csv`：只有真实源任务完成后才核销。
+- `evidence_gap_register.csv`：段落证据缺口 resolved/waiting/write_with_caveat/defer 等状态。
+- `LOCAL_AI_TODO.md`：保留仍需人工/watcher/本地 AI 继续处理的事项。
+- `STEP8_EVIDENCE_RESOLUTION_REPORT.md`：Step 8 汇总报告。
+
+不要直接编辑 `evidence_closure_todo_register.csv`；它由 `stage4_refresh_progress` 自动重建。不要写 `03_outputs/09_paragraphs/*`、`09_section_draft.md` 或 `09_section_completion_report.md`。
+
+## Supplemental-literature policy
+
+线上 AI 补充文献应以研究型论文为主：original research、methods、benchmark、dataset/resource、data descriptor 或高质量研究型 preprint。Review/meta-analysis 只能作为背景或定位，默认不能作为 core/direct evidence。Perspective/editorial/comment/news/blog/company white paper/patent/book chapter/protocol-only/supplement-only 不应作为 core 直接证据。
+
+采用补文献时：
+
+- 先查 existing DOI 与 Zotero，避免重复。
+- 直接/core 相关标签用 `#{ctx['section']}`；间接/context 用 `##{ctx['section']}`；可附加 `stage4:{ctx['section']}`、`AI补充`、`AI章节分类记录`。
+- 不要写占位标签 `#section` / `##section` / `stage4:section` 或裸章节号。
+- `[ONLINE_SUPP:*]` 不能直接当作 `[REXXX]`；必须经 Step 8 同步/去重/标签/全文状态处理后，Step 9 才能引用归一化后的证据。
 
 ## Step 8 report format
+
+用 `stage4_write_audit_markdown(section="{ctx['section']}", audit_key="step8_evidence_resolution_report", content=..., append=False)` 写入：
 
 ```markdown
 # STEP8 Evidence resolution report — {ctx['section']} {ctx['section_title']}
 
 ## Summary
-- online_supp_total:
+- evidence_closure_status:
 - online_supp_adopted:
 - online_supp_rejected_or_deferred:
-- fulltext_requested:
 - fulltext_used:
 - fulltext_failed_needs_manual_supply:
+- watcher_pending:
+- manual_actions_needed:
 - paragraphs_ready_for_step9:
 - paragraphs_paused:
+
+## Evidence closure TODO snapshot
+| task_id | task_type | target | blocking_level | status_after_refresh | next_action |
+|---|---|---|---|---|---|
 
 ## Paragraph readiness
 | paragraph_id | confirmed_refs | adopted_supplements | fulltext_used | still_missing | step9_decision | notes |
@@ -1568,19 +2243,23 @@ Not allowed in this step:
 - Pxx: evidence_closed / write_with_caveat / pause_for_local_evidence
 ```
 
-## Manual fulltext supply instruction template
-
-当全文拿不到时，写入以下含义的说明：
-
-```text
-请用户在远端 Mac 的 Zotero 中找到或创建该 DOI 条目，把 PDF 作为附件加入该条目；或把 PDF 放到远端项目/MCP 可读的人工附件位置。然后让本地 AI 重新调用 zotero_fetch(include_pdf_text=true) 或等价工具读取，成功后调用 stage4_mark_fulltext_used，并刷新本节进度。
-```
-
 ## Completion rule
 
-Step 8 完成时，不要输出 C 正文。只输出并写回证据闭环状态。接下来用户再复制 `09_PARAGRAPH_WRITING_PROMPT_TEMPLATE`，进入 Step 9。
-"""
+结束时必须按这个顺序收尾：
 
+1. 先调用 `stage4_refresh_progress(section="{ctx['section']}")`，读取刷新后的 `evidence_closure_todo_register.csv` 和 `evidence_closure`。
+2. 基于刷新后的状态写 `STEP8_EVIDENCE_RESOLUTION_REPORT.md`，不要把处理前的旧 open 任务写成最终状态。
+3. 再调用一次 `stage4_refresh_progress(section="{ctx['section']}")`，让 dashboard 记录 Step 8 报告已写入。
+4. 最终聊天回复不要输出 C 正文，只根据最后一次 refresh 返回的 `evidence_closure` 汇报：
+
+- `status`
+- `evidence_pending_total`
+- `remaining_actions`
+- `manual_fulltext_supply_needed`
+- 哪些任务应由本地 AI 继续、哪些等 watcher、哪些需要人工补 PDF/同步 Zotero
+
+只有当 `status=evidence_closed`，才说明可以进入 Step 9；否则先继续处理剩余证据闭环任务。
+"""
 
 def build_protocol_prompt(ctx: dict[str, Any]) -> str:
     return f"""# MCP + Zotero protocol for Stage 4 section drafting
@@ -1602,12 +2281,14 @@ def build_protocol_prompt(ctx: dict[str, Any]) -> str:
 - `zotero_search`：查找 Zotero 库中可能已存在的相关文献。
 - `scopus_search`：围绕段落证据缺口检索 Scopus。
 - `find_supplemental_papers`：结合 existing DOI 排除重复，生成候选。
-- `sciencedirect_fulltext_by_doi`：在权限允许时获取 ScienceDirect 全文。
+- `resolve_fulltext_path`：按 DOI/标题解析 publisher/API/direct、Unpaywall、Crossref links、browser landing URL，并可创建 fulltext_fetch plan。Crossref links 只是候选，不等于已读全文。
+- `sciencedirect_fulltext_by_doi`：在权限允许时获取 ScienceDirect 全文；Elsevier / ScienceDirect / `10.1016/*` 必须 API/direct/queue 优先，不先浏览器。
+- `browser_session_start`, `browser_session_open_logins`, `browser_session_open_doi`, `browser_download_fulltext_for_plan`：仅在 Zotero、direct/API、OA/Crossref 和 queue 均失败后作为机构登录/browser fallback。
 - `propose_fulltext_fetch`：生成本地全文获取 queue plan。
 - `propose_ingest_candidate`：为补充文献生成入库 queue plan。
 - `propose_tag_update`：为已有或新入库文献生成标签/笔记写回 plan。
-- `list_library_ops_queue`, `fetch_library_ops_plan`, `execute_library_ops_plan`：查看/执行本地 queue。
-- `stage4_get_workspace`, `stage4_get_queue_summary`, `stage4_read_context`, `stage4_read_file`, `stage4_read_paragraph`：读取当前 section 工作区的 manifest、queue 状态、seed context、已完成输出和单段落草稿。
+- `list_library_ops_queue`, `fetch_library_ops_plan`, `get_library_ops_plan`, `library_ops_plan_status`, `execute_library_ops_plan`：查看/执行本地 queue 或确认 plan 状态；执行前先判断 plan 是否已 applied/synced/failed。
+- `stage4_get_workspace`, `stage4_get_queue_summary`, `stage4_read_context`, `stage4_read_file`, `stage4_read_paragraph`：读取当前 section 工作区的 manifest、queue 状态、`evidence_closure_todo_register.csv`、seed context、已完成输出和单段落草稿。
 - `stage4_write_output`：写回 A 文献分析、B 段落大纲、C section 初稿、C 完成报告。
 - `stage4_write_paragraph`：写回 `P01/P02/...` 单段落草稿。
 - `stage4_append_audit_row`：向证据缺口、补文献、全文请求、线上待办、MCP 调用日志 CSV 追加记录。
@@ -1617,6 +2298,7 @@ def build_protocol_prompt(ctx: dict[str, Any]) -> str:
 - `stage4_accept_supplement_for_draft`：AI 采用补充文献时调用，自动创建 library-ops Zotero 同步 plan。
 - `stage4_request_fulltext_for_draft`：AI 判断需要全文时调用，自动创建 fulltext_fetch plan。
 - `stage4_mark_fulltext_used`：AI 实际读取并使用全文/PDF片段后调用。
+- `stage4_mark_supplement_manually_synced`：人工已在远端 Zotero 同步/打标签/写 AI章节分类记录后，登记并核销补文献同步待办。
 - `stage4_append_zotero_writeback_plan`：追加 Zotero 写回 JSONL 计划，通常由采用工具自动处理。
 - `stage4_refresh_progress`：刷新本节进度。
 
@@ -1625,7 +2307,7 @@ def build_protocol_prompt(ctx: dict[str, Any]) -> str:
 所有补充文献都必须进入 Zotero 闭环：
 
 1. 入库或确认已存在。
-2. 打标签：`{ctx['section']}`, `stage4:{ctx['section']}`, `AI补充`, `AI章节分类记录`。
+2. 打标签：直接相关 / core 文献用 `#{ctx['section']}`；间接相关 / context 文献用 `##{ctx['section']}`；可额外打 `stage4:{ctx['section']}`, `AI补充`, `AI章节分类记录`。不要写入裸 `{ctx['section']}`、`#section`、`##section` 或 `stage4:section`。
 3. 写 note，标题建议：`AI章节分类记录`。
 4. note 内容必须包括：
    - 归属 section：`{ctx['section']} {ctx['section_title']}`
@@ -1748,9 +2430,31 @@ def _write_progress_markdown(sec_dir: Path, progress: dict[str, Any]) -> None:
         label = OUTPUT_DISPLAY_NAMES.get(name, name)
         lines.append(f"| {label} | {progress.get('outputs', {}).get(name, '')} | `{rel}` |")
     queues = progress.get("queues") or {}
+    et = queues.get("evidence_closure_todos") or {}
+    top_open = et.get("top_open") or []
     lines.extend([
         "",
-        "## Evidence / fulltext / Zotero queue",
+        "## Evidence closure TODO",
+        "",
+        f"Canonical table: `{et.get('file', '05_audit/evidence_closure_todo_register.csv')}`",
+        "",
+        "| total | open | resolved | manual path open | watcher path open | local AI path open |",
+        "|---:|---:|---:|---:|---:|---:|",
+        f"| {et.get('total', 0)} | {et.get('open', 0)} | {et.get('resolved', 0)} | {et.get('manual_path_open', 0)} | {et.get('watcher_path_open', 0)} | {et.get('local_ai_path_open', 0)} |",
+        "",
+        "> 本表由 evidence/supplement/fulltext/online todo/Zotero writeback 自动汇总；本地 AI、人工补全文/补文献、watcher 完成后刷新进度即可核销。",
+    ])
+    if top_open:
+        lines.extend(["", "Top open evidence-closure tasks:", "", "| task | type | target | path | next action |", "|---|---|---|---|---|"])
+        for row in top_open[:10]:
+            lines.append(
+                f"| {_dashboard_cell(row.get('task_id', ''))} | {_dashboard_cell(row.get('task_type', ''))} | "
+                f"{_dashboard_cell(row.get('target_ref_or_doi') or row.get('title', ''))} | {_dashboard_cell(row.get('required_path', ''))} | "
+                f"{_dashboard_cell(row.get('next_action', ''))} |"
+            )
+    lines.extend([
+        "",
+        "## Source-register counts",
         "",
         f"**{queues.get('attention_text', 'No queue summary available.')}**",
         "",
@@ -1770,9 +2474,22 @@ def _write_progress_markdown(sec_dir: Path, progress: dict[str, Any]) -> None:
     lines.append(f"| 线上待本地处理 | {ot.get('total', 0)} | {ot.get('open', 0)} | {ot.get('resolved', 0)} resolved | {ot.get('rejected_or_deferred', 0)} | `{ot.get('file', '05_audit/online_todo_register.csv')}` / `{ot.get('markdown_file', '05_audit/LOCAL_AI_TODO.md')}` |")
     lines.append(f"| Zotero 写回计划 | {zw.get('total', 0)} | {zw.get('pending', 0)} | {zw.get('synced_or_applied', 0)} | {zw.get('rejected_or_deferred', 0)} | `{zw.get('file', '06_zotero_writeback/zotero_stage4_writeback_plan.jsonl')}` |")
 
+    closure = progress.get("evidence_closure") or {}
+    if closure:
+        lines.extend([
+            "",
+            "## Step 8 evidence closure status",
+            "",
+            f"- Status: **{closure.get('status', 'unknown')}**",
+            f"- Pending evidence tasks: {closure.get('evidence_pending_total', 0)}",
+            f"- Message: {closure.get('message', '')}",
+        ])
+        for item in closure.get("remaining_actions") or []:
+            lines.append(f"- Remaining: {item}")
+
     failed_details = (ft.get("failed_details") or [])[:10]
     if failed_details:
-        lines.extend(["", "## Fulltexts needing manual supply", "", "| request | paragraph | DOI/ref | reason | manual supply instruction |", "|---|---|---|---|---|"])
+        lines.extend(["", "## Fulltexts needing manual supply（全文自动获取失败）", "", "| request | paragraph | DOI/ref | reason | manual supply instruction |", "|---|---|---|---|---|"])
         for row in failed_details:
             lines.append(
                 f"| {_dashboard_cell(row.get('request_id', ''))} | {_dashboard_cell(row.get('paragraph_id', ''))} | "
@@ -1782,7 +2499,7 @@ def _write_progress_markdown(sec_dir: Path, progress: dict[str, Any]) -> None:
     elif int(ft.get('failed_or_deferred', 0) or 0):
         lines.extend([
             "",
-            "## Fulltexts needing manual supply",
+            "## Fulltexts needing manual supply（全文自动获取失败）",
             "",
             "有全文获取失败或延期项。请打开 `05_audit/fulltext_request_register.csv` 查看 `failure_reason` 和 `manual_supply_instruction`。人工补充时，把 PDF 加入远端 Mac 的 Zotero 条目，或放入远端项目/MCP 可读附件位置；随后让本地 AI 重新读取 PDF text，调用 `stage4_mark_fulltext_used`，再刷新本节进度。",
         ])
@@ -1829,7 +2546,33 @@ def _write_stage4_dashboard_markdown(sec_dir: Path, progress: dict[str, Any]) ->
         "",
         "## Evidence closure",
         "",
-        "> Proposed, pending, queued, or online-only evidence is not safe for final draft claims until it is fetched/adopted/used or synced.",
+        "> Proposed, pending, queued, or online-only evidence is not safe for final draft claims until it is fetched/adopted/used or synced. `evidence_closure_todo_register.csv` is the canonical Step 8 TODO table; the detailed source-register counts below are secondary.",
+        "",
+    ])
+    et = queues.get("evidence_closure_todos") or {}
+    top_open = et.get("top_open") or []
+    lines.extend([
+        "| evidence closure TODO | value |",
+        "|---|---:|",
+        f"| total | {et.get('total', 0)} |",
+        f"| open | {et.get('open', 0)} |",
+        f"| resolved | {et.get('resolved', 0)} |",
+        f"| manual path open | {et.get('manual_path_open', 0)} |",
+        f"| watcher path open | {et.get('watcher_path_open', 0)} |",
+        f"| local AI path open | {et.get('local_ai_path_open', 0)} |",
+        f"| file | `{et.get('file', '05_audit/evidence_closure_todo_register.csv')}` |",
+    ])
+    if top_open:
+        lines.extend(["", "Top open evidence-closure tasks:", "", "| task | type | target | path | next action |", "|---|---|---|---|---|"])
+        for row in top_open[:10]:
+            lines.append(
+                f"| {_dashboard_cell(row.get('task_id', ''))} | {_dashboard_cell(row.get('task_type', ''))} | "
+                f"{_dashboard_cell(row.get('target_ref_or_doi') or row.get('title', ''))} | {_dashboard_cell(row.get('required_path', ''))} | "
+                f"{_dashboard_cell(row.get('next_action', ''))} |"
+            )
+    lines.extend([
+        "",
+        "### Source-register counts",
         "",
         "| queue | total | open / pending | resolved / used / synced | failed / manual | file |",
         "|---|---:|---:|---:|---:|---|",
@@ -1847,7 +2590,7 @@ def _write_stage4_dashboard_markdown(sec_dir: Path, progress: dict[str, Any]) ->
 
     failed_details = (ft.get("failed_details") or [])[:10]
     if failed_details:
-        lines.extend(["", "## Fulltexts needing manual supply", "", "| request | paragraph | DOI/ref | reason | manual supply instruction |", "|---|---|---|---|---|"])
+        lines.extend(["", "## Fulltexts needing manual supply（全文自动获取失败）", "", "| request | paragraph | DOI/ref | reason | manual supply instruction |", "|---|---|---|---|---|"])
         for row in failed_details:
             lines.append(
                 f"| {_dashboard_cell(row.get('request_id', ''))} | {_dashboard_cell(row.get('paragraph_id', ''))} | "
@@ -1857,7 +2600,7 @@ def _write_stage4_dashboard_markdown(sec_dir: Path, progress: dict[str, Any]) ->
     elif int(ft.get('failed_or_deferred', 0) or 0):
         lines.extend([
             "",
-            "## Fulltexts needing manual supply",
+            "## Fulltexts needing manual supply（全文自动获取失败）",
             "",
             "- 打开 `05_audit/fulltext_request_register.csv`，找到 `status=failed_needs_manual_supply` / `failed` 的行。",
             "- 优先确认该 DOI 是否为 ScienceDirect/Elsevier；如果是，先让本地 AI/MCP 复查 `sciencedirect_fulltext_by_doi` 或 fulltext queue 是否确实失败。",
@@ -1970,6 +2713,197 @@ def _read_csv_dicts(path: Path) -> list[dict[str, str]]:
             return [{str(k): clean_text(v) for k, v in row.items() if k is not None} for row in csv.DictReader(f)]
     except Exception:
         return []
+
+
+def _write_csv_dicts(path: Path, rows: list[dict[str, Any]], headers: list[str] | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames: list[str] = list(headers or [])
+    if path.exists() and not fieldnames:
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as f:
+                fieldnames = [str(h) for h in (csv.DictReader(f).fieldnames or []) if h]
+        except Exception:
+            fieldnames = []
+    for row in rows:
+        for key in row:
+            if key not in fieldnames:
+                fieldnames.append(str(key))
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({h: clean_text(row.get(h, "")) for h in fieldnames})
+
+
+def _set_if_changed(row: dict[str, Any], key: str, value: Any) -> bool:
+    val = clean_text(value)
+    if clean_text(row.get(key, "")) == val:
+        return False
+    row[key] = val
+    return True
+
+
+def _set_if_missing(row: dict[str, Any], key: str, value: Any) -> bool:
+    if clean_text(row.get(key, "")):
+        return False
+    row[key] = clean_text(value)
+    return True
+
+
+def _default_manual_fulltext_instruction() -> str:
+    return "请在远端 Mac 的 Zotero 对应条目手动添加正文 PDF，或把 PDF 放到远端 MCP 可读位置后重跑 Step 8；不要放到本机 AI 的项目副本。"
+
+
+def _row_probe_values(row: dict[str, Any], keys: list[str]) -> set[str]:
+    probes: set[str] = set()
+    for key in keys:
+        value = clean_text(row.get(key, ""))
+        if not value:
+            continue
+        probes.add(value.lower())
+        doi = _normalize_stage4_doi(value)
+        if doi:
+            probes.add(doi.lower())
+    return probes
+
+
+def _normalize_stage4_doi(value: Any) -> str:
+    text = clean_text(value)
+    text = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", text, flags=re.I)
+    text = re.sub(r"^doi:\s*", "", text, flags=re.I).strip()
+    return text if re.match(r"^10\.\d{4,9}/\S+$", text, flags=re.I) else ""
+
+
+def _rows_match_target(row: dict[str, Any], target: str, title: str = "") -> bool:
+    probes = {clean_text(target).lower(), clean_text(title).lower()}
+    doi = _normalize_stage4_doi(target)
+    if doi:
+        probes.add(doi.lower())
+    probes = {p for p in probes if p}
+    if not probes:
+        return False
+    row_text = " ".join(clean_text(row.get(k, "")).lower() for k in ["candidate_id", "doi", "ref_or_doi", "zotero_key", "title", "request_id"])
+    return any(p in row_text for p in probes)
+
+
+def _reconcile_online_todos(sec_dir: Path, todo_rows: list[dict[str, str]], supplement_rows: list[dict[str, str]], fulltext_rows: list[dict[str, str]]) -> bool:
+    changed = False
+    a_text = (sec_dir / OUTPUT_TARGETS["07_section_literature_analysis"]).read_text(encoding="utf-8", errors="ignore").lower() if (sec_dir / OUTPUT_TARGETS["07_section_literature_analysis"]).exists() else ""
+    draft_text = (sec_dir / OUTPUT_TARGETS["09_section_draft"]).read_text(encoding="utf-8", errors="ignore").lower() if (sec_dir / OUTPUT_TARGETS["09_section_draft"]).exists() else ""
+    for row in todo_rows:
+        if _queue_status(row.get("status", "")) == "resolved":
+            continue
+        todo_type = clean_text(row.get("todo_type", "")).lower()
+        target = clean_text(row.get("target_ref_or_doi") or "")
+        title = clean_text(row.get("title") or "")
+        if "supp" in todo_type or "zotero" in todo_type or "sync" in todo_type or "research_article_type_validation" in todo_type:
+            matches = [s for s in supplement_rows if _rows_match_target(s, target, title)]
+            if any(_supplement_category(s) == "synced" or clean_text(s.get("status", "")).lower() == "manual_zotero_synced" for s in matches):
+                changed |= _set_if_changed(row, "status", "resolved")
+                changed |= _set_if_changed(row, "resolved_by", "watcher_or_manual_zotero_sync")
+                changed |= _set_if_missing(row, "resolved_at", datetime.now().isoformat(timespec="seconds"))
+            elif any(_supplement_category(s) == "rejected" for s in matches):
+                changed |= _set_if_changed(row, "status", "resolved_rejected_or_deferred")
+                changed |= _set_if_changed(row, "resolved_by", "local_ai_decision")
+                changed |= _set_if_missing(row, "resolved_at", datetime.now().isoformat(timespec="seconds"))
+            elif any(clean_text(s.get("status", "")).lower() == "sync_failed_needs_manual_sync" for s in matches):
+                changed |= _set_if_changed(row, "status", "manual_zotero_sync_needed")
+        elif "fulltext" in todo_type or "pdf" in todo_type:
+            matches = [f for f in fulltext_rows if _rows_match_target(f, target, title)]
+            if any(_fulltext_category(f) == "used" for f in matches):
+                changed |= _set_if_changed(row, "status", "resolved")
+                changed |= _set_if_changed(row, "resolved_by", "local_ai_fulltext_read")
+                changed |= _set_if_missing(row, "resolved_at", datetime.now().isoformat(timespec="seconds"))
+            elif any(_fulltext_category(f) == "fetched" for f in matches):
+                changed |= _set_if_changed(row, "status", "ai_read_required")
+            elif any(_fulltext_category(f) == "failed" for f in matches):
+                changed |= _set_if_changed(row, "status", "manual_fulltext_supply_needed")
+        elif "a_analysis_backfill" in todo_type:
+            target_l = target.lower()
+            title_l = title.lower()
+            if (target_l and target_l in a_text) or (title_l and title_l in a_text):
+                changed |= _set_if_changed(row, "status", "resolved")
+                changed |= _set_if_changed(row, "resolved_by", "a_analysis_contains_supplement")
+                changed |= _set_if_missing(row, "resolved_at", datetime.now().isoformat(timespec="seconds"))
+        elif "citation" in todo_type and "online_supp" not in draft_text:
+            changed |= _set_if_changed(row, "status", "resolved")
+            changed |= _set_if_changed(row, "resolved_by", "no_online_supp_in_current_draft")
+            changed |= _set_if_missing(row, "resolved_at", datetime.now().isoformat(timespec="seconds"))
+    return changed
+
+def _upsert_stage4_csv_row(path: Path, row_obj: dict[str, Any], *, key_fields: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    headers: list[str] = []
+    rows: list[dict[str, str]] = []
+    if path.exists():
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as f:
+                reader = csv.DictReader(f)
+                headers = [str(h) for h in (reader.fieldnames or []) if h]
+                rows = [{str(k): clean_text(v) for k, v in row.items() if k is not None} for row in reader]
+        except Exception:
+            headers = []
+            rows = []
+        try:
+            backup = path.with_suffix(path.suffix + f".bak_{datetime.now().strftime('%Y%m%dT%H%M%S')}")
+            backup.write_bytes(path.read_bytes())
+        except Exception:
+            pass
+    row = {str(k): clean_text(v) for k, v in row_obj.items()}
+    if not headers:
+        headers = list(row.keys())
+    for key in row:
+        if key not in headers:
+            headers.append(key)
+    match_idx: int | None = None
+    for i, existing in enumerate(rows):
+        for key in key_fields:
+            val = clean_text(row.get(key, ""))
+            if val and clean_text(existing.get(key, "")).lower() == val.lower():
+                match_idx = i
+                break
+        if match_idx is not None:
+            break
+    if match_idx is None:
+        rows.append(row)
+    else:
+        merged = dict(rows[match_idx])
+        for key, val in row.items():
+            if val != "" or key not in merged:
+                merged[key] = val
+        rows[match_idx] = merged
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=headers)
+        writer.writeheader()
+        for existing in rows:
+            writer.writerow({h: existing.get(h, "") for h in headers})
+
+
+def _append_stage4_action_log(
+    sec_dir: Path,
+    *,
+    phase: str,
+    action: str,
+    target: str = "",
+    reason: str = "",
+    output_file_or_plan_id: str = "",
+    human_review: str = "pending",
+) -> None:
+    path = sec_dir / AUDIT_TARGETS["ai_action_log"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text(
+            "| time | phase | action | target | reason | output_file_or_plan_id | human_review |\n|---|---|---|---|---|---|---|\n",
+            encoding="utf-8",
+        )
+    def cell(value: str) -> str:
+        return clean_text(value).replace("|", "/")
+    line = (
+        f"| {datetime.now().isoformat(timespec='seconds')} | {cell(phase)} | {cell(action)} | "
+        f"{cell(target)} | {cell(reason)} | {cell(output_file_or_plan_id)} | {cell(human_review)} |\n"
+    )
+    with path.open("a", encoding="utf-8") as f:
+        f.write(line)
 
 
 def _read_jsonl_objects(path: Path) -> list[dict[str, Any]]:
@@ -2578,12 +3512,26 @@ def _library_ops_effective_status(plan_id: Any) -> str:
 
 def _queue_status(raw: Any) -> str:
     status = clean_text(raw).lower().replace(" ", "_").replace("-", "_")
-    if status in RESOLVED_QUEUE_STATUSES or any(token in status for token in ["used", "synced", "applied", "resolved", "fetched", "downloaded"]):
-        return "resolved"
-    if status in REJECTED_QUEUE_STATUSES or any(token in status for token in ["reject", "duplicate", "defer", "failed", "error"]):
-        return "rejected"
     if status in OPEN_QUEUE_STATUSES or not status:
         return "open"
+    # Guard against strings like fetched_needs_ai_read or manual_zotero_synced_needs_verification:
+    # they contain resolved-looking tokens but still require Step 8 action.
+    if any(token in status for token in [
+        "needs_ai_read",
+        "ai_read_required",
+        "needs_verification",
+        "manual_zotero_sync_needed",
+        "failed_needs_manual_supply",
+        "browser_login_needed",
+        "waiting_for",
+        "queued",
+        "pending",
+    ]):
+        return "open"
+    if status in REJECTED_QUEUE_STATUSES or any(token in status for token in ["reject", "duplicate", "defer", "failed", "error"]):
+        return "rejected"
+    if status in RESOLVED_QUEUE_STATUSES or any(token in status for token in ["used", "synced", "applied", "resolved", "fetched", "downloaded"]):
+        return "resolved"
     return "open"
 
 
@@ -2602,6 +3550,8 @@ def _supplement_category(row: dict[str, str]) -> str:
     sync_status = clean_text(row.get("zotero_sync_status", "")).lower().replace(" ", "_").replace("-", "_")
     used_flag = _truthy_cell(row.get("used_in_current_draft", ""))
     combined = f"{status} {decision} {sync_status}"
+    if "needs_verification" in combined or "sync_needed" in combined or "manual_zotero_sync_needed" in combined:
+        return "accepted"
     if "synced" in combined or "applied" in combined:
         return "synced"
     if used_flag or "used_in_current_draft" in combined or combined.strip() == "used" or "used" in combined:

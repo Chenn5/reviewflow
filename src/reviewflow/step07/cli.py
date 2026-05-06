@@ -4,7 +4,7 @@ import argparse
 
 from .merge_validate import merge_section_outputs, validate_section_analysis
 from .section_pack import build_section_index, make_all_section_packs, make_section_pack
-from .stage4_workspace import build_stage4_index, make_all_stage4_workspaces, make_stage4_workspace, refresh_stage4_progress
+from .stage4_workspace import build_stage4_index, make_all_stage4_workspaces, make_stage4_workspace, refresh_stage4_progress, register_stage4_manual_fulltext_pdf, register_stage4_manual_supplement_sync
 from .stage4_online_roundtrip import make_stage4_online_input_pack, merge_stage4_online_output
 from reviewflow.elsevier.client import ElsevierClient, write_json
 
@@ -60,6 +60,27 @@ def main() -> None:
 
     sp = sub.add_parser("stage4-progress", help="Refresh progress status for one Stage 4 section workspace.")
     sp.add_argument("--workspace", required=True)
+
+    smp = sub.add_parser("stage4-register-manual-fulltext-pdf", help="Record a manually supplied PDF as attached, pending AI fulltext read.")
+    smp.add_argument("--workspace", required=True)
+    smp.add_argument("--pdf", required=True)
+    smp.add_argument("--request-id", default="")
+    smp.add_argument("--ref-or-doi", default="")
+    smp.add_argument("--zotero-key", default="")
+    smp.add_argument("--title", default="")
+    smp.add_argument("--paragraph-id", default="")
+    smp.add_argument("--library-ops-plan-id", default="")
+    smp.add_argument("--attach-report", default="")
+
+    sms = sub.add_parser("stage4-register-manual-supplement-sync", help="Record a supplemental literature item manually synced into remote Zotero, pending any required fulltext read.")
+    sms.add_argument("--workspace", required=True)
+    sms.add_argument("--candidate-id", default="")
+    sms.add_argument("--doi", default="")
+    sms.add_argument("--zotero-key", default="")
+    sms.add_argument("--title", default="")
+    sms.add_argument("--paragraph-id", default="")
+    sms.add_argument("--sync-note", default="")
+    sms.add_argument("--human-reviewer", default="human")
 
     si = sub.add_parser("stage4-index", help="Refresh the Stage 4 all-section progress index.")
     si.add_argument("--outline", required=True)
@@ -151,6 +172,39 @@ def main() -> None:
             pending = queues.get("pending_work") or {}
             for name, count in pending.items():
                 print(f"- {name}: {count}")
+
+    elif args.cmd == "stage4-register-manual-fulltext-pdf":
+        payload = register_stage4_manual_fulltext_pdf(
+            args.workspace,
+            pdf_path=args.pdf,
+            request_id=args.request_id,
+            ref_or_doi=args.ref_or_doi,
+            zotero_key=args.zotero_key,
+            title=args.title,
+            paragraph_id=args.paragraph_id,
+            library_ops_plan_id=args.library_ops_plan_id,
+            attach_report=args.attach_report,
+        )
+        print(f"Manual PDF registered: {payload.get('request_id')}")
+        closure = (payload.get("progress") or {}).get("evidence_closure") or {}
+        if closure:
+            print(f"Evidence closure: {closure.get('status')} · pending {closure.get('evidence_pending_total')}")
+
+    elif args.cmd == "stage4-register-manual-supplement-sync":
+        payload = register_stage4_manual_supplement_sync(
+            args.workspace,
+            candidate_id=args.candidate_id,
+            doi=args.doi,
+            zotero_key=args.zotero_key,
+            title=args.title,
+            paragraph_id=args.paragraph_id,
+            sync_note=args.sync_note,
+            human_reviewer=args.human_reviewer,
+        )
+        print(f"Manual supplemental literature sync registered: {payload.get('candidate_id')}")
+        closure = (payload.get("progress") or {}).get("evidence_closure") or {}
+        if closure:
+            print(f"Evidence closure: {closure.get('status')} · pending {closure.get('evidence_pending_total')}")
 
     elif args.cmd == "stage4-index":
         out = build_stage4_index(args.outline, args.library, args.classification, args.outdir, sheet=args.sheet, include_indirect=not args.direct_only)

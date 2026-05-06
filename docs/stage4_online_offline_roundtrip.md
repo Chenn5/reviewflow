@@ -63,12 +63,23 @@ runs/stage4_sections/<section>/
 检索候选 → 查重 → 决定 adopted / rejected / deferred
   → adopted 时调用 stage4_accept_supplement_for_draft
   → 自动生成 library-ops Zotero 同步 plan
-  → 打标签：section、stage4:section、AI补充、AI章节分类记录
+  → 打标签：直接相关 / core 用 `#{section}`，间接相关 / context 用 `##{section}`，并可补 `stage4:{section}`、`AI补充`、`AI章节分类记录`
   → 写 AI章节分类记录 note
 ```
 
 
 ## 线上补充文献采用策略
+
+线上 AI 补充文献采用 `local-library-first + research-article-prioritized controlled supplementation`：先基于本地 seed 文献做 A/B，只有发现明确缺口时才补少量 `[ONLINE_SUPP:*]`。补充文献应以研究型论文为主：original research article、methods paper、benchmark paper、dataset/resource paper、data descriptor 或高质量研究型 preprint。review/meta-analysis 只能作为背景或边界线索，默认不作为 core/direct evidence；perspective/editorial/comment/news/blog/company white paper/patent/book chapter/protocol-only/supplement-only 不应作为 core 直接证据。
+
+每条线上补充文献必须写：
+
+```text
+publication_type
+study_type
+research_article_priority
+non_research_justification  # 仅非研究型但仍建议采用时填写
+```
 
 线上 AI 补充的文献分三类处理：
 
@@ -167,7 +178,32 @@ rejected
 deferred
 ```
 
-UI 刷新进度后，会把这些事项计入“线上待本地处理”。
+UI 刷新进度后，会把这些事项计入“线上待本地处理”，并汇入新的总表：
+
+```text
+05_audit/evidence_closure_todo_register.csv
+```
+
+该表是 Step 8 的 canonical 证据闭环待办表，由 `evidence_gap_register.csv`、`supplement_candidate_register.csv`、`fulltext_request_register.csv`、`online_todo_register.csv` 和 Zotero writeback plans 自动汇总。三条路径都可以关闭同一类待办：
+
+```text
+本地 AI/MCP：检索、去重、读取全文、调用 stage4_mark_fulltext_used / stage4_upsert_audit_row。
+人工：把 PDF 补到远端 Mac Zotero，或手动同步补文献并登记。
+watcher：自动执行 library-ops plan，完成后刷新本节进度自动核销。
+```
+
+`evidence_closure_todo_register.csv` 现在还带 UI 动作列：
+
+```text
+ui_primary_action
+ui_manual_pdf_enabled
+ui_manual_supp_sync_enabled
+ui_copy_ai_enabled
+```
+
+因此“本节进度/审查”页签可以直接把这张表渲染出来：选中全文任务可点“人工补PDF并登记”；选中补文献/Zotero 同步任务可点“登记文献已同步Zotero”；任意任务可复制给本地 AI 或打开源表。完成后必须刷新本节进度；刷新时系统会根据 source registers、人工登记和 watcher 状态重建并核销 `evidence_closure_todo_register.csv`。
+
+复制 Step 8 闭环提示词或复制单条待办给本地 AI 时，提示词会内置 `task_type` 操作手册：每类任务先读哪些文件、用哪些 MCP 工具、何时算完成、何时只能进入人工/watcher pending。尤其要注意，总待办表是自动合成视图，AI 不应直接修改它；`fulltext_fetch_or_read` 必须先查 Zotero，再用 `resolve_fulltext_path` 检查 DOI resolver、Unpaywall、Crossref links、direct candidates、browser landing 和 plan；ScienceDirect/Elsevier 仍必须 API/direct/queue 优先。该任务只有在本地 AI 实际读取正文 PDF/fulltext 并调用 `stage4_mark_fulltext_used` 后才算关闭；`supplement_zotero_sync_or_decision` 只有在文献已同步/人工同步并带章节标签和 `AI章节分类记录` 后才算证据闭环完成。
 
 ## CLI 使用
 
@@ -212,6 +248,18 @@ reviewflow-step07 stage4-merge-online-output \
 reviewflow-step07 stage4-progress --workspace runs/stage4_sections/2.1
 ```
 
+人工已经在远端 Zotero 同步某条线上补文献后，可登记并刷新核销：
+
+```bash
+reviewflow-step07 stage4-register-manual-supplement-sync \
+  --workspace runs/stage4_sections/2.1 \
+  --doi 10.xxxx/yyyy \
+  --zotero-key ABC123 \
+  --title "Paper title" \
+  --paragraph-id P03 \
+  --sync-note "已在远端 Zotero 加入条目、章节标签和 AI章节分类记录"
+```
+
 ## UI 使用
 
 在 `07-09 章节初稿写作 section_drafting` 中：
@@ -221,15 +269,9 @@ reviewflow-step07 stage4-progress --workspace runs/stage4_sections/2.1
 3. 线上 AI 路线：在“本节写作流程”中选择 phase，点击“生成线上输入包”。
 4. 上传 zip 给线上 AI，让它按 `ONLINE_ROUNDTRIP_PROMPT` 返回输出包。
 5. 点击“合并线上输出包”。
-6. 刷新本节进度，查看：
-   - `A 文献分析`
-   - `B 段落大纲`
-   - `证据缺口`
-   - `补文献记录`
-   - `全文请求记录`
-   - `线上待本地处理`
-   - `本地AI待办`
-7. 让本地 AI 用 `LOCAL_EVIDENCE_RESOLVER_PROMPT` 完成证据闭环后，再进入 C 最终逐段写作。
+6. 刷新本节进度，优先查看 `证据闭环待办表`。该表已汇总本地 AI 待处理、人工可补充、watcher 自动同步待完成。必要时再查看源表：`证据缺口`、`补文献记录`、`全文请求记录`、`线上待本地处理`、`本地AI待办`。
+7. 让本地 AI 用 `LOCAL_EVIDENCE_RESOLVER_PROMPT` 完成证据闭环；人工补全文/补文献和 watcher 自动同步完成后，也通过刷新进度核销同一张总表。
+8. `evidence_closure.status=evidence_closed` 后，再进入 C 最终逐段写作。
 
 ## 何时把 C 交给线上 AI
 

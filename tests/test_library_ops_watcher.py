@@ -119,6 +119,53 @@ class LibraryOpsWatcherTests(unittest.TestCase):
             self.assertIn("auto_apply_failed", results[0].message)
             self.assertTrue((root / "failed" / plan.name).exists())
 
+    def test_fulltext_fetch_without_valid_pdf_archives_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = create_plan(
+                "fulltext_fetch",
+                {
+                    "doi": "10.1002/example",
+                    "title": "Example Paper",
+                    "target_collection": "APRreview",
+                },
+                root=root,
+                source="test",
+                profile="local",
+            )
+            report = root / "executions" / plan.stem / "execution_report.json"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(
+                json.dumps(
+                    {
+                        "plan_id": plan.stem,
+                        "plan_type": "fulltext_fetch",
+                        "route": "institutional_browser",
+                        "download_ok": False,
+                        "pdf_valid": False,
+                        "failure_reason": "login_required",
+                        "recommended_next_step": "Complete login and retry.",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            artifact = ExecutionArtifacts(execution_dir=report.parent, report_json=report)
+
+            with patch("reviewflow.library_ops.executor.execute_plan", return_value=artifact):
+                results = consume_pending_once(
+                    root=root,
+                    required_target_collection="APRreview",
+                )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].status, "failed")
+            self.assertIn("fulltext_fetch_failed:login_required", results[0].message)
+            archived = root / "failed" / plan.name
+            self.assertTrue(archived.exists())
+            status = json.loads(archived.with_suffix(archived.suffix + ".status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["failure_reason"], "login_required")
+            self.assertFalse(status["pdf_valid"])
+
 
 if __name__ == "__main__":
     unittest.main()
