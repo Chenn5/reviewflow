@@ -279,7 +279,7 @@ macOS 主 UI 同样隐藏兼容材料包和全文工具入口，避免普通用�
 
 每个 section 完成初稿后，至少检查：
 
-- `09_section_draft.md` 中每个具体事实是否有 `[REXXX]` 或 `[SUPP:DOI]`。
+- `09_section_draft.md` 中每个具体事实是否只使用正式 `[REXXX]`，且没有遗留 `[SUPP:DOI]`、`[ONLINE_SUPP:*]`、raw DOI 或未归一化 citation key。
 - `09_section_completion_report.md` 是否列出所有补文献、补全文和 Zotero 写回计划。
 - `supplement_candidate_register.csv` 中的候选是否真的应该入库。
 - `fulltext_request_register.csv` 中仍未获取全文的文献是否会影响段落可信度。

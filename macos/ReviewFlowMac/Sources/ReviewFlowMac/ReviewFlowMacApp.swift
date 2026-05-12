@@ -1420,7 +1420,7 @@ struct Stage4ReviewPane: View {
             }
             AppPanel("人工审查重点") {
                 FileListView(items: [
-                    "具体事实是否都有 [REXXX] / [SUPP:DOI]",
+                    "具体事实是否都使用正式 [REXXX]，且没有遗留 [SUPP:DOI] / [ONLINE_SUPP]",
                     "是否还有 unresolved evidence gap",
                     "是否还有全文请求没处理",
                     "线上补文献是否都已同步或拒绝",

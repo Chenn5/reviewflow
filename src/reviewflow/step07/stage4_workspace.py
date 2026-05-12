@@ -1413,13 +1413,13 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
     )
     _write_csv_if_missing(
         audit / "evidence_gap_register.csv",
-        ["paragraph_id", "core_claim", "current_refs", "required_min_refs", "gap_type", "action_plan", "plan_id", "status", "used_in_current_draft", "resolved_by"],
+        ["paragraph_id", "core_claim", "current_refs", "confirmed_refs", "normalized_ref_ids", "required_min_refs", "gap_type", "action_plan", "plan_id", "status", "used_in_current_draft", "resolved_by"],
         rows=[{"required_min_refs": min_paragraph_refs, "status": "template"}],
     )
     _write_csv_if_missing(
         audit / "supplement_candidate_register.csv",
         [
-            "candidate_id", "paragraph_id", "title", "doi", "source", "publication_type", "study_type",
+            "candidate_id", "normalized_ref_id", "replaces_online_supp", "paragraph_id", "title", "doi", "zotero_key", "source", "publication_type", "study_type",
             "research_article_priority", "non_research_justification", "why_needed", "support_claim", "mcp_query",
             "decision", "status", "relation_to_section", "core_relevance", "directness", "fulltext_requirement",
             "fulltext_reason", "must_fetch_before_step9", "recommended_local_action", "evidence_access",
@@ -1430,7 +1430,7 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
     _write_csv_if_missing(
         audit / "fulltext_request_register.csv",
         [
-            "request_id", "ref_or_doi", "zotero_key", "title", "paragraph_id", "reason", "requested_tool",
+            "request_id", "normalized_ref_id", "ref_or_doi", "zotero_key", "title", "paragraph_id", "reason", "requested_tool",
             "publisher_hint", "route_policy", "priority", "blocking_level", "plan_id", "library_ops_plan_id",
             "status", "evidence_access", "used_in_current_draft", "resolved_file_or_note", "failure_reason",
             "manual_supply_instruction", "sync_policy", "used_marked_at",
@@ -1438,7 +1438,7 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
     )
     _write_csv_if_missing(
         audit / "online_todo_register.csv",
-        ["todo_id", "paragraph_id", "todo_type", "target_ref_or_doi", "title", "reason", "required_local_tool", "blocking_level", "status", "resolved_by", "source_package"],
+        ["todo_id", "normalized_ref_id", "paragraph_id", "todo_type", "target_ref_or_doi", "title", "reason", "required_local_tool", "blocking_level", "status", "resolved_by", "source_package"],
     )
     _write_csv_if_missing(
         audit / "evidence_closure_todo_register.csv",
@@ -1453,16 +1453,17 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
 
 ## Required at Step 8 completion
 
-- [ ] 所有采用的 `[ONLINE_SUPP:*]` 已检索、去重、同步或排除。
-- [ ] 采用的补充文献已按既有文献库规则打标签：直接相关 / core 文献用 `#{section}`，间接相关 / 背景上下文文献用 `##{section}`；可额外打 `stage4:{section}`、`AI补充`、`AI章节分类记录`，并写入 AI章节分类记录。
+- [ ] 所有采用的 `[ONLINE_SUPP:*]`、`[SUPP:DOI]` 和 raw DOI 补充文献已检索、去重、采用/拒绝/延期，并归一化为正式 `[REXXX]` 或明确排除。
+- [ ] 采用的补充文献已同步到当前项目 Zotero 或完成可验证的人工同步；已按既有文献库规则打标签：直接相关 / core 文献用 `#{section}`，间接相关 / 背景上下文文献用 `##{section}`；可额外打 `stage4:{section}`、`AI补充`、`AI章节分类记录`，并写入 AI章节分类记录。
+- [ ] 所有涉及该补充文献 ID 的源表、A/B 文件和 Step 8 报告已使用同一个 `[REXXX]`，不再混用 `[ONLINE_SUPP:*]`、`[SUPP:DOI]`、raw DOI 和 `[REXXX]`。
 - [ ] `core_direct_adopt` 或 `required_before_step9` 的全文已下载/读取并挂到远端 Zotero，或登记为 `failed_needs_manual_supply`。
 - [ ] ScienceDirect/Elsevier 全文已优先走 MCP/API 或 direct resolver，不先走浏览器。
 - [ ] 每段进入 Step 9 前的 confirmed_refs、adopted_supplements、fulltext_used、still_missing 已列出。
 
 ## Paragraph readiness
 
-| paragraph_id | confirmed_refs | adopted_supplements | fulltext_used | still_missing | step9_decision | notes |
-|---|---|---|---|---|---|---|
+| paragraph_id | confirmed_refs | citation_allowed_refs | unused_supporting_refs | adopted_supplements | fulltext_used | fulltext_required_unread | still_missing | step9_decision | notes |
+|---|---|---|---|---|---|---|---|---|---|
 """.strip() + "\n",
             encoding="utf-8",
         )
@@ -1479,7 +1480,7 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
 - evidence_closure_todo：以 `05_audit/evidence_closure_todo_register.csv` 为 Step 8 总待办表；本地 AI、人工补全文/补文献、watcher 自动同步完成后刷新本节进度即可核销。
 - online_supp_sync：把 `[ONLINE_SUPP:*]` 检索、去重、同步到 Zotero，并补本节真实相关性标签：直接相关 / core 用 `#{section}`，间接相关 / context 用 `##{section}`；可额外补 `stage4:{section}`、`AI补充`、`AI章节分类记录`；不要写入字面量 `#section`、`##section`、`stage4:section` 或裸 `{section}`。
 - fulltext_fetch：下载或读取 Zotero PDF / ScienceDirect 全文；ScienceDirect 必须先走 MCP/API，失败后才 browser/manual；实际使用后标记 `used_in_current_draft`。
-- citation_normalize：把线上临时引用改成 `[REXXX]` 或 `[SUPP:DOI]`。
+- citation_normalize：把线上临时引用、`[ONLINE_SUPP:*]`、`[SUPP:DOI]` 和 raw DOI 统一归一化为正式 `[REXXX]`；`[SUPP:DOI]` 只能作为待闭环占位，不能进入 Step 9 final draft。
 - manual_fulltext_supply：MCP/API 与 watcher 都拿不到全文时，由用户把 PDF 人工加入当前项目 Zotero 条目或当前 MCP/本地目录可读位置，再让本地 AI 重新读取并核销。
 - paragraph_rewrite：本地完成或重写 C 段落，确保具体事实有全文/摘要支撑。
 
@@ -1500,7 +1501,7 @@ def _write_audit_placeholders(sec_dir: Path, section: str, title: str, min_parag
 - [ ] 每段支撑文献数量原则上不少于 {min_paragraph_refs} 篇；不足时已登记补文献或解释原因。
 - [ ] AI 通过 MCP 补充的候选文献已经写入 `supplement_candidate_register.csv`。
 - [ ] 需要入库/打标签/写笔记的补充文献已经写入 `06_zotero_writeback/`。
-- [ ] 09 初稿中每个具体机制、数据、性能声明都有 `[REXXX]` 或 `[SUPP:DOI]`，没有遗留未核实的 `[ONLINE_SUPP:*]`。
+- [ ] 09 初稿中每个具体机制、数据、性能声明都只使用正式 `[REXXX]` 引用，没有遗留未核实的 `[ONLINE_SUPP:*]`、`[SUPP:DOI]`、raw DOI 或未归一化 citation key。
 - [ ] `LOCAL_AI_TODO.md` 和 `online_todo_register.csv` 中阻塞 C 写作的事项已经由本地 AI/MCP 解决或明确延期。
 - [ ] 对争议、矛盾、局限的表述没有被 AI 过度简化。
 """.strip() + "\n",
@@ -1663,32 +1664,169 @@ route=local_directory
 def _stage8_9_boundary_policy(ctx: dict[str, Any]) -> str:
     return f"""## Step 8 / Step 9 boundary policy
 
-- **Step 8 = 本地证据闭环，不写正式 C 段落。** Step 8 只处理 `[ONLINE_SUPP:*]`、补文献入 Zotero、全文/PDF 下载与读取、标签/`AI章节分类记录`、引用归一化准备、证据缺口状态更新，并输出 `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`。
+- **Step 8 = 本地证据闭环，不写正式 C 段落。** Step 8 处理 `[ONLINE_SUPP:*]`、补文献入 Zotero、全文/PDF 下载与读取、标签/`AI章节分类记录`、引用归一化、证据缺口状态更新，并输出 `05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`。
+- **Step 8 必须把“决定采用”的补充文献闭环成项目内正式证据。** 也就是说，凡是最终要进入 Step 9 C 正文的补充文献，必须在 Step 8 完成去重、采用/拒绝决定、Zotero 同步计划或人工同步验证、章节标签、`AI章节分类记录`、归一化 `[REXXX]` 分配，并同步更新所有涉及该文献 ID 的 workspace 文件。
 - **Step 8 必须尽量把需要下载的全文下载/读取完。** 如果全文拿不到，必须登记到 `05_audit/fulltext_request_register.csv`，标为 `failed_needs_manual_supply` 或 `queued_for_watcher`，并写明人工补充方法；刷新进度后这些失败/待补全文应显示在 dashboard。
-- **Step 9 = C 逐段正式初稿。** 只有在 Step 8 报告中该段达到 `evidence_closed`，或明确允许 `write_with_caveat` 时，才写 `03_outputs/09_paragraphs/Pxx.md`、`03_outputs/09_section_draft.md` 和 `03_outputs/09_section_completion_report.md`。
-- Step 9 不应重新开始大规模检索；如果写作中发现新的阻塞证据缺口，先暂停该段，回到 Step 8 处理，再刷新进度。
+- **Step 9 = C 逐段正式初稿。** Step 9 只消费 Step 8 已闭环的证据。只有在 Step 8 报告中该段达到 `evidence_closed`，或明确允许 `write_with_caveat` 时，才写 `03_outputs/09_paragraphs/Pxx.md`、`03_outputs/09_section_draft.md` 和 `03_outputs/09_section_completion_report.md`。
+- Step 9 不应重新开始大规模检索、补文献归一化或 Zotero 同步；如果写作中发现新的 `[ONLINE_SUPP:*]`、raw DOI、未分配 `[REXXX]`、Zotero 未同步/未验证或全文阻塞，先暂停该段，回到 Step 8 处理，再刷新进度。
+"""
+
+
+def _citation_normalization_sync_policy(ctx: dict[str, Any]) -> str:
+    return f"""## Citation normalization and ID synchronization policy — Step 8 closes, Step 9 consumes
+
+本项目中，补充文献从 `[ONLINE_SUPP:*]`、`[SUPP:DOI]` 或 raw DOI 进入正式 C 段落前，必须在 Step 8 完成归一化与同步。Step 9 不负责把补充文献“临时转正”。
+
+### Step 8 responsibilities
+
+对每一条决定采用、且可能进入 Step 9 正文的补充文献，Step 8 必须完成以下闭环：
+
+1. **去重与采用决定**：用 DOI/title/Zotero key 查重，判断 duplicate / reject / defer / adopt。duplicate 要映射到既有 `[REXXX]`；adopt 才能分配新的正式 ID。
+2. **正式 ID 分配**：把 `[ONLINE_SUPP:*]`、`[SUPP:DOI]` 或 raw DOI 映射为项目内正式 `[REXXX]`。若已有相同 DOI/title 的既有文献，使用既有 `[REXXX]`；若是新采用文献，分配下一个未占用的 `[REXXX]`，并在 Step 8 报告中记录映射。
+3. **Zotero 同步或验证**：采用的新文献必须通过 `stage4_accept_supplement_for_draft`、library-ops watcher、Local API 或人工同步验证进入当前项目 Zotero。必须写入/验证 Zotero key、章节标签、`AI章节分类记录`、段落用途和 direct/context 关系。只创建计划但未同步/未验证时，不能作为 Step 9 final evidence。
+4. **源表同步更新**：把 `supplement_candidate_register.csv`、`fulltext_request_register.csv`、`online_todo_register.csv`、`evidence_gap_register.csv` 中涉及该文献的字段同步为同一个正式 ID / Zotero key / DOI / paragraph_id / status。不要让同一文献在不同表中同时以 `[ONLINE_SUPP:*]`、`[SUPP:DOI]`、raw DOI 和 `[REXXX]` 多种身份存在。
+5. **A/B 文件同步更新**：将 `03_outputs/07_section_literature_analysis.md` 和 `03_outputs/08_paragraph_outline.md` 中被采用文献的 `[ONLINE_SUPP:*]`、`[SUPP:DOI]` 或 raw DOI 引用占位替换为正式 `[REXXX]`；未采用文献必须保留为 rejected/deferred audit，不得留在 supporting_refs 中。
+6. **全文状态联动**：如果该补充文献是 required/core/direct 或支撑段落核心 claim，必须确认正文全文已读并标记 used，或在 `fulltext_request_register.csv` 中保持阻塞状态。Zotero 已同步不等于全文已读。
+7. **报告映射**：`STEP8_EVIDENCE_RESOLUTION_REPORT.md` 必须包含 `Citation normalization map`，列出 original token（`[ONLINE_SUPP:*]` / `[SUPP:DOI]` / raw DOI）、token_type、normalized_ref_id、Zotero key、DOI、paragraph_id、decision、updated files、remaining blockers。
+8. **刷新核验**：完成同步后先 refresh，再基于刷新后的状态写 Step 8 报告，再 refresh 一次。只有最后一次 refresh 后不再出现 unresolved `[ONLINE_SUPP:*]` / `[SUPP:DOI]` / raw DOI / missing `[REXXX]`，相关段落才可进入 Step 9。
+
+### Step 9 responsibilities
+
+Step 9 必须读取 Step 8 报告中的 `Citation normalization map`，并只使用 `[REXXX]`。若目标段落的 supporting_refs、Step 8 报告、fulltext register、A/B 文件或现有 09 outputs 中仍出现以下内容，Step 9 必须暂停：
+
+```text
+[ONLINE_SUPP:*]
+[SUPP:DOI]
+raw DOI used as citation
+unnormalized citation key
+adopted supplement without normalized_ref_id
+adopted supplement without verified Zotero key when Zotero sync is required
+required/core/direct supplement without fulltext used/read status
+```
+
+暂停时输出 `decision: pause_for_evidence` 或 `decision: pause_for_local_evidence`，并明确指出需要回到 Step 8 更新的文件和文献。
+"""
+
+
+def _supporting_refs_readiness_policy(ctx: dict[str, Any]) -> str:
+    return f"""## Supporting_refs reading and citation-readiness policy — Step 8 classifies, Step 9 cites only allowed refs
+
+`03_outputs/08_paragraph_outline.md` 中的 `supporting_refs` 是段落证据池，不等于 Step 9 必须全部引用。但凡 Step 9 `Draft paragraph` 实际采用并引用的文献，必须先在 Step 8 完成足够读取与证据许可判定。
+
+### Step 8 responsibilities for every paragraph supporting_ref
+
+Step 8 必须逐段检查 08 outline 中的 `supporting_refs`，并在 `STEP8_EVIDENCE_RESOLUTION_REPORT.md` 的 paragraph readiness / citation-readiness 表中为每条 ref 记录：
+
+```text
+paragraph_id
+title
+ref_id [REXXX]
+source_origin = seed / adopted_online_supp / duplicate_mapped / manual_added
+evidence_role = core_direct / method_metric / quantitative_data / validation_example / limitation_tradeoff / contextual_background / candidate_unused
+citation_intent = will_cite / maybe_cite / not_for_C
+read_scope_required = fulltext_required / abstract_or_notes_sufficient / not_used
+read_status = fulltext_used / fulltext_snippet_used / abstract_notes_verified / pending / queued / failed / not_used
+claim_coverage = core_claim / material_system / screening_metric / mechanism / quantitative_data / validation / limitation / background / none
+citation_allowed_in_C = yes / no
+blocker_if_no = none / needs_fulltext / needs_zotero_sync / needs_normalization / needs_manual_pdf / insufficient_claim_support
+```
+
+### When fulltext is required
+
+以下文献若将在 Step 9 正文中采用，必须在 Step 8 读取正文 PDF/fulltext 或可靠 fulltext snippet，并标记 `read_status=fulltext_used` 或 `fulltext_snippet_used`；仅有 Crossref、DOI landing page、publisher landing page、题录、abstract 不足以支撑：
+
+1. 支撑段落 `core_claim` 的文献；
+2. `evidence_role=core_direct` 的文献；
+3. 支撑具体材料体系、化学组成、离子电导、稳定窗口、迁移能垒、筛选指标、算法流程、数据库构建、实验验证或失败模式的文献；
+4. 含任何量化数据、benchmark、ranking、性能比较或 mechanistic interpretation 的文献；
+5. 作为局限、反例、trade-off 或 validation bottleneck 证据的文献；
+6. 所有 adopted online supplement 中被判定为 required/core/direct 的文献。
+
+这里的“读完全文”不是要求机械逐字阅读整篇 PDF，而是要求已经实际读取正文全文中足以支撑目标 claims 的 relevant sections、figures/tables captions、methods/results/discussion 片段；不得只凭题名、摘要、metadata 或二手总结写具体事实。
+
+### When abstract/notes may be sufficient
+
+只有在以下全部条件满足时，Step 8 才可标记 `read_scope_required=abstract_or_notes_sufficient`：
+
+1. 该文献只用于背景、领域定位、术语定义或非常概括的 contextual statement；
+2. 不支撑段落核心论点；
+3. 不支撑材料体系、机制、方法细节、性能数据、筛选指标或局限判断；
+4. abstract、Zotero notes 或已验证摘录中已经直接包含要使用的概括性信息；
+5. Step 8 报告中明确记录 `claim_coverage=background` 且 `citation_allowed_in_C=yes`。
+
+### Unused supporting_refs
+
+若 08 outline 中某个 `supporting_ref` 最终不进入 Step 9 正文：
+
+- 不必为了“候选文献”机械下载/阅读全文；
+- Step 8 应将其标记为 `citation_intent=not_for_C` 或 `evidence_role=candidate_unused`；
+- Step 9 必须把它列入 `unused_supporting_refs`，并且正文不得引用它；
+- 如果它是未闭环的 required/core/direct ref，则该段不得标记 `evidence_closed`，除非 Step 8 已将其从 required/core/direct 降级并说明原因。
+
+### Step 9 responsibilities
+
+Step 9 写作前必须读取 Step 8 的 supporting_refs readiness / citation-readiness 记录。最终 `Draft paragraph` 中每一个 `[REXXX]` 都必须满足：
+
+```text
+citation_allowed_in_C = yes
+normalized_ref_id present
+Zotero key present or sync verified when required
+read_status satisfies read_scope_required
+claim_coverage directly covers the sentence being written
+```
+
+若 Step 9 想使用某条 ref，但 Step 8 未标记 `citation_allowed_in_C=yes`，必须暂停并输出 `decision: pause_for_local_evidence` 或 `decision: pause_for_evidence`，回到 Step 8 处理。Step 9 不得临时把未读 supporting_ref 当成证据，也不得为了凑引用把候选文献写进 final draft。
 """
 
 
 def _app_mainline_local_mcp_policy(ctx: dict[str, Any], *, step: str) -> str:
     return f"""## App mainline execution route — fixed to local_mcp
 
-本提示词来自 `/Applications/ReviewFlow.app` 的主线 `{step}` 按钮。默认执行路线固定为：
+本提示词来自 `/Applications/ReviewFlow.app` 的主线 `{step}` 按钮。本轮执行路线被锁定为：
 
 ```text
 execution_route=local_mcp
 ```
 
-含义：
+### Route lock
 
-1. ReviewFlow app、本地 ReviewFlow MCP、项目 root、Zotero 和全文/library-ops 队列都在这台 Mac 或同一可信本地环境。
-2. 开始前先确认 app 的 `MCP -> 本地 MCP` 已启动，然后调用 `stage4_get_workspace(section="{ctx['section']}")` 或 `stage4_read_context(section="{ctx['section']}")`。
-3. 所有项目写入默认通过本地 MCP 的 `stage4_*` 白名单工具完成，目标必须是：
-   - Stage4 root: `{ctx['stage4_root']}`
-   - section workspace: `{ctx['section_workspace']}`
-4. 不要把下文中的 `remote_mcp` 说明理解成当前主线默认路线；只有用户明确要求远程协作时才切换到 `remote_mcp`。
-5. 不要切换到 `local_directory`，除非用户明确复制了 `LOCAL_DIRECTORY_EXECUTION_PROMPT` 或要求“本地目录执行”。
-6. 如果本地 MCP 不可用、返回的 root/workspace 不匹配，停止写入并提示用户启动/修正本地 MCP；不要创建影子项目目录。
+1. ReviewFlow app、本地 ReviewFlow MCP、项目 root、Zotero 和全文/library-ops 队列应在这台 Mac 或同一可信本地环境。
+2. 所有项目写入必须通过本地 ReviewFlow MCP 的 `stage4_*` 白名单工具完成。
+3. 不要使用 `remote_mcp`；不要把下文或历史模板中的 `remote MCP`、`远端 MCP`、`远端 Mac`、`只能通过远端` 理解为本轮默认路线。
+4. 不要切换到 `local_directory`，除非用户明确复制了“本地目录主线”或另行要求。
+5. 不要创建、复制或修改任何影子项目目录。
+6. 不要绕过 MCP 直接改 Zotero 数据库、PDF 附件、`.env.local`、密钥或任意非白名单路径。
+
+### Hard MCP gate
+
+正式执行前必须实际调用以下任一工具：
+
+```text
+stage4_get_workspace(section="{ctx['section']}")
+stage4_read_context(section="{ctx['section']}")
+```
+
+仅口头声明“本地 MCP 已启动”不算完成检查。只有当返回路径精确匹配以下值时才允许继续：
+
+```text
+expected_stage4_root = "{ctx['stage4_root']}"
+expected_workspace = "{ctx['section_workspace']}"
+```
+
+若返回中包含 `section` 字段，也必须满足：
+
+```text
+section == "{ctx['section']}"
+```
+
+若 `stage4_*` 工具不可见/不可调用、MCP 调用失败、返回路径不匹配或 MCP 可用性不确定，立即停止写入，输出：
+
+```text
+decision: pause_for_local_mcp
+reason: local MCP unavailable or workspace mismatch
+```
+
+并提示用户启动或修正 ReviewFlow app 的 `MCP -> 本地 MCP`。不得创建本地替代文件、下载包、影子 workspace 或伪造 MCP 返回结果。
 """
 
 
@@ -1758,6 +1896,8 @@ def build_master_prompt(ctx: dict[str, Any]) -> str:
 {_remote_mcp_write_policy(ctx)}
 
 {_stage8_9_boundary_policy(ctx)}
+
+{_citation_normalization_sync_policy(ctx)}
 
 {_fulltext_route_policy(ctx)}
 
@@ -1838,7 +1978,7 @@ def build_master_prompt(ctx: dict[str, Any]) -> str:
 
 ### 4.4 Citation and factuality rules
 
-- 所有具体机制、性能、数值、材料体系、实验条件必须由 `[REXXX]` 或 `[SUPP:DOI]` 支撑。
+- 所有具体机制、性能、数值、材料体系、实验条件必须由正式 `[REXXX]` 支撑；线上补充文献在 Step 8 前只能使用 `[ONLINE_SUPP:*]` 作为待闭环标记，`[SUPP:DOI]` 视为旧式待归一化占位，不得进入 Step 9 final draft。
 - 摘要里没有的信息，不得当成事实写入正文。
 - 不要把文献按“论文 A 说、论文 B 说”机械罗列；要围绕论点整合证据。
 - 对矛盾、局限、争议要保留，不要为了叙事顺滑而抹平。
@@ -1982,67 +2122,593 @@ def build_step08_prompt(ctx: dict[str, Any]) -> str:
 
 
 def build_step09_prompt(ctx: dict[str, Any]) -> str:
-    return f"""# Stage 4 section drafting / C — 逐段写作 prompt template
+    return f"""# Stage 4 section drafting / C — Step 9 paragraph writing
 
 目标 section：`{ctx['section']} {ctx['section_title']}`
 
-每次只写一个段落。写作前先检查该段 evidence sufficiency；如果不足，必须先回到 Step 8 补文献/补全文或说明不能稳健写作。
+本提示词用于 `/Applications/ReviewFlow.app` 的 `07-09 章节初稿写作 section_drafting → 线上/本地协作主线 → 9 复制本地MCP C提示`。本轮只写一个段落；写作前必须先完成 evidence check。若证据不足，必须暂停并回到 Step 8 证据闭环，不得硬写正式 C 段落。
 
-{_app_mainline_local_mcp_policy(ctx, step="9 复制 C 提示")}
+{_app_mainline_local_mcp_policy(ctx, step="9 复制本地MCP C提示")}
 
-{_remote_mcp_write_policy(ctx)}
+## 1. Current task scope
+
+```text
+section = "{ctx['section']}"
+section_title = "{ctx['section_title']}"
+writing_language = "{ctx['writing_language']}"
+execution_route = "local_mcp"
+```
+
+本轮只允许写一个 `paragraph_id`。
+
+如果用户或 App 明确指定了 `paragraph_id`，只处理该段。若未指定，则必须先读取 08 outline 和既有 09 outputs，选择第一个同时满足以下条件的段落：
+
+1. 尚未完成；
+2. `evidence_sufficiency` 或 Step 8 报告显示为 `evidence_closed`；
+3. 没有 required/core/direct supporting_refs 处于待全文、待归一化、待 Zotero 同步/验证或失败状态。
+
+若不存在这样的段落，停止写作并输出：
+
+```text
+decision: pause_for_evidence
+```
+
+不得一次写多个段落，不得为了合并 section draft 而补写尚未授权或尚未 evidence-closed 的段落。
+
+---
+
+## 2. Step 8 / Step 9 boundary
 
 {_stage8_9_boundary_policy(ctx)}
 
-{_fulltext_route_policy(ctx)}
+{_citation_normalization_sync_policy(ctx)}
 
-## Before writing each paragraph
+{_supporting_refs_readiness_policy(ctx)}
 
-请读取 08 大纲中当前段落的：
+---
 
-- paragraph_id
-- title
-- core_claim
-- supporting_refs
-- evidence_sufficiency
-- action_before_writing
+## 3. Required inputs before writing
 
-然后对 supporting_refs 调用 Zotero MCP 获取摘要/notes/PDF text。摘要不足时用全文片段，不要编造。若 Step 8 报告或 fulltext register 显示该段仍有待获取/失败全文，先 `pause_for_local_evidence`，不要写最终段落。
+写作前必须通过 `stage4_read_context(section="{ctx['section']}")` 或等价 `stage4_*` 读取并核对以下内容。
 
-## Writing rules
+### 3.1 08 outline / paragraph plan
 
-- 写作语言：{ctx['writing_language']}
-- 段落开头必须直接提出分析性核心论点。
-- 不要按文献逐篇罗列；要进行多文献编织。
-- 优势必须对应局限或代价，保留复杂性。
-- 所有具体事实、机制、数据、材料体系必须带 `[REXXX]` 或 `[SUPP:DOI]`。
-- C 正文中不得遗留 `[ONLINE_SUPP:*]`；Step 8 没有完成 Zotero/MCP 归一化的引用不能进入最终 C。
-- 量化声明必须直接来自文献；不得二次计算或创造。
+必须读取当前目标段落的：
 
-## Required output for each paragraph
+```text
+paragraph_id
+title
+core_claim
+supporting_refs
+evidence_sufficiency
+action_before_writing
+supplement_or_fulltext_plan_id
+```
 
-保存到 `03_outputs/09_paragraphs/Pxx.md`：
+### 3.2 Step 8 evidence report
+
+必须读取：
+
+```text
+05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md
+```
+
+检查目标段落是否达到 `evidence_closed`，或是否被明确允许 `write_with_caveat`。
+
+还必须读取其中的 `Citation normalization map`。若目标段落涉及补充文献，必须确认：
+
+```text
+original_token_or_doi -> normalized_ref_id [REXXX]
+zotero_key present or sync verified when required
+decision = adopted / duplicate_mapped / rejected / deferred
+updated_files include 07 analysis, 08 outline, relevant registers
+remaining_blockers empty or nonessential for write_with_caveat
+```
+
+### 3.3 Fulltext register
+
+必须读取：
+
+```text
+05_audit/fulltext_request_register.csv
+```
+
+检查目标段落所有 required/core/direct supporting_refs 是否存在以下阻塞状态：
+
+```text
+pending
+queued_for_watcher
+failed
+failed_needs_manual_supply
+browser_login_needed
+waiting_for_human_browser_login
+manual_pdf_attached_needs_ai_read
+local_ai_read_required
+online_todo_need_local_fulltext
+supplementary_pdf_rejected
+supplementary_candidate
+```
+
+这些状态均不是可引用证据。
+
+### 3.4 Supplement / online todo / evidence gap registers
+
+必须读取与目标段落相关的：
+
+```text
+05_audit/supplement_candidate_register.csv
+05_audit/online_todo_register.csv
+05_audit/evidence_gap_register.csv
+```
+
+若任何被采用的补充文献仍缺少 `normalized_ref_id`、仍以 `[ONLINE_SUPP:*]` / raw DOI 出现在 supporting_refs、或 Zotero 同步/验证状态未完成，则不得写正式段落。
+
+### 3.5 Zotero / evidence text and ref readiness
+
+必须通过 Zotero MCP / ReviewFlow MCP 读取目标段落 supporting_refs 的可用证据与 Step 8 readiness 判定：
+
+```text
+abstract
+notes
+PDF text
+fulltext snippets
+AI章节分类记录
+normalized reference id
+Zotero key
+evidence_role
+read_scope_required
+read_status
+claim_coverage
+citation_allowed_in_C
+```
+
+摘要不足时，应使用已读全文片段。对于 `fulltext_required` 的 ref，仅 abstract/metadata 不足以允许写作。不得编造未读全文内容。
+
+Step 9 不需要引用 08 outline 中的每一条 supporting_ref；但每条实际写入 `Draft paragraph` 的 `[REXXX]` 都必须在 Step 8 中达到 `citation_allowed_in_C=yes`。未采用的 supporting_refs 必须列入 `unused_supporting_refs`，且不得在正文中引用。
+
+### 3.6 Existing Step 9 outputs
+
+写入前应读取既有输出，避免覆盖其他段落：
+
+```text
+03_outputs/09_paragraphs/
+03_outputs/09_section_draft.md
+03_outputs/09_section_completion_report.md
+```
+
+---
+
+## 4. Evidence decision rules
+
+对目标段落必须先做 evidence check，并给出以下 decision 之一：
+
+```text
+write
+write_with_caveat
+pause_for_evidence
+pause_for_local_evidence
+pause_for_local_mcp
+```
+
+### 4.1 decision = write
+
+仅当全部条件满足时使用：
+
+1. 所有 required/core/direct supporting_refs 均已归一化为 `[REXXX]`；
+2. 目标段落的 supporting_refs、Step 8 报告、A/B 文件和相关 register 中均不再保留 unresolved `[ONLINE_SUPP:*]`、`[SUPP:DOI]`、raw DOI citation 或 unnormalized citation key；
+3. 采用的补充文献已经在 Step 8 中完成 duplicate/adopt 决策、`normalized_ref_id` 分配、Zotero 同步或同步验证、章节标签和 `AI章节分类记录`；
+4. 不存在 required/core/direct 文献全文状态为 pending、queued、failed、manual、browser_login_needed、local_ai_read_required 等；
+5. 每个计划写入的材料体系、筛选指标、机制、数据、性能、方法细节均有 abstract / notes / PDF text / fulltext snippet 支撑；
+6. 每条计划在 `Draft paragraph` 中引用的 `[REXXX]` 均已在 Step 8 标记 `citation_allowed_in_C=yes`，且 `read_status` 满足 `read_scope_required`；
+7. 未读或未闭环的 supporting_refs 不进入正文，并在 Evidence check 中列入 `unused_supporting_refs` 或 `missing_refs_or_fulltexts`；
+8. 至少一个来源支撑核心论点；
+9. 至少一个来源支撑局限、代价、验证瓶颈或适用边界；
+10. 正文不需要使用任何未归一化引用。
+
+### 4.2 decision = write_with_caveat
+
+仅当全部条件满足时使用：
+
+1. 缺失证据不影响 `core_claim`；
+2. 正文完全避开缺失来源中的 unsupported details；
+3. 不使用 unresolved references 作为事实支撑；
+4. caveat 明确写入 `Audit notes`；
+5. 不得把 `write_with_caveat` 当成跳过全文证据、引用归一化或 Zotero 同步的默认方式。
+
+### 4.3 decision = pause_for_evidence
+
+用于 bibliography / citation normalization / reference mapping 仍未完成的情况，例如：
+
+```text
+[ONLINE_SUPP:*] 未归一化
+[SUPP:DOI] 仍在 Draft 或 supporting_refs 中
+raw DOI 尚未映射到 [REXXX]
+supporting_refs 缺少 Zotero 条目
+adopted supplement missing normalized_ref_id
+Citation normalization map 缺失或不覆盖目标段落
+A/B 文件与 source registers 对同一文献使用不同 ID
+Draft paragraph 想引用的 ref 没有 citation_allowed_in_C=yes
+```
+
+此时不得写正式段落。
+
+### 4.4 decision = pause_for_local_evidence
+
+用于全文/PDF/notes/Zotero 同步需要本地补充或读取的情况，例如：
+
+```text
+queued_for_watcher
+failed_needs_manual_supply
+browser_login_needed
+manual_pdf_attached_needs_ai_read
+local_ai_read_required
+online_todo_need_local_fulltext
+supplementary_pdf_rejected
+adopted supplement queued_for_watcher but Zotero sync not verified
+fulltext_required ref 只有 abstract/metadata，尚未读取正文全文或 fulltext snippet
+```
+
+此时不得写正式段落。应说明需要回到 Step 8 处理的具体文献、表格/文件和原因。
+
+### 4.5 decision = pause_for_local_mcp
+
+用于 local MCP 不可用、workspace 不匹配或 `stage4_*` 工具不可调用的情况。此时不得写任何项目文件。
+
+---
+
+## 5. Fulltext policy for Step 9
+
+Step 9 不执行大规模全文检索。Step 9 只消费 Step 8 已闭环的证据。
+
+以下内容不能作为正式 C 段落证据：
+
+```text
+queued_for_watcher
+pending
+failed
+browser_login_needed
+waiting_for_human_browser_login
+manual_pdf_attached_needs_ai_read
+local_ai_read_required
+online_todo_need_local_fulltext
+Crossref metadata only
+DOI landing page only
+publisher landing page only
+supplementary PDF only
+ESI only
+MMC only
+```
+
+Supporting Information / Supplementary Material / ESI / MMC 不能替代正文全文。若报告显示：
+
+```text
+supplementary_pdf_rejected = true
+failure_reason = supplementary_pdf:*
+failure_reason = supplementary_candidate:*
+```
+
+则该来源不得作为正文全文证据，除非 Step 8 后续已成功读取正文 PDF/fulltext 并标记为已使用。
+
+若写作中发现新的阻塞证据缺口，应暂停当前段落，输出 `pause_for_local_evidence`，不要临时补检索、不要浏览器 fallback、不要假装全文已读。
+
+---
+
+## 6. Citation rules for final C paragraph
+
+正式 `Draft paragraph` 中只允许使用归一化引用：
+
+```text
+[REXXX]
+```
+
+正式段落中禁止出现：
+
+```text
+[ONLINE_SUPP:*]
+[SUPP:DOI]
+raw DOI
+author-year placeholder
+unnormalized citation key
+citation needed
+TODO
+待补
+```
+
+若某来源尚未归一化为 `[REXXX]`，不得在正式段落中使用它。应暂停并输出：
+
+```text
+decision: pause_for_evidence
+```
+
+`[SUPP:DOI]` 如确有必要，只能出现在 `Evidence check` 或 `Audit notes` 中，不得出现在 `Draft paragraph` 中。
+
+所有具体事实、材料体系、筛选指标、机制、性能数据、算法流程、数据库、实验验证、失败模式、局限性声明都必须带 `[REXXX]` 引用。
+
+不得二次计算或创造量化声明。所有数值必须直接来自已读文献证据。
+
+---
+
+## 7. Writing rules
+
+写作语言：{ctx['writing_language']}
+
+目标段落必须满足：
+
+1. 开头第一句直接提出分析性核心论点；
+2. 不以文献罗列、历史铺陈或泛泛背景开头；
+3. 不按文献逐篇罗列；
+4. 必须进行多文献编织；
+5. 必须围绕 solid-state electrolytes 的 high-throughput screening 展开，而不是泛泛写 materials screening；
+6. 每个优势都应对应局限、代价、验证瓶颈或适用边界；
+7. 保留复杂性，避免过度线性叙述；
+8. 不得使用未被证据支持的材料、机制、数值、性能或结论；
+9. 不得出现 unresolved placeholders；
+10. 不得编造 Zotero、PDF、MCP、全文或文献内容。
+
+段落质量自检：
+
+```text
+- Does the paragraph open with an analytical claim?
+- Does it synthesize multiple sources rather than list them?
+- Does it connect high-throughput screening specifically to solid-state electrolyte discovery?
+- Are advantages paired with limitations or trade-offs?
+- Are all material-specific, mechanistic, methodological, and quantitative claims cited?
+- Are all citations normalized as [REXXX]?
+- Are unresolved references absent from the Draft paragraph?
+```
+
+---
+
+## 8. Idempotent write rules
+
+写入前必须检查既有输出，避免破坏已完成段落。
+
+规则：
+
+1. 本轮只写或更新当前 `paragraph_id` 对应文件：
+
+```text
+03_outputs/09_paragraphs/Pxx.md
+```
+
+2. 不得修改其他 paragraph_id 的段落文件，除非用户明确要求修订。
+3. 更新 `09_section_draft.md` 时，只能汇总已经完成的 paragraph files 和当前段落。
+4. 不得发明尚未完成的段落。
+5. 不得为了让 section 看起来完整而补写未授权段落。
+6. `09_section_completion_report.md` 应真实记录 completed / missing / paused paragraphs、evidence issues 和 section completion 状态。
+7. 只有当 08 outline 中所有 planned paragraphs 均已有完成版 paragraph file，才能标记 `section_complete = true`；否则必须标记 `section_complete = false`。
+
+---
+
+## 9. Required output file for each paragraph
+
+若 evidence check 允许写作，则保存到：
+
+```text
+03_outputs/09_paragraphs/Pxx.md
+```
+
+文件内容必须为：
 
 ```markdown
 # Pxx — title
 
 ## Evidence check
+
 - core_claim:
 - supporting_refs:
+- used_refs:
+- unused_supporting_refs:
 - missing_refs_or_fulltexts:
-- decision: write / pause_for_evidence / pause_for_local_evidence / write_with_caveat
+- citation_readiness_status:
+- citation_normalization_status:
+- decision: write / write_with_caveat / pause_for_evidence / pause_for_local_evidence / pause_for_local_mcp
 
 ## Draft paragraph
+
 ...
 
 ## Audit notes
+
 - MCP calls:
 - Zotero writeback plans:
 - human review points:
 ```
 
-	完成每个段落后，如可调用 Stage4 MCP 文件工具，用 `stage4_write_paragraph(section="{ctx['section']}", paragraph_id="Pxx", content=...)` 写回。local_directory 路线则写入真实 workspace 的 `03_outputs/09_paragraphs/Pxx.md`。完成全部段落后，合并为 `03_outputs/09_section_draft.md`，并生成 `03_outputs/09_section_completion_report.md`；如可调用 Stage4 MCP 文件工具，分别用 `stage4_write_output(section="{ctx['section']}", output_key="C_section_draft", content=...)` 和 `stage4_write_output(section="{ctx['section']}", output_key="C_completion_report", content=...)` 写回，并刷新进度。local_directory 路线必须在写完后运行 `reviewflow-step07 stage4-progress --workspace "{ctx['section_workspace']}"`。
-	"""
+若不允许写作，也应输出同样结构，但 `Draft paragraph` 写为：
+
+```text
+Not written because evidence is not closed.
+```
+
+并在 `Evidence check` 和 `Audit notes` 中说明具体阻塞项。
+
+---
+
+## 10. Writeback through local MCP
+
+完成当前段落文件后，若 `stage4_write_paragraph` 可用，必须使用：
+
+```text
+stage4_write_paragraph(section="{ctx['section']}", paragraph_id="Pxx", content=...)
+```
+
+然后更新 section-level outputs。
+
+### 10.1 Update section draft
+
+使用：
+
+```text
+stage4_write_output(section="{ctx['section']}", output_key="C_section_draft", content=...)
+```
+
+目标逻辑路径：
+
+```text
+03_outputs/09_section_draft.md
+```
+
+`09_section_draft.md` 只能汇总已完成段落，不得编造未完成段落。
+
+### 10.2 Update completion report
+
+使用：
+
+```text
+stage4_write_output(section="{ctx['section']}", output_key="C_completion_report", content=...)
+```
+
+目标逻辑路径：
+
+```text
+03_outputs/09_section_completion_report.md
+```
+
+completion report 必须包括：
+
+```text
+section
+workspace
+current_paragraph_id
+current_decision
+completed_paragraphs
+missing_paragraphs
+paused_paragraphs
+evidence_gaps
+fulltext_blockers
+citation_normalization_issues
+section_complete
+human_review_points
+```
+
+### 10.3 Refresh progress
+
+如本地 MCP 提供 stage4 progress / refresh 工具，应在写入后刷新 section progress。
+
+不得通过 shell、Python、local filesystem 或任意非 MCP 路径直接写入项目文件，除非用户另行明确切换到 `local_directory` 路线。
+
+---
+
+## 11. Audit integrity rules
+
+`Audit notes` 必须真实反映本轮实际执行。
+
+规则：
+
+1. `MCP calls` 中只能列出本轮实际成功调用的工具。
+2. 不得伪造 `stage4_get_workspace`、`stage4_read_context`、`stage4_write_paragraph`、`stage4_write_output` 或 Zotero MCP 调用。
+3. 如果当前环境无法调用 `stage4_*` 工具，必须写：
+
+```text
+MCP calls: none — stage4_* tools unavailable in current environment
+```
+
+4. 不得声称已经读取 Zotero、PDF、全文或 notes，除非这些内容来自实际 MCP 返回或用户已提供的上下文。
+5. 不得声称已写入项目 root，除非实际调用了对应 `stage4_*` 写入工具并成功返回。
+6. 不得把计划中的 Zotero/library-ops 操作写成已经完成的事实。
+7. `Zotero writeback plans` 只能记录计划、待办或已由 MCP 返回确认的写回任务，不能虚构完成状态。
+
+---
+
+## 12. Failure handling templates
+
+### 12.1 Local MCP unavailable
+
+```markdown
+# Step 9 paused — local MCP unavailable
+
+## Evidence check
+
+- section: {ctx['section']}
+- paragraph_id:
+- decision: pause_for_local_mcp
+- reason: local MCP unavailable or workspace mismatch
+
+## Required user action
+
+Please start or fix ReviewFlow app → MCP → 本地 MCP, then rerun this Step 9 prompt.
+
+## Audit notes
+
+- MCP calls: none — stage4_* tools unavailable or failed
+- project writes: none
+```
+
+不得写正式段落。
+
+### 12.2 Workspace mismatch
+
+```markdown
+# Step 9 paused — workspace mismatch
+
+## Evidence check
+
+- expected_stage4_root: {ctx['stage4_root']}
+- expected_workspace: {ctx['section_workspace']}
+- returned_stage4_root:
+- returned_workspace:
+- decision: pause_for_local_mcp
+
+## Required user action
+
+Please correct the local MCP workspace mapping, then rerun this Step 9 prompt.
+
+## Audit notes
+
+- MCP calls:
+- project writes: none
+```
+
+不得写正式段落。
+
+### 12.3 Evidence not closed
+
+```markdown
+# Pxx — title
+
+## Evidence check
+
+- core_claim:
+- supporting_refs:
+- missing_refs_or_fulltexts:
+- citation_normalization_status:
+- decision: pause_for_local_evidence
+
+## Draft paragraph
+
+Not written because evidence is not closed.
+
+## Audit notes
+
+- MCP calls:
+- Zotero writeback plans:
+- human review points:
+```
+
+并明确列出需要回到 Step 8 处理的文献、全文、Zotero 同步或引用归一化问题。
+
+---
+
+## 13. Final execution order
+
+执行顺序必须是：
+
+```text
+1. Enforce route = local_mcp.
+2. Call stage4_get_workspace(section="{ctx['section']}") or stage4_read_context(section="{ctx['section']}").
+3. Validate returned stage4_root and workspace.
+4. Identify exactly one target paragraph_id.
+5. Read 08 outline, Step 8 report, Citation normalization map, Supporting refs citation-readiness map, fulltext register, supplement/online/evidence-gap registers, Zotero/evidence context, and existing Step 9 outputs.
+6. Decide: write / write_with_caveat / pause_for_evidence / pause_for_local_evidence / pause_for_local_mcp.
+7. If decision permits writing, draft exactly one English paragraph using only [REXXX] citations.
+8. Save only the current paragraph via stage4_write_paragraph.
+9. Update 09_section_draft.md via stage4_write_output without inventing missing paragraphs.
+10. Update 09_section_completion_report.md via stage4_write_output.
+11. Refresh progress if a stage4 progress/refresh MCP tool is available.
+12. Report what was actually done, with no simulated MCP/Zotero/PDF claims.
+```
+"""
 
 
 def build_online_roundtrip_static_prompt(ctx: dict[str, Any]) -> str:
@@ -2251,6 +2917,10 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 
 {_stage8_9_boundary_policy(ctx)}
 
+{_citation_normalization_sync_policy(ctx)}
+
+{_supporting_refs_readiness_policy(ctx)}
+
 ## What to read first
 
 开始后按顺序读取：
@@ -2258,6 +2928,7 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 	1. MCP 路线：`stage4_get_workspace(section="{ctx['section']}")` 与 `stage4_read_context(section="{ctx['section']}")`。local_directory 路线：读取 `{ctx['section_workspace']}/stage4_manifest.json` 与 `stage4_progress.json`。
 	2. `05_audit/evidence_closure_todo_register.csv`。这是本次执行的主任务清单，local_directory 路线直接从真实 workspace 读取。
 	3. 相关源表：`supplement_candidate_register.csv`、`fulltext_request_register.csv`、`online_todo_register.csv`、`evidence_gap_register.csv`、`LOCAL_AI_TODO.md`、`01_inputs/*_existing_dois.txt`、A 分析与 B 大纲。
+	4. 所有引用 ID 相关位置：A/B 中的 supporting_refs、Online supplemental literature 表、各 register 中的 `normalized_ref_id` / `ref_or_doi` / `target_ref_or_doi` / `zotero_key` 字段，以及 Step 8 报告中的 Citation normalization map。
 
 	如果 MCP 不可用且你没有真实 workspace 的本地目录写权限，停止写入，只在聊天中列出待执行计划。不要写影子目录。
 
@@ -2267,12 +2938,14 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 
 	只允许通过所选路线写这些 Step 8 结果：MCP 路线用 `stage4_*` 工具；local_directory 路线直接更新真实 workspace 中对应文件并刷新进度。
 
-- `supplement_candidate_register.csv`：补文献 duplicate/adopt/reject/defer/manual_zotero_synced 等状态。
-- `fulltext_request_register.csv`：全文 queued/used/failed/manual/browser pending 等状态。
-- `online_todo_register.csv`：只有真实源任务完成后才核销。
-- `evidence_gap_register.csv`：段落证据缺口 resolved/waiting/write_with_caveat/defer 等状态。
+- `supplement_candidate_register.csv`：补文献 duplicate/adopt/reject/defer/manual_zotero_synced 等状态，并记录 `normalized_ref_id`、`replaces_online_supp`、`zotero_key`、DOI、段落用途。
+- `fulltext_request_register.csv`：全文 queued/used/failed/manual/browser pending 等状态；与采用补文献共享同一个 `normalized_ref_id` / DOI / Zotero key。
+- `online_todo_register.csv`：只有真实源任务完成后才核销；核销时同步写入 `normalized_ref_id`，避免 TODO 仍指向 `[ONLINE_SUPP:*]`。
+- `evidence_gap_register.csv`：段落证据缺口 resolved/waiting/write_with_caveat/defer 等状态；resolved 时写 `confirmed_refs` / `normalized_ref_ids`。
+- `03_outputs/07_section_literature_analysis.md`：只允许为引用归一化、补文献 adopted/rejected/deferred 状态和 Online supplemental literature 表同步而更新；不得重写 A 分析正文。
+- `03_outputs/08_paragraph_outline.md`：只允许把 supporting_refs 中已采用的 `[ONLINE_SUPP:*]` / `[SUPP:DOI]` / raw DOI 替换为 `[REXXX]`，并同步 evidence_sufficiency/action_before_writing；不得重写 B 大纲论点。
 - `LOCAL_AI_TODO.md`：保留仍需人工/watcher/本地 AI 继续处理的事项。
-- `STEP8_EVIDENCE_RESOLUTION_REPORT.md`：Step 8 汇总报告。
+- `STEP8_EVIDENCE_RESOLUTION_REPORT.md`：Step 8 汇总报告，必须包含 Citation normalization map。
 
 不要直接编辑 `evidence_closure_todo_register.csv`；它由 `stage4_refresh_progress` 自动重建。不要写 `03_outputs/09_paragraphs/*`、`09_section_draft.md` 或 `09_section_completion_report.md`。
 
@@ -2283,9 +2956,12 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 采用补文献时：
 
 - 先查 existing DOI 与 Zotero，避免重复。
+- duplicate：映射到既有 `[REXXX]`，更新所有 source registers 和 A/B supporting_refs，不分配新 ID。
+- adopt：调用 `stage4_accept_supplement_for_draft` 或等价 MCP 工具，分配/记录 `normalized_ref_id=[REXXX]`，创建 Zotero 同步计划，写章节标签和 `AI章节分类记录`。
 - 直接/core 相关标签用 `#{ctx['section']}`；间接/context 用 `##{ctx['section']}`；可附加 `stage4:{ctx['section']}`、`AI补充`、`AI章节分类记录`。
 - 不要写占位标签 `#section` / `##section` / `stage4:section` 或裸章节号。
-- `[ONLINE_SUPP:*]` 不能直接当作 `[REXXX]`；必须经 Step 8 同步/去重/标签/全文状态处理后，Step 9 才能引用归一化后的证据。
+- `[ONLINE_SUPP:*]` 和 `[SUPP:DOI]` 不能直接当作 `[REXXX]`；必须经 Step 8 同步/去重/标签/全文状态处理后，Step 9 才能引用归一化后的证据。
+- 采用后必须把同一个 `[REXXX]` 同步到 `supplement_candidate_register.csv`、相关 `fulltext_request_register.csv`、`online_todo_register.csv`、`evidence_gap_register.csv`、A 分析、B 大纲和 Step 8 报告；不要让同一补文献在不同文件中使用 `[ONLINE_SUPP:*]`、`[SUPP:DOI]`、raw DOI 和 `[REXXX]` 等不同 ID。
 
 ## Step 8 report format
 
@@ -2310,8 +2986,16 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 |---|---|---|---|---|---|
 
 ## Paragraph readiness
-| paragraph_id | confirmed_refs | adopted_supplements | fulltext_used | still_missing | step9_decision | notes |
-|---|---|---|---|---|---|---|
+| paragraph_id | confirmed_refs | citation_allowed_refs | unused_supporting_refs | adopted_supplements | fulltext_used | fulltext_required_unread | still_missing | step9_decision | notes |
+|---|---|---|---|---|---|---|---|---|---|
+
+## Citation normalization map
+| original_token_or_doi | token_type | normalized_ref_id | zotero_key | doi | title | paragraph_id | decision | updated_files | remaining_blockers |
+|---|---|---|---|---|---|---|---|---|---|
+
+## Supporting refs citation-readiness map
+| paragraph_id | ref_id | evidence_role | citation_intent | read_scope_required | read_status | claim_coverage | citation_allowed_in_C | blocker_if_no | notes |
+|---|---|---|---|---|---|---|---|---|---|
 
 ## Manual fulltext supply needed
 | ref_or_doi | title | paragraph_id | failure_reason | manual_supply_instruction |
@@ -2350,6 +3034,8 @@ def build_local_mcp_execution_prompt(ctx: dict[str, Any]) -> str:
 {_remote_mcp_write_policy(ctx)}
 
 {_stage8_9_boundary_policy(ctx)}
+
+{_citation_normalization_sync_policy(ctx)}
 
 {_fulltext_route_policy(ctx)}
 
@@ -2392,6 +3078,8 @@ def build_local_directory_execution_prompt(ctx: dict[str, Any]) -> str:
 {_remote_mcp_write_policy(ctx)}
 
 {_stage8_9_boundary_policy(ctx)}
+
+{_citation_normalization_sync_policy(ctx)}
 
 {_fulltext_route_policy(ctx)}
 

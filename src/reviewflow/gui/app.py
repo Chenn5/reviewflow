@@ -2044,19 +2044,80 @@ STEP06_FULL_RESULT.csv
         workspace = str(self._stage4_section_dir())
         root = self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections"
         step_label = "Step 8 evidence closure" if "LOCAL_EVIDENCE" in marker else "Step 9 paragraph writing" if "09_PARAGRAPH" in marker else "Stage4 collaboration"
+        step8_extra = """
+## Step 8 hard override for citation normalization and Zotero sync
+
+If any older base prompt below conflicts with this block, this block wins.
+
+- Step 8 must close adopted supplemental literature before Step 9: duplicate/adopt/reject/defer, Zotero sync or verified manual sync, section tags, AI章节分类记录, and normalized `[REXXX]` mapping.
+- Step 8 must normalize both `[ONLINE_SUPP:*]` and `[SUPP:DOI]`/raw DOI tokens if they are adopted. `[SUPP:DOI]` is only a temporary unresolved placeholder, not a final citation form.
+- Adopted supplements must be synchronized across `supplement_candidate_register.csv`, `fulltext_request_register.csv`, `online_todo_register.csv`, `evidence_gap_register.csv`, `07_section_literature_analysis.md`, `08_paragraph_outline.md`, and `STEP8_EVIDENCE_RESOLUTION_REPORT.md`.
+- Step 8 report must include a Citation normalization map: original token/raw DOI, token_type, normalized_ref_id, Zotero key, DOI, paragraph_id, decision, updated files, remaining blockers.
+- Step 8 must also build a supporting_refs readiness map for each paragraph: evidence_role, citation_intent, read_scope_required, read_status, claim_coverage, citation_allowed_in_C, and blocker_if_no.
+- Do not mark a paragraph `evidence_closed` while it still contains `[ONLINE_SUPP:*]`, `[SUPP:DOI]`, raw DOI citation, missing `[REXXX]`, or adopted supplement without required Zotero/fulltext verification.
+""" if "LOCAL_EVIDENCE" in marker else ""
+        step9_extra = """
+## Step 9 hard override for local_mcp C paragraph writing
+
+If any older base prompt below conflicts with this block, this block wins.
+
+- This run writes exactly one paragraph. If no target paragraph_id is specified, read the 08 outline and existing 09 outputs, then choose only the first incomplete paragraph whose evidence is closed. If none exists, stop with `decision: pause_for_evidence`.
+- Step 9 consumes Step 8 evidence only. It does not restart large-scale retrieval, browser download, fulltext queue execution, supplemental-literature adoption, Zotero sync, or citation normalization.
+- Do not write a final paragraph if required/core/direct evidence is pending, queued, failed, browser/manual pending, `local_ai_read_required`, not normalized to `[REXXX]`, or adopted but not Zotero/fulltext verified when required.
+- 08 outline `supporting_refs` are an evidence pool, not all supporting_refs need to be cited. However, every [REXXX] actually cited in the final Draft paragraph must have `citation_allowed_in_C=yes`; core/direct, quantitative, mechanism, method, material-system, validation, and limitation claims require fulltext/fulltext-snippet evidence, not abstract-only metadata.
+- Final `Draft paragraph` citations may use only `[REXXX]`. `[ONLINE_SUPP:*]`, `[SUPP:DOI]`, raw DOI, author-year placeholders, TODO markers, and unresolved citation keys are forbidden in the final draft.
+- Updating `09_section_draft.md` may only assemble completed paragraph files; do not invent missing paragraphs or mark `section_complete=true` until every planned paragraph is complete.
+- Audit notes must list only actual MCP/Zotero/PDF calls that succeeded in this run. Never simulate tool calls or claim project writes without successful `stage4_*` returns.
+""" if "09_PARAGRAPH" in marker else ""
         override = f"""# ReviewFlow app route override — {route}
 
 本提示词由 ReviewFlow app 主线按钮复制；本轮 {step_label} 的执行路线固定为 `{route}`。
 
-- 先确认 app 的 `MCP -> 本地 MCP` 已启动。
-- 开始后调用 `stage4_get_workspace(section="{section}")` 或 `stage4_read_context(section="{section}")`，核对返回路径。
-- 预期 Stage4 root：`{root}`。
-- 预期 section workspace：`{workspace}`。
-- 所有项目写入默认通过本地 ReviewFlow MCP 的 `stage4_*` 白名单工具完成。
-- 若下文仍出现 `Non-negotiable remote MCP write policy`、`远端 MCP`、`远端 Mac`、`只能通过远端` 等旧模板措辞，以本段 override 为准；不要把远端 MCP 当作本轮默认路线。
-- 不要改用 `local_directory`，除非用户显式复制“本地目录主线”或另行要求。
-- 如果本地 MCP 不可用或 workspace 不匹配，停止写入并提示用户启动/修正本地 MCP；不要创建影子项目目录。
+## Route lock
 
+- 本轮主线按 `local_mcp` 执行：ReviewFlow app、本地 ReviewFlow MCP、项目 root、Zotero、全文/library-ops 队列应在同一台 Mac 或同一可信本地环境。
+- 所有项目写入必须通过本地 ReviewFlow MCP 的 `stage4_*` 白名单工具完成。
+- 若下文仍出现 `Non-negotiable remote MCP write policy`、`remote_mcp`、`远端 MCP`、`远端 Mac`、`只能通过远端` 等旧模板措辞，以本段 override 为准；不要把远端 MCP 当作本轮默认路线。
+- 不要改用 `local_directory`，除非用户显式复制“本地目录主线”或另行要求。
+- 不要创建、复制或修改任何影子项目目录；不要绕过 MCP 直接写 Zotero 数据库、PDF、`.env.local`、密钥或任意非白名单路径。
+
+## Hard MCP gate
+
+正式执行前必须实际调用：
+
+```text
+stage4_get_workspace(section="{section}")
+```
+
+或：
+
+```text
+stage4_read_context(section="{section}")
+```
+
+继续执行的硬条件是返回路径精确匹配：
+
+```text
+expected_stage4_root = "{root}"
+expected_workspace = "{workspace}"
+```
+
+若返回中包含 `section` 字段，也必须满足：
+
+```text
+section == "{section}"
+```
+
+若 `stage4_*` 工具不可见/不可调用、本地 MCP 不可用、调用失败、workspace 不匹配或可用性不确定，立即停止写入并输出：
+
+```text
+decision: pause_for_local_mcp
+reason: local MCP unavailable or workspace mismatch
+```
+
+提示用户启动或修正 ReviewFlow app 的 `MCP -> 本地 MCP`，不得创建本地替代文件、下载包、影子 workspace 或伪造 MCP 返回结果。
+
+{step8_extra}{step9_extra}
 ---
 
 """

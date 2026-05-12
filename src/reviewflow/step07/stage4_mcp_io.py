@@ -346,6 +346,17 @@ def accept_stage4_supplement_for_draft(
         raise ValueError("Either title or doi is required to adopt a supplemental paper.")
     pid = _clean_paragraph_id(paragraph_id) if paragraph_id else ""
     metadata = _parse_json_dict(metadata_json)
+    normalized_ref_id = str(
+        metadata.get("normalized_ref_id")
+        or metadata.get("ref_id")
+        or metadata.get("reference_id")
+        or ""
+    ).strip().upper()
+    if normalized_ref_id and not re.fullmatch(r"RE\d{3,5}", normalized_ref_id):
+        normalized_ref_id = ""
+    if not normalized_ref_id:
+        normalized_ref_id = _next_stage4_normalized_ref_id(sec_dir)
+    replaces_online_supp = str(metadata.get("online_supp_token") or metadata.get("replaces_online_supp") or (f"[ONLINE_SUPP:{doi}]" if doi else "")).strip()
     collection = (target_collection or manifest.get("target_collection") or os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or "").strip()
     tags = _stage4_target_tags(actual_section, [
         "AI补充",
@@ -378,6 +389,8 @@ def accept_stage4_supplement_for_draft(
                 "section": actual_section,
                 "section_title": section_title,
                 "paragraph_id": pid,
+                "normalized_ref_id": normalized_ref_id,
+                "replaces_online_supp": replaces_online_supp,
                 "support_claim": support_claim,
                 "why_needed": why_needed,
                 "evidence_access": evidence_access,
@@ -397,6 +410,8 @@ def accept_stage4_supplement_for_draft(
     plan_id = plan_path.stem
     row = {
         "candidate_id": f"SUPP:{doi or plan_id}",
+        "normalized_ref_id": normalized_ref_id,
+        "replaces_online_supp": replaces_online_supp,
         "paragraph_id": pid,
         "title": title,
         "doi": doi,
@@ -443,6 +458,8 @@ def accept_stage4_supplement_for_draft(
         "library_ops_plan_path": str(plan_path),
         "doi": doi,
         "title": title,
+        "normalized_ref_id": normalized_ref_id,
+        "replaces_online_supp": replaces_online_supp,
         "target_collection": collection,
         "tags": tags,
         "note_title": "AI章节分类记录",
@@ -467,6 +484,8 @@ def accept_stage4_supplement_for_draft(
         "paragraph_id": pid,
         "title": title,
         "doi": doi,
+        "normalized_ref_id": normalized_ref_id,
+        "replaces_online_supp": replaces_online_supp,
         "library_ops_plan_id": plan_id,
         "library_ops_plan_path": str(plan_path),
         "target_collection": collection,
@@ -1323,6 +1342,33 @@ def _unique_strings(values: list[str]) -> list[str]:
         out.append(text)
     return out
 
+
+
+def _next_stage4_normalized_ref_id(sec_dir: Path) -> str:
+    """Allocate the next local [REXXX] id for an adopted Stage4 supplement.
+
+    This does not edit the upstream Step 06 classification table. It provides a
+    stable section-workspace ref id so Step 8 can replace [ONLINE_SUPP:*] before
+    Step 9 writes final C paragraphs.
+    """
+    max_id = 0
+    scan_dirs = [sec_dir / "01_inputs", sec_dir / "03_outputs", sec_dir / "05_audit", sec_dir / "06_zotero_writeback"]
+    for base in scan_dirs:
+        if not base.exists():
+            continue
+        for path in base.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in {".md", ".csv", ".json", ".jsonl", ".txt"}:
+                continue
+            try:
+                data = path.read_text(encoding="utf-8", errors="ignore")[:2_000_000]
+            except Exception:
+                continue
+            for match in re.finditer(r"\bRE(\d{3,5})\b", data):
+                try:
+                    max_id = max(max_id, int(match.group(1)))
+                except ValueError:
+                    pass
+    return f"RE{max_id + 1:03d}"
 
 def _normalize_doi_for_stage4(value: str) -> str:
     text = str(value or "").strip()
