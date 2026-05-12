@@ -170,3 +170,11 @@ Step 8 复制给本地 AI 的闭环提示词已改成执行型 runbook：先选�
 Step 8 闭环提示词进一步补齐了容易误核销的边界：本地 AI 现在明确只处理 `open/pending/queued/queued_for_watcher/waiting_for_watcher/manual_pdf_attached_needs_ai_read/local_ai_read_required/browser_login_needed/waiting_for_human_browser_login/failed_needs_manual_supply/manual_zotero_sync_needed/manual_zotero_synced_needs_verification` 等未闭环状态；`resolved/rejected/deferred` 只记录。`failed_needs_manual_supply` 不再被要求每次从头自动重试，只有用户已经人工补 PDF、登记 Zotero 同步，或出现新的当前 MCP/本地目录可读路径 / Zotero key 时才继续核销。人工同步文献也区分“已登记”和“已验证”：本地 AI 应用 Zotero metadata、标签和 `AI章节分类记录` 验证后才关闭，否则保留 `manual_zotero_synced_needs_verification`。
 
 报告流程也调整为“先刷新、再写报告、再刷新”：本地 AI 完成一轮处理后先 `stage4_refresh_progress`，读取最新 `evidence_closure_todo_register.csv` 和 `evidence_closure`，再写 `STEP8_EVIDENCE_RESOLUTION_REPORT.md`，最后再次刷新并按最后一次返回值汇报。这样报告里的 TODO snapshot 不会停留在处理前的旧状态。`zotero_writeback_plan` 任务要求先查询 plan 状态，已 applied/synced 则只刷新核销，pending 才执行，failed 则写清人工同步说明，避免重复执行或直接改 JSONL 冒充 watcher 完成。
+
+### Step 8 Zotero reference-tag gate — 2026-05-12
+
+Step 8 闭环提示词新增硬门槛：凡是 adopted / normalized / superseded / assigned 的正式 `[REXXX]`，不能只写入 Stage4 CSV/register 或 Step 8 report。对应 Zotero item 必须通过 ReviewFlow MCP / library-ops / Zotero Local API 写回并重新 fetch 验证，确认 `tags` 字段含裸 `REXXX` tag，同时保留正确 evidence-role 章节标签（core/direct 用 `#{section}`，context/background 用 `##{section}`）、`stage4:{section}`、`AI章节分类记录`，补充文献还要有 `AI补充`。Step 8 审计表和报告需记录 `zotero_reference_tag=REXXX`、`zotero_reference_tag_applied`、`zotero_reference_tag_verified_at` 和 `citation_allowed_in_C`；若 Zotero 已同步但缺裸 `REXXX` tag，状态应保持 `zotero_reference_tag_pending`，不得报告 `evidence_closed`，Step 9 也不得引用该 `[REXXX]`。
+
+### Global RE registry — 2026-05-12
+
+补充文献正式编号改为 library-global 分配。`stage4_accept_supplement_for_draft` 在分配新 `REXXX` 前会扫描所有 Stage4 section 的 active 数据目录、`GLOBAL_RE_REGISTRY.csv` 和本地 Zotero metadata index 中已有的 RE 标签；若 DOI/title/Zotero key 已有映射则复用，若没有才从全局最大已用编号之后分配，并把映射写入 Stage4 root 下的 `GLOBAL_RE_REGISTRY.csv`。`[ONLINE_SUPP:*]` / `[SUPP:DOI]` 仍只是临时占位，不能绕过全局查重直接转成正式编号。

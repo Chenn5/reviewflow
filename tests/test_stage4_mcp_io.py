@@ -66,6 +66,7 @@ class Stage4McpIoTest(unittest.TestCase):
         ).to_csv(classification, index=False, encoding="utf-8-sig")
         out = root / "runs" / "stage4_sections"
         os.environ["REVIEWFLOW_STAGE4_ROOT"] = str(out)
+        os.environ["REVIEWFLOW_ZOTERO_INDEX_PATH"] = str(root / "missing_zotero_index.sqlite")
         result = make_stage4_workspace(outline, library, classification, out, section="2.1", target_collection="Demo Collection")
         return result.section_dir
 
@@ -203,6 +204,8 @@ class Stage4McpIoTest(unittest.TestCase):
                 self.assertIn("#2.1", plan["target_tags"])
                 self.assertIn("stage4:2.1", plan["target_tags"])
                 self.assertIn("custom_supp_tag", plan["target_tags"])
+                self.assertIn(adopted["normalized_ref_id"], plan["target_tags"])
+                self.assertNotIn(f"[{adopted['normalized_ref_id']}]", plan["target_tags"])
                 self.assertNotIn("2.1", plan["target_tags"])
                 self.assertNotIn("section:2.1", plan["target_tags"])
                 self.assertNotIn("#section", plan["target_tags"])
@@ -212,6 +215,7 @@ class Stage4McpIoTest(unittest.TestCase):
                 reg = (section_dir / "05_audit" / "supplement_candidate_register.csv").read_text(encoding="utf-8-sig")
                 self.assertIn("adopted_by_ai", reg)
                 self.assertIn("queued_for_watcher", reg)
+                self.assertIn("zotero_reference_tag", reg)
                 zplan = (section_dir / "06_zotero_writeback" / "zotero_stage4_writeback_plan.jsonl").read_text(encoding="utf-8")
                 self.assertIn(adopted["library_ops_plan_id"], zplan)
                 summary = get_stage4_queue_summary("2.1")
@@ -245,6 +249,7 @@ class Stage4McpIoTest(unittest.TestCase):
                 ft_plan = json.loads(Path(ft["plan_path"]).read_text(encoding="utf-8"))
                 self.assertIn("##2.1", ft_plan["target_tags"])
                 self.assertIn("stage4:2.1", ft_plan["target_tags"])
+                self.assertIn("RE001", ft_plan["target_tags"])
                 self.assertIn("custom_tag", ft_plan["target_tags"])
                 self.assertNotIn("2.1", ft_plan["target_tags"])
                 self.assertNotIn("section:2.1", ft_plan["target_tags"])
@@ -294,6 +299,72 @@ class Stage4McpIoTest(unittest.TestCase):
                 self.assertNotIn("section:2.1", plan["target_tags"])
                 self.assertNotIn("#section", plan["target_tags"])
                 self.assertIn("custom_context_tag", plan["target_tags"])
+            finally:
+                os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
+
+    def test_supplement_ref_id_allocation_scans_all_stage4_sections(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            section_dir = self._workspace(root)
+            os.environ["REVIEWFLOW_PLAN_QUEUE_DIR"] = str(root / "library_ops_queue")
+            try:
+                other_audit = section_dir.parent / "3.1_existing" / "05_audit"
+                other_audit.mkdir(parents=True, exist_ok=True)
+                (other_audit / "supplement_candidate_register.csv").write_text(
+                    "\ufeffcandidate_id,normalized_ref_id,title,doi,zotero_key,status\n"
+                    "SUPP:10.9999/used,RE278,Already used elsewhere,10.9999/used,USEDKEY,used_in_current_draft\n",
+                    encoding="utf-8",
+                )
+
+                adopted = accept_stage4_supplement_for_draft(
+                    "2.1",
+                    paragraph_id="P01",
+                    title="Globally new supplement",
+                    doi="10.2000/global-new",
+                    why_needed="Checks global numbering.",
+                    support_claim="Prevents section-local RE reuse.",
+                    directness="direct",
+                    core_relevance="core",
+                )
+
+                self.assertEqual(adopted["normalized_ref_id"], "RE279")
+                plan = json.loads(Path(adopted["library_ops_plan_path"]).read_text(encoding="utf-8"))
+                self.assertIn("RE279", plan["target_tags"])
+                self.assertNotIn("[RE279]", plan["target_tags"])
+                registry = section_dir.parent / "GLOBAL_RE_REGISTRY.csv"
+                self.assertTrue(registry.exists())
+                registry_text = registry.read_text(encoding="utf-8-sig")
+                self.assertIn("RE279", registry_text)
+                self.assertIn("10.2000/global-new", registry_text)
+            finally:
+                os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
+
+    def test_supplement_ref_id_reuses_global_registry_for_same_doi(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            section_dir = self._workspace(root)
+            os.environ["REVIEWFLOW_PLAN_QUEUE_DIR"] = str(root / "library_ops_queue")
+            try:
+                (section_dir.parent / "GLOBAL_RE_REGISTRY.csv").write_text(
+                    "\ufeffref_id,doi,title,zotero_key,origin_section,assigned_at,status\n"
+                    "RE275,10.2000/reuse,Previously adopted supplement,,2.1,2026-05-12T00:00:00,active\n",
+                    encoding="utf-8",
+                )
+
+                adopted = accept_stage4_supplement_for_draft(
+                    "2.1",
+                    paragraph_id="P01",
+                    title="Previously adopted supplement",
+                    doi="10.2000/reuse",
+                    why_needed="Checks duplicate reuse.",
+                    support_claim="Reuses global mapping.",
+                    directness="direct",
+                    core_relevance="core",
+                )
+
+                self.assertEqual(adopted["normalized_ref_id"], "RE275")
+                plan = json.loads(Path(adopted["library_ops_plan_path"]).read_text(encoding="utf-8"))
+                self.assertIn("RE275", plan["target_tags"])
             finally:
                 os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
 

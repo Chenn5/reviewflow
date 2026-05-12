@@ -5,11 +5,14 @@ import json
 import os
 import re
 import shutil
+import sqlite3
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from reviewflow.library_ops.queue import create_plan
+from reviewflow.zotero.index import zotero_index_path
 
 from .section_pack import section_slug
 from .stage4_workspace import (
@@ -25,6 +28,8 @@ from .stage4_workspace import (
 DEFAULT_STAGE4_ROOT = "runs/stage4_sections"
 MAX_WRITE_CHARS_DEFAULT = 600_000
 MAX_READ_CHARS_DEFAULT = 80_000
+GLOBAL_RE_REGISTRY_FILENAME = "GLOBAL_RE_REGISTRY.csv"
+GLOBAL_RE_REGISTRY_HEADERS = ["ref_id", "doi", "title", "zotero_key", "origin_section", "assigned_at", "status"]
 
 OUTPUT_KEY_ALIASES = {
     "A_literature_analysis": "07_section_literature_analysis",
@@ -189,6 +194,12 @@ def get_stage4_workspace(section: str, *, compact_progress: bool = True) -> dict
         "progress": progress,
         "progress_compacted": compact_progress,
         "queue_summary": _safe_stage4_queue_summary(sec_dir),
+        "global_re_registry": {
+            "relative_path": GLOBAL_RE_REGISTRY_FILENAME,
+            "path": str(_global_re_registry_path(stage4_root())),
+            "exists": _global_re_registry_path(stage4_root()).exists(),
+            "policy": "Formal supplemental RE ids are library-global; stage4_accept_supplement_for_draft allocates through this registry after scanning all Stage4 sections and Zotero RE tags.",
+        },
         "safe_write_policy": {
             "root_limited_to": str(stage4_root()),
             "section_limited_to": str(sec_dir),
@@ -281,6 +292,18 @@ def read_stage4_context(section: str, *, max_chars: int = MAX_READ_CHARS_DEFAULT
             continue
         files[key] = {k: item[k] for k in ["relative_path", "truncated", "text"]}
         remaining -= len(item.get("text", ""))
+    registry = _global_re_registry_path(stage4_root())
+    if remaining > 500 and registry.exists():
+        text = registry.read_text(encoding="utf-8", errors="ignore")
+        truncated = len(text) > min(remaining, 30_000)
+        if truncated:
+            text = text[: min(remaining, 30_000)].rstrip() + "\n\n...[truncated by stage4_read_context]"
+        files["global_re_registry"] = {
+            "relative_path": GLOBAL_RE_REGISTRY_FILENAME,
+            "truncated": truncated,
+            "text": text,
+        }
+        remaining -= len(text)
     return {
         "workspace": ws,
         "prefix": prefix,
@@ -354,13 +377,21 @@ def accept_stage4_supplement_for_draft(
     ).strip().upper()
     if normalized_ref_id and not re.fullmatch(r"RE\d{3,5}", normalized_ref_id):
         normalized_ref_id = ""
-    if not normalized_ref_id:
-        normalized_ref_id = _next_stage4_normalized_ref_id(sec_dir)
+    zotero_key = _zotero_key_from_metadata(metadata)
+    ref_allocation = _allocate_stage4_global_ref_id(
+        sec_dir,
+        doi=doi,
+        title=title,
+        zotero_key=zotero_key,
+        requested_ref_id=normalized_ref_id,
+    )
+    normalized_ref_id = ref_allocation["ref_id"]
     replaces_online_supp = str(metadata.get("online_supp_token") or metadata.get("replaces_online_supp") or (f"[ONLINE_SUPP:{doi}]" if doi else "")).strip()
     collection = (target_collection or manifest.get("target_collection") or os.environ.get("REVIEWFLOW_TARGET_COLLECTION") or os.environ.get("REVIEWFLOW_ZOTERO_COLLECTION") or "").strip()
     tags = _stage4_target_tags(actual_section, [
         "AI补充",
         "AI章节分类记录",
+        normalized_ref_id,
         *[x.strip() for x in (tags_csv or "").split(",") if x.strip()],
     ], relation_to_section=relation_to_section, core_relevance=core_relevance, directness=directness, fulltext_requirement=fulltext_requirement, must_fetch_before_step9=must_fetch_before_step9)
     note = ai_section_note.strip() or _build_ai_section_note(
@@ -443,6 +474,8 @@ def accept_stage4_supplement_for_draft(
         "zotero_sync_status": "queued_for_watcher",
         "sync_policy": "auto_sync_by_library_ops_watcher",
         "tags_to_apply": "; ".join(tags),
+        "zotero_reference_tag": normalized_ref_id,
+        "zotero_reference_tag_applied": "queued",
         "ai_section_note": note,
         "ai_decision": "adopted_for_current_draft",
         "ai_decided_at": datetime.now().isoformat(timespec="seconds"),
@@ -462,10 +495,12 @@ def accept_stage4_supplement_for_draft(
         "replaces_online_supp": replaces_online_supp,
         "target_collection": collection,
         "tags": tags,
+        "global_re_registry": ref_allocation.get("registry_path", ""),
         "note_title": "AI章节分类记录",
         "note": note,
         "paragraph_id": pid,
         "support_claim": support_claim,
+        "zotero_reference_tag": normalized_ref_id,
         "relation_to_section": relation_to_section,
         "core_relevance": core_relevance,
         "directness": directness,
@@ -490,6 +525,8 @@ def accept_stage4_supplement_for_draft(
         "library_ops_plan_path": str(plan_path),
         "target_collection": collection,
         "tags": tags,
+        "zotero_reference_tag": normalized_ref_id,
+        "global_re_registry": ref_allocation,
         "note": note,
         "supplement_register": AUDIT_TARGETS["supplement_candidate_register"],
         "zotero_writeback_file": ZOTERO_WRITEBACK_TARGETS["zotero_writeback_plan"],
@@ -536,12 +573,14 @@ def request_stage4_fulltext_for_draft(
         blocking_level
         or ("blocks_step9" if effective_priority.lower() in {"blocking", "blocks_step9"} else "recommended_before_step9")
     ).strip()
+    normalized_ref_id = _find_stage4_global_ref_id(sec_dir, doi=doi, title=title, zotero_key=zotero_key)
     manual_instruction = (
         manual_supply_instruction
         or _manual_fulltext_supply_instruction(doi=doi, title=title, route_policy=effective_route_policy)
     ).strip()
     tags = _stage4_target_tags(actual_section, [
         "AI全文请求",
+        normalized_ref_id,
         *[x.strip() for x in (tags_csv or "").split(",") if x.strip()],
     ], fulltext_requirement=effective_priority, must_fetch_before_step9=effective_blocking)
     plan_path = create_plan(
@@ -562,6 +601,7 @@ def request_stage4_fulltext_for_draft(
                 "section": actual_section,
                 "section_title": manifest.get("section_title", ""),
                 "paragraph_id": pid,
+                "normalized_ref_id": normalized_ref_id,
                 "reason": reason,
                 "ai_decision": "fulltext_needed_before_or_during_draft",
                 "workspace": str(sec_dir),
@@ -579,6 +619,7 @@ def request_stage4_fulltext_for_draft(
     request_id = f"FT:{doi or ref_or_doi or plan_id}"
     row = {
         "request_id": request_id,
+        "normalized_ref_id": normalized_ref_id,
         "ref_or_doi": ref_or_doi,
         "zotero_key": zotero_key,
         "title": title,
@@ -596,6 +637,7 @@ def request_stage4_fulltext_for_draft(
         "used_in_current_draft": "no",
         "resolved_file_or_note": "",
         "sync_policy": "auto_fetch_by_library_ops_watcher",
+        "zotero_reference_tag": normalized_ref_id,
         "failure_reason": "",
         "manual_supply_instruction": manual_instruction,
     }
@@ -612,6 +654,8 @@ def request_stage4_fulltext_for_draft(
         "route_policy": effective_route_policy,
         "priority": effective_priority,
         "blocking_level": effective_blocking,
+        "normalized_ref_id": normalized_ref_id,
+        "zotero_reference_tag": normalized_ref_id,
         "manual_supply_instruction": manual_instruction,
         "warning": "Do not cite fulltext-only details until the AI has actually read the PDF/fulltext and calls stage4_mark_fulltext_used. ScienceDirect/Elsevier requests must try MCP/API/direct/queue before browser fallback; non-Elsevier requests should try DOI resolver, Unpaywall/OA and Crossref candidates before browser fallback.",
         "progress": progress,
@@ -1344,31 +1388,462 @@ def _unique_strings(values: list[str]) -> list[str]:
 
 
 
-def _next_stage4_normalized_ref_id(sec_dir: Path) -> str:
-    """Allocate the next local [REXXX] id for an adopted Stage4 supplement.
+def _canonical_stage4_ref_id(value: Any) -> str:
+    text = str(value or "").strip().upper()
+    match = re.fullmatch(r"\[?(RE\d{3,5})\]?", text)
+    return match.group(1) if match else ""
 
-    This does not edit the upstream Step 06 classification table. It provides a
-    stable section-workspace ref id so Step 8 can replace [ONLINE_SUPP:*] before
-    Step 9 writes final C paragraphs.
-    """
-    max_id = 0
-    scan_dirs = [sec_dir / "01_inputs", sec_dir / "03_outputs", sec_dir / "05_audit", sec_dir / "06_zotero_writeback"]
-    for base in scan_dirs:
-        if not base.exists():
+
+def _stage4_ref_number(ref_id: str) -> int:
+    canonical = _canonical_stage4_ref_id(ref_id)
+    if not canonical:
+        return 0
+    try:
+        return int(canonical[2:])
+    except ValueError:
+        return 0
+
+
+def _normalize_stage4_title_key(value: Any) -> str:
+    text = str(value or "").casefold()
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", text)
+
+
+def _normalize_stage4_zotero_key(value: Any) -> str:
+    return str(value or "").strip().upper()
+
+
+def _zotero_key_from_metadata(metadata: dict[str, Any]) -> str:
+    for key in ["zotero_key", "ZoteroKey", "item_key", "key", "zoteroItemKey"]:
+        value = str(metadata.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _global_re_registry_path(root: Path | None = None) -> Path:
+    return (root or stage4_root()) / GLOBAL_RE_REGISTRY_FILENAME
+
+
+@contextmanager
+def _global_re_registry_lock(root: Path):
+    lock_path = root / f".{GLOBAL_RE_REGISTRY_FILENAME}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        locked = False
+        try:
+            if os.name == "posix":
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                locked = True
+            yield
+        finally:
+            if locked:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _stage4_global_scan_dirs(root: Path) -> list[Path]:
+    active_rels = ["01_inputs", "03_outputs", "05_audit", "06_zotero_writeback"]
+    dirs: list[Path] = []
+    if not root.exists():
+        return dirs
+    for child in sorted(p for p in root.iterdir() if p.is_dir()):
+        for rel in active_rels:
+            path = child / rel
+            if path.exists():
+                dirs.append(path)
+    return dirs
+
+
+def _extract_stage4_refs(text: str) -> list[str]:
+    return [_canonical_stage4_ref_id(match.group(0)) for match in re.finditer(r"\[?\bRE\d{3,5}\b\]?", text, flags=re.I)]
+
+
+def _stage4_row_value(row: dict[str, Any], names: list[str]) -> str:
+    lowered = {str(k).casefold(): v for k, v in row.items()}
+    for name in names:
+        if name in row and str(row.get(name) or "").strip():
+            return str(row.get(name) or "").strip()
+        value = lowered.get(name.casefold())
+        if str(value or "").strip():
+            return str(value).strip()
+    return ""
+
+
+def _stage4_ref_from_row(row: dict[str, Any]) -> str:
+    for name in ["normalized_ref_id", "ref_id", "reference_id", "编号", "normalized_ref_ids"]:
+        value = _stage4_row_value(row, [name])
+        ref_id = _canonical_stage4_ref_id(value)
+        if ref_id:
+            return ref_id
+    refs = _extract_stage4_refs(json.dumps(row, ensure_ascii=False))
+    return refs[0] if refs else ""
+
+
+def _stage4_doi_from_row(row: dict[str, Any]) -> str:
+    for name in ["doi", "DOI", "ref_or_doi", "target_ref_or_doi"]:
+        doi = _normalize_doi_for_stage4(_stage4_row_value(row, [name]))
+        if doi:
+            return doi
+    return ""
+
+
+def _stage4_title_from_row(row: dict[str, Any]) -> str:
+    return _stage4_row_value(row, ["title", "Title", "标题", "paper_title", "name"])
+
+
+def _stage4_zotero_key_from_row(row: dict[str, Any]) -> str:
+    return _stage4_row_value(row, ["zotero_key", "ZoteroKey", "item_key", "key"])
+
+
+def _stage4_ref_record(
+    *,
+    ref_id: str,
+    doi: str = "",
+    title: str = "",
+    zotero_key: str = "",
+    origin_section: str = "",
+    source: str = "",
+    status: str = "discovered",
+) -> dict[str, str]:
+    return {
+        "ref_id": _canonical_stage4_ref_id(ref_id),
+        "doi": _normalize_doi_for_stage4(doi),
+        "title": str(title or "").strip(),
+        "zotero_key": str(zotero_key or "").strip(),
+        "origin_section": str(origin_section or "").strip(),
+        "assigned_at": "",
+        "status": status,
+        "_source": source,
+    }
+
+
+def _stage4_record_identity_matches(record: dict[str, Any], *, doi: str = "", title: str = "", zotero_key: str = "") -> bool:
+    wanted_doi = _normalize_doi_for_stage4(doi)
+    record_doi = _normalize_doi_for_stage4(str(record.get("doi") or ""))
+    if wanted_doi and record_doi and wanted_doi.casefold() == record_doi.casefold():
+        return True
+    wanted_key = _normalize_stage4_zotero_key(zotero_key)
+    record_key = _normalize_stage4_zotero_key(record.get("zotero_key") or "")
+    if wanted_key and record_key and wanted_key == record_key:
+        return True
+    wanted_title = _normalize_stage4_title_key(title)
+    record_title = _normalize_stage4_title_key(record.get("title") or "")
+    return bool(wanted_title and record_title and wanted_title == record_title)
+
+
+def _stage4_record_has_identity(record: dict[str, Any]) -> bool:
+    return bool(
+        _normalize_doi_for_stage4(str(record.get("doi") or ""))
+        or _normalize_stage4_zotero_key(record.get("zotero_key") or "")
+        or _normalize_stage4_title_key(record.get("title") or "")
+    )
+
+
+def _collect_stage4_csv_records(path: Path, root: Path) -> list[dict[str, str]]:
+    records: list[dict[str, str]] = []
+    try:
+        _headers, rows = _read_csv_rows(path)
+    except Exception:
+        return records
+    for row in rows:
+        ref_id = _stage4_ref_from_row(row)
+        if not ref_id:
             continue
-        for path in base.rglob("*"):
-            if not path.is_file() or path.suffix.lower() not in {".md", ".csv", ".json", ".jsonl", ".txt"}:
-                continue
-            try:
-                data = path.read_text(encoding="utf-8", errors="ignore")[:2_000_000]
-            except Exception:
-                continue
-            for match in re.finditer(r"\bRE(\d{3,5})\b", data):
+        records.append(
+            _stage4_ref_record(
+                ref_id=ref_id,
+                doi=_stage4_doi_from_row(row),
+                title=_stage4_title_from_row(row),
+                zotero_key=_stage4_zotero_key_from_row(row),
+                origin_section=_stage4_section_for_scanned_path(path, root),
+                source=str(path.relative_to(root)),
+            )
+        )
+    return records
+
+
+def _collect_stage4_json_records(path: Path, root: Path) -> list[dict[str, str]]:
+    records: list[dict[str, str]] = []
+    try:
+        if path.suffix.lower() == ".jsonl":
+            objects = []
+            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if not line.strip().startswith("{"):
+                    continue
                 try:
-                    max_id = max(max_id, int(match.group(1)))
-                except ValueError:
-                    pass
-    return f"RE{max_id + 1:03d}"
+                    objects.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        else:
+            parsed = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+            objects = parsed if isinstance(parsed, list) else [parsed]
+    except Exception:
+        return records
+    for obj in objects:
+        if not isinstance(obj, dict):
+            continue
+        flat = dict(obj)
+        stage4 = obj.get("stage4")
+        if isinstance(stage4, dict):
+            flat.update({k: v for k, v in stage4.items() if k not in flat or not flat.get(k)})
+        target = obj.get("target")
+        if isinstance(target, dict):
+            flat.update({k: v for k, v in target.items() if k not in flat or not flat.get(k)})
+        metadata = obj.get("metadata")
+        if isinstance(metadata, dict):
+            flat.update({k: v for k, v in metadata.items() if k not in flat or not flat.get(k)})
+        ref_id = _stage4_ref_from_row(flat)
+        if not ref_id:
+            continue
+        records.append(
+            _stage4_ref_record(
+                ref_id=ref_id,
+                doi=_stage4_doi_from_row(flat),
+                title=_stage4_title_from_row(flat),
+                zotero_key=_stage4_zotero_key_from_row(flat),
+                origin_section=str(flat.get("section") or _stage4_section_for_scanned_path(path, root)),
+                source=str(path.relative_to(root)),
+            )
+        )
+    return records
+
+
+def _stage4_section_for_scanned_path(path: Path, root: Path) -> str:
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        return ""
+    return rel.parts[0] if rel.parts else ""
+
+
+def _collect_zotero_ref_records(root: Path) -> tuple[list[dict[str, str]], list[str]]:
+    records: list[dict[str, str]] = []
+    warnings: list[str] = []
+    index_path = zotero_index_path()
+    if not index_path.exists():
+        warnings.append(f"zotero_index_missing:{index_path}")
+        return records, warnings
+    try:
+        conn = sqlite3.connect(str(index_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                """
+                SELECT i.key, i.title, i.doi, i.item_type, it.tag
+                FROM item_tags it
+                LEFT JOIN items i ON i.key = it.item_key
+                WHERE it.tag LIKE 'RE%' OR it.tag LIKE '[RE%'
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:
+        warnings.append(f"zotero_index_scan_failed:{exc}")
+        return records, warnings
+    for row in rows:
+        ref_id = _canonical_stage4_ref_id(row["tag"])
+        if not ref_id:
+            continue
+        if str(row["item_type"] or "") in {"note", "attachment"}:
+            continue
+        records.append(
+            _stage4_ref_record(
+                ref_id=ref_id,
+                doi=str(row["doi"] or ""),
+                title=str(row["title"] or ""),
+                zotero_key=str(row["key"] or ""),
+                origin_section="zotero",
+                source=f"zotero_index:{index_path}",
+                status="zotero_tag",
+            )
+        )
+    return records, warnings
+
+
+def _collect_stage4_global_ref_state(root: Path) -> dict[str, Any]:
+    records: list[dict[str, str]] = []
+    occupied_refs: set[str] = set()
+    max_ref_num = 0
+    suffixes = {".md", ".csv", ".json", ".jsonl", ".txt"}
+    registry = _global_re_registry_path(root)
+    scan_files: list[Path] = []
+    if registry.exists():
+        scan_files.append(registry)
+    for base in _stage4_global_scan_dirs(root):
+        for path in base.rglob("*"):
+            if path.is_file() and path.suffix.lower() in suffixes:
+                scan_files.append(path)
+    for path in scan_files:
+        try:
+            data = path.read_text(encoding="utf-8", errors="ignore")[:2_000_000]
+        except Exception:
+            data = ""
+        for ref_id in _extract_stage4_refs(data):
+            if ref_id:
+                occupied_refs.add(ref_id)
+                max_ref_num = max(max_ref_num, _stage4_ref_number(ref_id))
+        if path.suffix.lower() == ".csv":
+            records.extend(_collect_stage4_csv_records(path, root))
+        elif path.suffix.lower() in {".json", ".jsonl"}:
+            records.extend(_collect_stage4_json_records(path, root))
+    zotero_records, warnings = _collect_zotero_ref_records(root)
+    for record in zotero_records:
+        ref_id = record["ref_id"]
+        occupied_refs.add(ref_id)
+        max_ref_num = max(max_ref_num, _stage4_ref_number(ref_id))
+    records.extend(zotero_records)
+    return {
+        "records": records,
+        "occupied_refs": occupied_refs,
+        "max_ref_num": max_ref_num,
+        "warnings": warnings,
+    }
+
+
+def _matching_stage4_ref_record(state: dict[str, Any], *, doi: str = "", title: str = "", zotero_key: str = "") -> dict[str, str] | None:
+    for record in state.get("records") or []:
+        ref_id = _canonical_stage4_ref_id(record.get("ref_id"))
+        if ref_id and _stage4_record_identity_matches(record, doi=doi, title=title, zotero_key=zotero_key):
+            return record
+    return None
+
+
+def _ref_id_conflicts_with_stage4_identity(
+    state: dict[str, Any],
+    ref_id: str,
+    *,
+    doi: str = "",
+    title: str = "",
+    zotero_key: str = "",
+) -> dict[str, str] | None:
+    canonical = _canonical_stage4_ref_id(ref_id)
+    if not canonical:
+        return None
+    for record in state.get("records") or []:
+        if _canonical_stage4_ref_id(record.get("ref_id")) != canonical:
+            continue
+        if _stage4_record_identity_matches(record, doi=doi, title=title, zotero_key=zotero_key):
+            return None
+        if _stage4_record_has_identity(record):
+            return record
+    if canonical in (state.get("occupied_refs") or set()):
+        return _stage4_ref_record(ref_id=canonical, source="stage4_text_or_zotero_tag_without_identity")
+    return None
+
+
+def _upsert_global_re_registry_row(root: Path, row: dict[str, Any]) -> None:
+    path = _global_re_registry_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    headers, rows = _read_csv_rows(path)
+    headers = headers or list(GLOBAL_RE_REGISTRY_HEADERS)
+    for header in GLOBAL_RE_REGISTRY_HEADERS:
+        if header not in headers:
+            headers.append(header)
+    clean_row = {h: _stringify_cell(row.get(h, "")) for h in headers}
+    match_idx: int | None = None
+    for i, existing in enumerate(rows):
+        if _stage4_record_identity_matches(existing, doi=clean_row.get("doi", ""), title=clean_row.get("title", ""), zotero_key=clean_row.get("zotero_key", "")):
+            match_idx = i
+            break
+        if clean_row.get("ref_id") and _canonical_stage4_ref_id(existing.get("ref_id")) == clean_row.get("ref_id"):
+            match_idx = i
+            break
+    if match_idx is None:
+        rows.append(clean_row)
+    else:
+        merged = dict(rows[match_idx])
+        for key, value in clean_row.items():
+            if key in {"assigned_at", "origin_section"} and merged.get(key):
+                continue
+            if value or not merged.get(key):
+                merged[key] = value
+        rows[match_idx] = merged
+    _write_csv_rows(path, headers, rows)
+
+
+def _find_stage4_global_ref_id(sec_dir: Path, *, doi: str = "", title: str = "", zotero_key: str = "") -> str:
+    root = stage4_root()
+    _assert_inside_root(sec_dir, root)
+    state = _collect_stage4_global_ref_state(root)
+    match = _matching_stage4_ref_record(state, doi=doi, title=title, zotero_key=zotero_key)
+    return _canonical_stage4_ref_id(match.get("ref_id")) if match else ""
+
+
+def _allocate_stage4_global_ref_id(
+    sec_dir: Path,
+    *,
+    doi: str = "",
+    title: str = "",
+    zotero_key: str = "",
+    requested_ref_id: str = "",
+) -> dict[str, Any]:
+    root = stage4_root()
+    _assert_inside_root(sec_dir, root)
+    registry = _global_re_registry_path(root)
+    with _global_re_registry_lock(root):
+        state = _collect_stage4_global_ref_state(root)
+        requested = _canonical_stage4_ref_id(requested_ref_id)
+        match = _matching_stage4_ref_record(state, doi=doi, title=title, zotero_key=zotero_key)
+        status = "reused_existing_ref"
+        source = ""
+        if match:
+            ref_id = _canonical_stage4_ref_id(match.get("ref_id"))
+            source = str(match.get("_source") or "")
+        else:
+            if requested:
+                conflict = _ref_id_conflicts_with_stage4_identity(state, requested, doi=doi, title=title, zotero_key=zotero_key)
+                if conflict:
+                    raise ValueError(
+                        "Requested normalized_ref_id conflicts with an existing global RE id: "
+                        f"{requested} is already used by {conflict.get('doi') or conflict.get('title') or conflict.get('zotero_key') or conflict.get('_source') or 'another record'}."
+                    )
+                ref_id = requested
+                status = "accepted_requested_ref"
+            else:
+                ref_id = f"RE{int(state.get('max_ref_num') or 0) + 1:03d}"
+                status = "assigned_new_global_ref"
+        row = {
+            "ref_id": ref_id,
+            "doi": _normalize_doi_for_stage4(doi),
+            "title": str(title or "").strip(),
+            "zotero_key": str(zotero_key or "").strip(),
+            "origin_section": str((match or {}).get("origin_section") or _section_slug_from_dir(sec_dir)),
+            "assigned_at": datetime.now().isoformat(timespec="seconds"),
+            "status": "active",
+        }
+        _upsert_global_re_registry_row(root, row)
+        return {
+            "ref_id": ref_id,
+            "status": status,
+            "source": source,
+            "registry_path": str(registry),
+            "max_ref_before": int(state.get("max_ref_num") or 0),
+            "warnings": state.get("warnings") or [],
+        }
+
+
+def _section_slug_from_dir(sec_dir: Path) -> str:
+    try:
+        manifest = _read_json_if_exists(sec_dir / "stage4_manifest.json")
+        if manifest.get("section"):
+            return str(manifest.get("section"))
+    except Exception:
+        pass
+    return sec_dir.name
+
+
+def _next_stage4_normalized_ref_id(sec_dir: Path) -> str:
+    """Allocate the next global [REXXX] id for an adopted Stage4 supplement.
+
+    This does not edit the upstream Step 06 classification table. It scans all
+    Stage4 section workspaces and Zotero RE tags before assigning a new formal
+    citation id, so separate sections cannot reuse the same RE number.
+    """
+    return _allocate_stage4_global_ref_id(sec_dir)["ref_id"]
 
 def _normalize_doi_for_stage4(value: str) -> str:
     text = str(value or "").strip()
@@ -1407,6 +1882,9 @@ def _stage4_target_tags(
         tag = str(raw or "").strip()
         if not tag or tag.lower() in placeholder_tags:
             continue
+        ref_tag = _canonical_stage4_ref_id(tag)
+        if ref_tag:
+            tag = ref_tag
         if tag in {"{section}", "#{section}", "##{section}", "stage4:{section}", "section:{section}"}:
             continue
         if actual and tag in {actual, f"section:{actual}"}:

@@ -1677,13 +1677,44 @@ def _citation_normalization_sync_policy(ctx: dict[str, Any]) -> str:
 
 本项目中，补充文献从 `[ONLINE_SUPP:*]`、`[SUPP:DOI]` 或 raw DOI 进入正式 C 段落前，必须在 Step 8 完成归一化与同步。Step 9 不负责把补充文献“临时转正”。
 
+### Step 8 Zotero reference-tag writeback hard gate
+
+When Step 8 adopts, normalizes, supersedes, or assigns any formal `[REXXX]` citation ID to a paper, the mapping is not complete until the corresponding Zotero item is verified to carry the same reference tag.
+
+For every adopted supplemental or newly normalized source:
+
+1. Define the canonical citation label as `[REXXX]`.
+2. Sync or update the Zotero item through ReviewFlow MCP / library-ops / Zotero Local API only; never edit `zotero.sqlite` directly.
+3. The Zotero item must receive all of the following tags:
+   - the section evidence-role tag: `#{ctx['section']}` for core/direct evidence, or `##{ctx['section']}` for context/background evidence
+   - `stage4:{ctx['section']}`
+   - `AI补充` when the item was added as a supplement
+   - `AI章节分类记录`
+   - the exact normalized reference tag as a bare Zotero tag, e.g. `RE275` (Markdown citations still use `[RE275]`)
+4. After the writeback/watcher/manual sync, fetch the Zotero item again and verify that the exact bare `REXXX` tag is present in the Zotero `tags` field.
+5. Record the verification in Step 8 audit tables and the Step 8 report with fields or notes equivalent to:
+   - `normalized_ref=[REXXX]`
+   - `zotero_key=...`
+   - `zotero_reference_tag=REXXX`
+   - `zotero_reference_tag_applied=yes`
+   - `zotero_reference_tag_verified_at=...`
+   - `citation_allowed_in_C=yes/no`
+6. Do not mark the citation-normalization task as fully resolved, and do not allow Step 9 to cite `[REXXX]`, unless both conditions are true:
+   - the source has been normalized in Stage4 registers/outline/report;
+   - the corresponding Zotero item has been fetched after sync and verified to contain the exact bare `REXXX` tag.
+7. If the Zotero item is synced but the bare `REXXX` tag is missing, treat this as `zotero_reference_tag_pending`, queue or apply a tag-update writeback, and leave the relevant Step 8 closure row open until verified.
+8. During Step 8.5 normalization, scan all adopted online supplements and newly added papers for missing bare `REXXX` Zotero tags. Backfill missing tags before reporting `evidence_closed`.
+9. Also validate section evidence-role tag spelling: use `#{ctx['section']}` for core/direct evidence and `##{ctx['section']}` for context/background evidence; do not let a correct RE id hide a wrong section role tag.
+
+Important distinction: Stage4 CSV/register normalization alone is not sufficient. A paper is considered fully normalized only when the Stage4 registers, Step 8 report, paragraph outline, and Zotero item tags all agree on the same `[REXXX]` identity.
+
 ### Step 8 responsibilities
 
 对每一条决定采用、且可能进入 Step 9 正文的补充文献，Step 8 必须完成以下闭环：
 
 1. **去重与采用决定**：用 DOI/title/Zotero key 查重，判断 duplicate / reject / defer / adopt。duplicate 要映射到既有 `[REXXX]`；adopt 才能分配新的正式 ID。
 2. **正式 ID 分配**：把 `[ONLINE_SUPP:*]`、`[SUPP:DOI]` 或 raw DOI 映射为项目内正式 `[REXXX]`。若已有相同 DOI/title 的既有文献，使用既有 `[REXXX]`；若是新采用文献，分配下一个未占用的 `[REXXX]`，并在 Step 8 报告中记录映射。
-3. **Zotero 同步或验证**：采用的新文献必须通过 `stage4_accept_supplement_for_draft`、library-ops watcher、Local API 或人工同步验证进入当前项目 Zotero。必须写入/验证 Zotero key、章节标签、`AI章节分类记录`、段落用途和 direct/context 关系。只创建计划但未同步/未验证时，不能作为 Step 9 final evidence。
+3. **Zotero 同步或验证**：采用的新文献必须通过 `stage4_accept_supplement_for_draft`、library-ops watcher、Local API 或人工同步验证进入当前项目 Zotero。必须写入/验证 Zotero key、章节标签、`AI章节分类记录`、段落用途、direct/context 关系，以及裸 `REXXX` Zotero tag。只创建计划但未同步/未验证时，不能作为 Step 9 final evidence。
 4. **源表同步更新**：把 `supplement_candidate_register.csv`、`fulltext_request_register.csv`、`online_todo_register.csv`、`evidence_gap_register.csv` 中涉及该文献的字段同步为同一个正式 ID / Zotero key / DOI / paragraph_id / status。不要让同一文献在不同表中同时以 `[ONLINE_SUPP:*]`、`[SUPP:DOI]`、raw DOI 和 `[REXXX]` 多种身份存在。
 5. **A/B 文件同步更新**：将 `03_outputs/07_section_literature_analysis.md` 和 `03_outputs/08_paragraph_outline.md` 中被采用文献的 `[ONLINE_SUPP:*]`、`[SUPP:DOI]` 或 raw DOI 引用占位替换为正式 `[REXXX]`；未采用文献必须保留为 rejected/deferred audit，不得留在 supporting_refs 中。
 6. **全文状态联动**：如果该补充文献是 required/core/direct 或支撑段落核心 claim，必须确认正文全文已读并标记 used，或在 `fulltext_request_register.csv` 中保持阻塞状态。Zotero 已同步不等于全文已读。
@@ -1700,6 +1731,7 @@ Step 9 必须读取 Step 8 报告中的 `Citation normalization map`，并只使
 raw DOI used as citation
 unnormalized citation key
 adopted supplement without normalized_ref_id
+adopted/normalized source whose Zotero item lacks the exact bare RE tag
 adopted supplement without verified Zotero key when Zotero sync is required
 required/core/direct supplement without fulltext used/read status
 ```
@@ -2899,12 +2931,12 @@ def _stage8_task_type_playbook(ctx: dict[str, Any]) -> str:
 
 | task_type | 执行要点 | 推荐 MCP 工具 | 完成标准 |
 |---|---|---|---|
-| `supplement_zotero_sync_or_decision` | 用 DOI/title/ONLINE_SUPP 查重；先查 existing DOI 与 Zotero，再查 Scopus/ScienceDirect；核实是否研究型论文；决定 duplicate / reject / defer / adopt。若用户已登记 Zotero 同步，先验证 Zotero key、DOI、章节标签和 `AI章节分类记录`。 | `zotero_search`, `zotero_fetch`, `scopus_search`, `sciencedirect_search`, `find_supplemental_papers`, `stage4_accept_supplement_for_draft`, `stage4_mark_supplement_manually_synced`, `stage4_upsert_audit_row` | duplicate/reject/defer：upsert `supplement_candidate_register` 写状态和理由。adopt：调用 `stage4_accept_supplement_for_draft`，带 publication type、study type、research priority、core/direct、fulltext requirement、章节标签、AI章节分类记录。人工/watcher 已同步且可验证时，调用 `stage4_mark_supplement_manually_synced`；不能验证则保留 `manual_zotero_synced_needs_verification`。 |
+| `supplement_zotero_sync_or_decision` | 用 DOI/title/ONLINE_SUPP 查重；先查 `GLOBAL_RE_REGISTRY.csv`、existing DOI 与 Zotero，再查 Scopus/ScienceDirect；核实是否研究型论文；决定 duplicate / reject / defer / adopt。若用户已登记 Zotero 同步，先验证 Zotero key、DOI、章节标签、`AI章节分类记录` 和裸 `REXXX` Zotero tag。 | `zotero_search`, `zotero_fetch`, `scopus_search`, `sciencedirect_search`, `find_supplemental_papers`, `stage4_accept_supplement_for_draft`, `stage4_mark_supplement_manually_synced`, `stage4_upsert_audit_row` | duplicate/reject/defer：upsert `supplement_candidate_register` 写状态和理由。adopt：调用 `stage4_accept_supplement_for_draft`，由工具完成全局查重/分配，带 publication type、study type、research priority、core/direct、fulltext requirement、章节标签、AI章节分类记录和裸 `REXXX` reference tag。人工/watcher 已同步后必须重新 fetch Zotero item，确认 `tags` 含裸 `REXXX`，才能调用 `stage4_mark_supplement_manually_synced`；缺 tag 则标 `zotero_reference_tag_pending` 并保留 open。 |
 | `research_article_type_validation` | 核实 publication_type / item type / study type，不要只凭标题猜。优先 original research、methods、benchmark、dataset/resource、data descriptor、research preprint。 | `zotero_search`, `zotero_fetch`, `scopus_search`, `sciencedirect_search`, `stage4_upsert_audit_row` | 研究型：补 `publication_type`, `study_type`, `research_article_priority=yes`。非研究型且被标为 core/direct：降级为 context、defer/reject，或新增替代研究型候选；不确定则保持 open 并写人工核验说明。 |
 | `fulltext_fetch_or_read` | 先定位 Zotero item/DOI/request_id；按下面“全文获取子流程”执行。人工补 PDF 后也只是 `manual_pdf_attached_needs_ai_read`，仍需读取正文并 mark used。 | `zotero_search`, `zotero_fetch(include_pdf_text=true)`, `resolve_fulltext_path(create_fetch_plan=true)`, `sciencedirect_fulltext_by_doi`, `stage4_request_fulltext_for_draft`, `execute_library_ops_plan(auto_apply_zotero=true)`, `browser_session_*`, `browser_download_fulltext_for_plan`, `stage4_mark_fulltext_used`, `stage4_upsert_audit_row` | 只有实际读取正文 PDF/fulltext，并确认不是 SI/ESI/MMC 后，才能调用 `stage4_mark_fulltext_used`。只下载、只挂 Zotero、只得到 Crossref link、只看到摘要都不算完成。失败则 upsert `fulltext_request_register` 为 `failed_needs_manual_supply` / `browser_login_needed` / `waiting_for_watcher`，写清人工补 PDF 或登录说明。 |
 | `evidence_gap_resolution` | 回看 A/B，判断缺的是 ref 数量、core/direct 证据、全文、引用归一化，还是段落本身应降级。段落证据数量以 workspace 配置的 `min_refs_per_paragraph`、B 大纲 supporting_refs 和人工标准为准；若无配置，可参考默认值，但不得为了凑数引入边界外文献。 | `stage4_read_file`, `zotero_search`, `zotero_fetch`, `stage4_accept_supplement_for_draft`, `stage4_request_fulltext_for_draft`, `stage4_upsert_audit_row` | 证据足够：upsert `evidence_gap_register` 为 `resolved`，写 confirmed refs/fulltexts。仍缺：创建 supplement/fulltext 任务并保持 open/waiting。无法解决：defer/reject 或 `write_with_caveat`，写理由。Step 8 不写 C 正文。 |
 | `online_todo_need_local_fulltext` 或含 fulltext 的 online todo | 当作全文任务处理，并把 online_todo 与 fulltext_request 关联。 | `stage4_request_fulltext_for_draft`, `stage4_mark_fulltext_used`, `stage4_upsert_audit_row`, `stage4_refresh_progress` | 全文已读并 mark used 后，才能把 `online_todo_register` 置为 resolved。只创建下载 plan 时只能标 `waiting_for_watcher` 或保持 open。 |
-| `online_todo_need_local_zotero_sync` 或含 supp/zotero 的 online todo | 当作补文献同步任务处理。若用户已手动同步 Zotero，先验证 Zotero key/DOI/标签/note。 | `zotero_search`, `zotero_fetch`, `stage4_accept_supplement_for_draft`, `stage4_mark_supplement_manually_synced`, `stage4_upsert_audit_row` | Zotero 已入库/去重，并完成章节标签、`AI章节分类记录`、段落用途后，才能核销 online todo。若只能创建 ingest/tag plan，则标 `waiting_for_watcher`。core/direct 文献同步后仍要检查是否另有全文任务。 |
+| `online_todo_need_local_zotero_sync` 或含 supp/zotero 的 online todo | 当作补文献同步任务处理。若用户已手动同步 Zotero，先验证 Zotero key/DOI/标签/note 和裸 `REXXX` tag。 | `zotero_search`, `zotero_fetch`, `stage4_accept_supplement_for_draft`, `stage4_mark_supplement_manually_synced`, `stage4_upsert_audit_row` | Zotero 已入库/去重，并完成章节标签、`AI章节分类记录`、段落用途和裸 `REXXX` tag 后，才能核销 online todo。若只能创建 ingest/tag plan，则标 `waiting_for_watcher`。core/direct 文献同步后仍要检查是否另有全文任务。 |
 | `zotero_writeback_plan` | 先查 `related_plan_id` 的 library-ops 状态；已完成则只刷新核销，pending 才执行，failed 写人工说明。 | `get_library_ops_plan`, `library_ops_plan_status`, `fetch_library_ops_plan`, `list_library_ops_queue`, `execute_library_ops_plan`, `apply_library_ops_execution`, `stage4_mark_supplement_manually_synced`, `stage4_refresh_progress` | plan 已 applied/synced，或人工确认当前项目 Zotero 已完成并登记后，刷新进度核销。不要直接改 JSONL 冒充 watcher 完成，不要重复执行已完成 plan。 |
 | 其他 `online_local_todo` | 根据 `next_action` / `required_path` 映射到 supplement、fulltext、evidence_gap 或人工审查。 | `stage4_upsert_audit_row` 与上述对应工具 | 处理真实源问题后，再把 `online_todo_register` upsert 为 `resolved` / `deferred` / `waiting_for_watcher` / `failed_needs_manual_supply`。不确定时保持 open，并写清用户、watcher 或本地 AI 下一步。 |
 
@@ -2922,7 +2954,7 @@ def _stage8_task_type_playbook(ctx: dict[str, Any]) -> str:
 
 ### 3. Completion definitions — 不能提前核销
 
-- `supplement`：已 duplicate/rejected/deferred，或已 synced/manual_zotero_synced，且章节标签、`AI章节分类记录`、段落用途已写入；人工登记后还要能通过 Zotero metadata/tag/note 验证，否则保留 `manual_zotero_synced_needs_verification`。
+- `supplement`：已 duplicate/rejected/deferred，或已 synced/manual_zotero_synced，且章节标签、`AI章节分类记录`、段落用途和裸 `REXXX` Zotero tag 已写入并经重新 fetch 验证；人工登记后还要能通过 Zotero metadata/tag/note 验证，否则保留 `manual_zotero_synced_needs_verification` 或 `zotero_reference_tag_pending`。
 - `fulltext`：本地 AI 已实际读取正文 PDF/fulltext，并调用 `stage4_mark_fulltext_used`。只下载、只挂附件、只看到摘要/Crossref link 都不算完成。
 - `evidence_gap`：该段有足够 verified refs/fulltext support，或已明确 `write_with_caveat` / `defer` / `reject`，并写回源表。
 - `online_todo`：它指向的真实 supplement/fulltext/evidence action 已完成或合理 defer/reject，才可 resolved。
@@ -2962,10 +2994,10 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 
 	只允许通过所选路线写这些 Step 8 结果：MCP 路线用 `stage4_*` 工具；local_directory 路线直接更新真实 workspace 中对应文件并刷新进度。
 
-- `supplement_candidate_register.csv`：补文献 duplicate/adopt/reject/defer/manual_zotero_synced 等状态，并记录 `normalized_ref_id`、`replaces_online_supp`、`zotero_key`、DOI、段落用途。
-- `fulltext_request_register.csv`：全文 queued/used/failed/manual/browser pending 等状态；与采用补文献共享同一个 `normalized_ref_id` / DOI / Zotero key。
-- `online_todo_register.csv`：只有真实源任务完成后才核销；核销时同步写入 `normalized_ref_id`，避免 TODO 仍指向 `[ONLINE_SUPP:*]`。
-- `evidence_gap_register.csv`：段落证据缺口 resolved/waiting/write_with_caveat/defer 等状态；resolved 时写 `confirmed_refs` / `normalized_ref_ids`。
+- `supplement_candidate_register.csv`：补文献 duplicate/adopt/reject/defer/manual_zotero_synced 等状态，并记录 `normalized_ref_id`、`replaces_online_supp`、`zotero_key`、DOI、段落用途、`zotero_reference_tag`、`zotero_reference_tag_applied`、`zotero_reference_tag_verified_at`。
+- `fulltext_request_register.csv`：全文 queued/used/failed/manual/browser pending 等状态；与采用补文献共享同一个 `normalized_ref_id` / DOI / Zotero key，并在引用归一化相关行保留 `zotero_reference_tag` / `citation_allowed_in_C`。
+- `online_todo_register.csv`：只有真实源任务完成后才核销；核销时同步写入 `normalized_ref_id` 与 Zotero reference-tag verification 字段，避免 TODO 仍指向 `[ONLINE_SUPP:*]`。
+- `evidence_gap_register.csv`：段落证据缺口 resolved/waiting/write_with_caveat/defer 等状态；resolved 时写 `confirmed_refs` / `normalized_ref_ids`，并确认这些 refs 已通过 Zotero 裸 `REXXX` tag gate。
 - `03_outputs/07_section_literature_analysis.md`：只允许为引用归一化、补文献 adopted/rejected/deferred 状态和 Online supplemental literature 表同步而更新；不得重写 A 分析正文。
 - `03_outputs/08_paragraph_outline.md`：只允许把 supporting_refs 中已采用的 `[ONLINE_SUPP:*]` / `[SUPP:DOI]` / raw DOI 替换为 `[REXXX]`，并同步 evidence_sufficiency/action_before_writing；不得重写 B 大纲论点。
 - `LOCAL_AI_TODO.md`：保留仍需人工/watcher/本地 AI 继续处理的事项。
@@ -2979,10 +3011,10 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 
 采用补文献时：
 
-- 先查 existing DOI 与 Zotero，避免重复。
+- 先查 `GLOBAL_RE_REGISTRY.csv`、all Stage4 workspaces、existing DOI 与 Zotero，避免重复和跨 section RE 冲突。
 - duplicate：映射到既有 `[REXXX]`，更新所有 source registers 和 A/B supporting_refs，不分配新 ID。
-- adopt：调用 `stage4_accept_supplement_for_draft` 或等价 MCP 工具，分配/记录 `normalized_ref_id=[REXXX]`，创建 Zotero 同步计划，写章节标签和 `AI章节分类记录`。
-- 直接/core 相关标签用 `#{ctx['section']}`；间接/context 用 `##{ctx['section']}`；可附加 `stage4:{ctx['section']}`、`AI补充`、`AI章节分类记录`。
+- adopt：调用 `stage4_accept_supplement_for_draft` 或等价 MCP 工具，分配/记录 `normalized_ref_id=[REXXX]`，创建 Zotero 同步计划，写章节标签、`AI章节分类记录` 和裸 `REXXX` Zotero tag。
+- 硬门槛要求已采用/新归一化文献至少带正确 evidence-role 章节标签（core/direct 用 `#{ctx['section']}`，context/background 用 `##{ctx['section']}`）、`stage4:{ctx['section']}`、`AI章节分类记录`、裸 `REXXX`；补充文献还必须带 `AI补充`。
 - 不要写占位标签 `#section` / `##section` / `stage4:section` 或裸章节号。
 - `[ONLINE_SUPP:*]` 和 `[SUPP:DOI]` 不能直接当作 `[REXXX]`；必须经 Step 8 同步/去重/标签/全文状态处理后，Step 9 才能引用归一化后的证据。
 - 采用后必须把同一个 `[REXXX]` 同步到 `supplement_candidate_register.csv`、相关 `fulltext_request_register.csv`、`online_todo_register.csv`、`evidence_gap_register.csv`、A 分析、B 大纲和 Step 8 报告；不要让同一补文献在不同文件中使用 `[ONLINE_SUPP:*]`、`[SUPP:DOI]`、raw DOI 和 `[REXXX]` 等不同 ID。
@@ -3014,8 +3046,8 @@ def build_local_evidence_resolver_prompt(ctx: dict[str, Any]) -> str:
 |---|---|---|---|---|---|---|---|---|---|
 
 ## Citation normalization map
-| original_token_or_doi | token_type | normalized_ref_id | zotero_key | doi | title | paragraph_id | decision | updated_files | remaining_blockers |
-|---|---|---|---|---|---|---|---|---|---|
+| original_token_or_doi | token_type | normalized_ref_id | zotero_key | doi | title | paragraph_id | decision | zotero_reference_tag | zotero_reference_tag_applied | zotero_reference_tag_verified_at | citation_allowed_in_C | updated_files | remaining_blockers |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 
 ## Supporting refs citation-readiness map
 | paragraph_id | ref_id | evidence_role | citation_intent | read_scope_required | read_status | claim_coverage | citation_allowed_in_C | blocker_if_no | notes |
