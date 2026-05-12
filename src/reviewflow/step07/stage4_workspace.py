@@ -2266,7 +2266,30 @@ citation_allowed_in_C
 
 Step 9 不需要引用 08 outline 中的每一条 supporting_ref；但每条实际写入 `Draft paragraph` 的 `[REXXX]` 都必须在 Step 8 中达到 `citation_allowed_in_C=yes`。未采用的 supporting_refs 必须列入 `unused_supporting_refs`，且不得在正文中引用。
 
-### 3.6 Existing Step 9 outputs
+### 3.6 Citation evidence gate — avoid narrow core/direct interpretation
+
+Do not interpret `core/direct` narrowly as only the 1-2 most important papers. In Step 9, any reference that will appear in the final Draft paragraph is evidence-bearing.
+
+Before drafting, create a Citation Evidence Matrix for every `supporting_ref`:
+
+| ref | planned_use | claim_type | fulltext_status | citation_allowed_in_C | final_decision |
+|---|---|---|---|---|---|
+
+Classify `claim_type` as one or more of:
+core_claim, material_system, mechanism, method/model, screening_metric, quantitative_performance, benchmark, experimental_validation, limitation, counterexample, trade_off, context_only, unused_backup.
+
+Hard rule:
+- Any [REXXX] cited in the final Draft paragraph must have `citation_allowed_in_C=yes`.
+- Any [REXXX] used for core_claim, material_system, mechanism, method/model, screening_metric, quantitative_performance, benchmark, experimental_validation, limitation, counterexample, or trade_off must have readable正文 PDF/fulltext/fulltext-snippet evidence already read in Step 8 or explicitly read in this Step 9 run.
+- Abstract-only metadata is not enough for any cited evidence-bearing claim.
+- Review/proceedings/general-context papers may be cited only as `context_only`, and only if their fulltext/fulltext snippet has been read; they must not carry original SSE evidence claims.
+- If a ref lacks readable fulltext, either set `final_decision=do_not_cite` or stop with `decision: pause_for_evidence`.
+- Supporting_refs are an evidence pool, not a citation requirement. It is better to omit a ref than to cite it without the required evidence.
+
+Writing rule:
+After drafting, audit every cited [REXXX] sentence-by-sentence. If any cited ref did not pass the matrix gate, remove that citation and claim, or pause for evidence. Do not write the final paragraph until all actually cited refs pass this gate.
+
+### 3.7 Existing Step 9 outputs
 
 写入前应读取既有输出，避免覆盖其他段落：
 
@@ -2497,6 +2520,7 @@ decision: pause_for_evidence
 
 - core_claim:
 - supporting_refs:
+- citation_evidence_matrix:
 - used_refs:
 - unused_supporting_refs:
 - missing_refs_or_fulltexts:

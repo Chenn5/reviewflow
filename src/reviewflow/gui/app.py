@@ -2068,6 +2068,29 @@ If any older base prompt below conflicts with this block, this block wins.
 - Final `Draft paragraph` citations may use only `[REXXX]`. `[ONLINE_SUPP:*]`, `[SUPP:DOI]`, raw DOI, author-year placeholders, TODO markers, and unresolved citation keys are forbidden in the final draft.
 - Updating `09_section_draft.md` may only assemble completed paragraph files; do not invent missing paragraphs or mark `section_complete=true` until every planned paragraph is complete.
 - Audit notes must list only actual MCP/Zotero/PDF calls that succeeded in this run. Never simulate tool calls or claim project writes without successful `stage4_*` returns.
+
+## Citation evidence gate — avoid narrow core/direct interpretation
+
+Do not interpret `core/direct` narrowly as only the 1-2 most important papers. In Step 9, any reference that will appear in the final Draft paragraph is evidence-bearing.
+
+Before drafting, create a Citation Evidence Matrix for every `supporting_ref`:
+
+| ref | planned_use | claim_type | fulltext_status | citation_allowed_in_C | final_decision |
+|---|---|---|---|---|---|
+
+Classify `claim_type` as one or more of:
+core_claim, material_system, mechanism, method/model, screening_metric, quantitative_performance, benchmark, experimental_validation, limitation, counterexample, trade_off, context_only, unused_backup.
+
+Hard rule:
+- Any [REXXX] cited in the final Draft paragraph must have `citation_allowed_in_C=yes`.
+- Any [REXXX] used for core_claim, material_system, mechanism, method/model, screening_metric, quantitative_performance, benchmark, experimental_validation, limitation, counterexample, or trade_off must have readable正文 PDF/fulltext/fulltext-snippet evidence already read in Step 8 or explicitly read in this Step 9 run.
+- Abstract-only metadata is not enough for any cited evidence-bearing claim.
+- Review/proceedings/general-context papers may be cited only as `context_only`, and only if their fulltext/fulltext snippet has been read; they must not carry original SSE evidence claims.
+- If a ref lacks readable fulltext, either set `final_decision=do_not_cite` or stop with `decision: pause_for_evidence`.
+- Supporting_refs are an evidence pool, not a citation requirement. It is better to omit a ref than to cite it without the required evidence.
+
+Writing rule:
+After drafting, audit every cited [REXXX] sentence-by-sentence. If any cited ref did not pass the matrix gate, remove that citation and claim, or pause for evidence. Do not write the final paragraph until all actually cited refs pass this gate.
 """ if "09_PARAGRAPH" in marker else ""
         override = f"""# ReviewFlow app route override — {route}
 

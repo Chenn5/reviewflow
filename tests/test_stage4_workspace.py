@@ -114,6 +114,8 @@ class Stage4WorkspaceTest(unittest.TestCase):
             self.assertIn("App mainline execution route", resolver_prompt)
             step09_prompt = (result.section_dir / "02_ai_prompts" / "SECTION_2.1_09_PARAGRAPH_WRITING_PROMPT_TEMPLATE.md").read_text(encoding="utf-8")
             self.assertIn("execution_route=local_mcp", step09_prompt)
+            self.assertIn("Citation evidence gate", step09_prompt)
+            self.assertIn("Citation Evidence Matrix", step09_prompt)
             local_mcp_prompt = (result.section_dir / "02_ai_prompts" / "SECTION_2.1_LOCAL_MCP_EXECUTION_PROMPT.md").read_text(encoding="utf-8")
             self.assertIn("local_mcp 路线", local_mcp_prompt)
             local_dir_prompt = (result.section_dir / "02_ai_prompts" / "SECTION_2.1_LOCAL_DIRECTORY_EXECUTION_PROMPT.md").read_text(encoding="utf-8")
