@@ -368,6 +368,73 @@ class Stage4McpIoTest(unittest.TestCase):
             finally:
                 os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
 
+    def test_supplement_ref_id_ignores_free_text_re_mentions_as_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            section_dir = self._workspace(root)
+            os.environ["REVIEWFLOW_PLAN_QUEUE_DIR"] = str(root / "library_ops_queue")
+            try:
+                other_audit = section_dir.parent / "3.1_existing" / "05_audit"
+                other_audit.mkdir(parents=True, exist_ok=True)
+                (other_audit / "supplement_candidate_register.csv").write_text(
+                    "\ufeffcandidate_id,title,doi,why_needed,status\n"
+                    "SUPP:10.2000/free-text,Free text supplement,10.2000/free-text,"
+                    "Compared against seed refs RE278 and RE254,used_in_current_draft\n",
+                    encoding="utf-8",
+                )
+
+                adopted = accept_stage4_supplement_for_draft(
+                    "2.1",
+                    paragraph_id="P01",
+                    title="Free text supplement",
+                    doi="10.2000/free-text",
+                    why_needed="Checks that prose mentions are not formal identities.",
+                    support_claim="Should allocate a formal supplement id.",
+                    directness="direct",
+                    core_relevance="core",
+                )
+
+                self.assertEqual(adopted["normalized_ref_id"], "RE279")
+                self.assertEqual(adopted["global_re_registry"]["status"], "assigned_new_global_ref")
+                registry_text = (section_dir.parent / "GLOBAL_RE_REGISTRY.csv").read_text(encoding="utf-8-sig")
+                self.assertIn("RE279", registry_text)
+                self.assertIn("10.2000/free-text", registry_text)
+            finally:
+                os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
+
+    def test_supplement_ref_id_reuse_conflicts_when_ref_bound_to_other_doi(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            section_dir = self._workspace(root)
+            os.environ["REVIEWFLOW_PLAN_QUEUE_DIR"] = str(root / "library_ops_queue")
+            try:
+                (section_dir.parent / "GLOBAL_RE_REGISTRY.csv").write_text(
+                    "\ufeffref_id,doi,title,zotero_key,origin_section,assigned_at,status\n"
+                    "RE206,10.1039/d4ta08189g,New supplement,OLDKEY,2.1,2026-05-12T00:00:00,active\n",
+                    encoding="utf-8",
+                )
+                other_audit = section_dir.parent / "3.1_existing" / "05_audit"
+                other_audit.mkdir(parents=True, exist_ok=True)
+                (other_audit / "supplement_candidate_register.csv").write_text(
+                    "\ufeffcandidate_id,normalized_ref_id,title,doi,zotero_key,status\n"
+                    "SUPP:10.1038/s41467-025-57259-x,RE206,New supplement,"
+                    "10.1038/s41467-025-57259-x,NEWKEY,used_in_current_draft\n",
+                    encoding="utf-8",
+                )
+
+                with self.assertRaisesRegex(ValueError, r"RE206.*10\.1039/d4ta08189g"):
+                    accept_stage4_supplement_for_draft(
+                        "2.1",
+                        paragraph_id="P01",
+                        title="New supplement",
+                        doi="10.1038/s41467-025-57259-x",
+                        why_needed="Checks reverse conflict validation.",
+                        support_claim="Must not reuse a bound RE id.",
+                        directness="direct",
+                        core_relevance="core",
+                    )
+            finally:
+                os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
 
     def test_step8_failed_fulltext_is_visible_in_progress(self) -> None:
         with tempfile.TemporaryDirectory() as td:

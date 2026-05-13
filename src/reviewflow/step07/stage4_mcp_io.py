@@ -1474,13 +1474,12 @@ def _stage4_row_value(row: dict[str, Any], names: list[str]) -> str:
 
 
 def _stage4_ref_from_row(row: dict[str, Any]) -> str:
-    for name in ["normalized_ref_id", "ref_id", "reference_id", "编号", "normalized_ref_ids"]:
+    for name in ["normalized_ref_id", "ref_id", "reference_id", "编号"]:
         value = _stage4_row_value(row, [name])
         ref_id = _canonical_stage4_ref_id(value)
         if ref_id:
             return ref_id
-    refs = _extract_stage4_refs(json.dumps(row, ensure_ascii=False))
-    return refs[0] if refs else ""
+    return ""
 
 
 def _stage4_doi_from_row(row: dict[str, Any]) -> str:
@@ -1541,6 +1540,31 @@ def _stage4_record_has_identity(record: dict[str, Any]) -> bool:
         or _normalize_stage4_zotero_key(record.get("zotero_key") or "")
         or _normalize_stage4_title_key(record.get("title") or "")
     )
+
+
+def _stage4_record_identity_compatible_for_ref_id(
+    record: dict[str, Any],
+    *,
+    doi: str = "",
+    title: str = "",
+    zotero_key: str = "",
+) -> bool:
+    wanted_doi = _normalize_doi_for_stage4(doi)
+    record_doi = _normalize_doi_for_stage4(str(record.get("doi") or ""))
+    if wanted_doi and record_doi:
+        return wanted_doi.casefold() == record_doi.casefold()
+
+    wanted_key = _normalize_stage4_zotero_key(zotero_key)
+    record_key = _normalize_stage4_zotero_key(record.get("zotero_key") or "")
+    if wanted_key and record_key:
+        return wanted_key == record_key
+
+    wanted_title = _normalize_stage4_title_key(title)
+    record_title = _normalize_stage4_title_key(record.get("title") or "")
+    if wanted_title and record_title:
+        return wanted_title == record_title
+
+    return False
 
 
 def _collect_stage4_csv_records(path: Path, root: Path) -> list[dict[str, str]]:
@@ -1719,19 +1743,28 @@ def _ref_id_conflicts_with_stage4_identity(
     doi: str = "",
     title: str = "",
     zotero_key: str = "",
+    include_identityless_occupied: bool = True,
 ) -> dict[str, str] | None:
     canonical = _canonical_stage4_ref_id(ref_id)
     if not canonical:
         return None
+    matching_identity_seen = False
+    identityless_record: dict[str, str] | None = None
     for record in state.get("records") or []:
         if _canonical_stage4_ref_id(record.get("ref_id")) != canonical:
             continue
-        if _stage4_record_identity_matches(record, doi=doi, title=title, zotero_key=zotero_key):
-            return None
+        if _stage4_record_identity_compatible_for_ref_id(record, doi=doi, title=title, zotero_key=zotero_key):
+            matching_identity_seen = True
+            continue
         if _stage4_record_has_identity(record):
             return record
-    if canonical in (state.get("occupied_refs") or set()):
-        return _stage4_ref_record(ref_id=canonical, source="stage4_text_or_zotero_tag_without_identity")
+        if identityless_record is None:
+            identityless_record = record
+    if include_identityless_occupied and not matching_identity_seen:
+        if identityless_record is not None:
+            return identityless_record
+        if canonical in (state.get("occupied_refs") or set()):
+            return _stage4_ref_record(ref_id=canonical, source="stage4_text_or_zotero_tag_without_identity")
     return None
 
 
@@ -1793,9 +1826,29 @@ def _allocate_stage4_global_ref_id(
         if match:
             ref_id = _canonical_stage4_ref_id(match.get("ref_id"))
             source = str(match.get("_source") or "")
+            conflict = _ref_id_conflicts_with_stage4_identity(
+                state,
+                ref_id,
+                doi=doi,
+                title=title,
+                zotero_key=zotero_key,
+                include_identityless_occupied=False,
+            )
+            if conflict:
+                raise ValueError(
+                    "Matched normalized_ref_id conflicts with an existing global RE id binding: "
+                    f"{ref_id} is already used by "
+                    f"{conflict.get('doi') or conflict.get('title') or conflict.get('zotero_key') or conflict.get('_source') or 'another record'}."
+                )
         else:
             if requested:
-                conflict = _ref_id_conflicts_with_stage4_identity(state, requested, doi=doi, title=title, zotero_key=zotero_key)
+                conflict = _ref_id_conflicts_with_stage4_identity(
+                    state,
+                    requested,
+                    doi=doi,
+                    title=title,
+                    zotero_key=zotero_key,
+                )
                 if conflict:
                     raise ValueError(
                         "Requested normalized_ref_id conflicts with an existing global RE id: "

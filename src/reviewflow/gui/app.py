@@ -1649,6 +1649,8 @@ STEP06_FULL_RESULT.csv
 
 采用或新归一化来源必须通过 ReviewFlow MCP / library-ops / Zotero Local API 写回，不得直接改 `zotero.sqlite`。Zotero item 至少要有正确 evidence-role 章节标签（core/direct 用 `#{section}`，context/background 用 `##{section}`）、`stage4:{section}`、补充文献的 `AI补充`、`AI章节分类记录`、裸 `REXXX`。写回后必须记录 `normalized_ref=[REXXX]`、`zotero_key`、`zotero_reference_tag=REXXX`、`zotero_reference_tag_applied=yes`、`zotero_reference_tag_verified_at`、`citation_allowed_in_C=yes/no`。如果 Zotero 已同步但缺裸 `REXXX` tag，标 `zotero_reference_tag_pending`，排队/执行 tag-update writeback，并保持相关 Step 8 closure row open；不得让 Step 9 引用该 `[REXXX]`。
 
+补充文献的正式 `REXXX` 只能来自明确结构化字段（`normalized_ref_id` / `ref_id` / `reference_id`）或已验证的 Citation normalization map；不得从说明文字、why_needed、support_claim、notes 中提到的 seed refs 抽取。即使 DOI/title 查重命中已有 `REXXX`，也必须反查该 `REXXX` 没有在 Zotero 或 `GLOBAL_RE_REGISTRY.csv` 绑定到另一篇 DOI/title/Zotero key；有冲突则保持待办 open/conflict，不得复用。
+
 待办字段：
 - task_id: {row.get('task_id', '')}
 - task_type: {row.get('task_type', '')}
@@ -2071,10 +2073,12 @@ Before duplicate/adopt/normalize decisions for any supplemental paper:
 
 1. Check `GLOBAL_RE_REGISTRY.csv`, all Stage4 section workspaces under the expected Stage4 root, existing DOI/title/Zotero key records, and Zotero tags that look like bare `REXXX`.
 2. Treat DOI and Zotero key as the primary identity; `[ONLINE_SUPP:*]`, `[SUPP:DOI]`, raw DOI strings, and row numbers are temporary placeholders only.
-3. If the DOI/title/Zotero key already has an assigned reference ID, reuse that existing `[REXXX]` and update all registers/A/B/report mappings. Do not allocate a new ID.
-4. If the paper is genuinely new and adopted, call `stage4_accept_supplement_for_draft` or the equivalent MCP tool so the tool performs global dedupe/allocation and records `normalized_ref_id=[REXXX]`.
-5. Do not manually force requested IDs such as `[RE275]` when another section or Zotero already uses that ID for a different DOI/title/Zotero key. Leave the task open as a conflict until it is normalized to a non-conflicting global ID.
-6. The Citation normalization map must show the original token/raw DOI, final `normalized_ref_id`, DOI, Zotero key, duplicate/adopt decision, and every updated file/table.
+3. Treat `REXXX` as a formal identity only when it comes from explicit structured fields such as `normalized_ref_id`, `ref_id`, `reference_id`, or a verified Citation normalization map. Never infer a supplement's identity from free-text notes, rationale, support_claim, why_needed, or prose that merely mentions seed refs such as `RE206` / `RE254`.
+4. If the DOI/title/Zotero key already appears to have an assigned reference ID, first verify that the same `REXXX` is not bound in Zotero or `GLOBAL_RE_REGISTRY.csv` to a different DOI/title/Zotero key. If there is any reverse-binding conflict, leave the task open as `conflict` and do not reuse that `REXXX`.
+5. If the DOI/title/Zotero key already has a verified non-conflicting reference ID, reuse that existing `[REXXX]` and update all registers/A/B/report mappings. Do not allocate a new ID.
+6. If the paper is genuinely new and adopted, call `stage4_accept_supplement_for_draft` or the equivalent MCP tool so the tool performs global dedupe/allocation and records `normalized_ref_id=[REXXX]`.
+7. Do not manually force requested IDs such as `[RE275]` when another section or Zotero already uses that ID for a different DOI/title/Zotero key. Leave the task open as a conflict until it is normalized to a non-conflicting global ID.
+8. The Citation normalization map must show the original token/raw DOI, final `normalized_ref_id`, DOI, Zotero key, duplicate/adopt decision, and every updated file/table.
 
 ## Step 8 Zotero reference-tag writeback hard gate
 
