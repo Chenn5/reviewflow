@@ -144,6 +144,8 @@ struct StepDetailView: View {
                     SectionClassificationView()
                 } else if step.id == "07" {
                     SectionMaterialsView()
+                } else if step.id == "07I" {
+                    IntroductionDraftingView()
                 } else if step.id == "10" {
                     FactCheckPolishView()
                 } else {
@@ -1235,6 +1237,8 @@ struct Stage4WorkspacePane: View {
             AppPanel("操作") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "准备") {
+                        OrderedActionButton(order: "0", title: "同步 Zotero 文献库表格") { model.syncStage4LibraryFromZotero() }
+                        ActionArrow()
                         OrderedActionButton(order: "1", title: "生成当前章节", isDefault: true) { model.makeStage4Workspace() }
                         Spacer()
                         InlineRunIndicator(isRunning: model.isRunning)
@@ -1263,6 +1267,123 @@ struct Stage4WorkspacePane: View {
                     "stage4_sections_index.csv"
                 ])
             }
+        }
+    }
+}
+
+struct IntroductionDraftingView: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        AppAlignedPage {
+            AppPanel("引言工作区") {
+                DerivedPathRow(title: "引言工作区目录", path: model.stage4IntroductionWorkspaceDir()) {
+                    model.openURLFromPath(model.stage4IntroductionWorkspaceDir())
+                }
+                Text("引言在底层仍是 Stage4 07-09 特殊 section，但本页只显示引言流程。普通正文 section 请回到 `07-09. 章节初稿写作 section_drafting`。")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                PathField(title: "论文大纲", path: $model.material.outlinePath, mode: .openFile(["txt", "md"]))
+                PathField(title: "文献库表格", path: $model.material.libraryPath, mode: .openFile(["xlsx", "xls", "csv"]))
+                TextField("综述题目，可留空", text: $model.material.stage4Topic)
+                TextField("写作语言", text: $model.material.stage4Language)
+                TextField("每段建议最少文献", text: $model.material.stage4MinParagraphRefs)
+                TextField("引言 Scopus 检索式，可留空", text: $model.material.stage4IntroQuery)
+                TextField("引言顶刊综述上限", text: $model.material.stage4IntroMaxReviews)
+                TextField("补充文献目标 Collection", text: $model.material.stage4TargetCollection)
+                PathField(title: "章节初稿根目录", path: $model.material.stage4OutDir, mode: .directory)
+            }
+
+            AppPanel("准备") {
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "本地") {
+                        OrderedActionButton(order: "0", title: "同步 Zotero 文献库表格") { model.syncStage4LibraryFromZotero() }
+                        ActionArrow()
+                        OrderedActionButton(order: "1I", title: "生成引言工作区", isDefault: true) { model.makeStage4IntroductionWorkspace() }
+                        Spacer()
+                        InlineRunIndicator(isRunning: model.isRunning)
+                    }
+                    Text("文献库表格建议先同步一次；引言工作区固定使用 section `1`。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            AppPanel("AI 检索与范文选择") {
+                VStack(alignment: .leading, spacing: 8) {
+                    AuxiliaryActions {
+                        Button("复制引言综述入队提示词") { model.copyStage4IntroductionPrompt(marker: "INTRO_REVIEW_QUEUE_MCP_PROMPT") }
+                        Button("复制引言范文重选提示词") { model.copyStage4IntroductionExemplarReselectPrompt() }
+                        Button("打开 review 文献库") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/01_inputs/INTRO_review_library.csv") }
+                        Button("打开范文选择文件") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/01_inputs/INTRO_EXEMPLAR_SELECTION.json") }
+                    }
+                    Text("`复制引言综述入队提示词` 会让 AI 重新生成检索式并重新检索；`复制引言范文重选提示词` 只从已有 `INTRO_review_library.*` 中重挑两篇，不重新检索、不新建 Zotero 同步队列。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            AppPanel("材料准备与线上包") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("线上包 phase")
+                            .frame(width: AppLayout.fieldLabelWidth, alignment: .leading)
+                        TextField("AB", text: $model.material.stage4OnlinePhase)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 120)
+                    }
+                    OperationLine(title: "线上") {
+                        OrderedActionButton(order: "2I", title: "准备引言材料", isDefault: true) { model.prepareStage4IntroductionInputs() }
+                        ActionArrow()
+                        OrderedActionButton(order: "2", title: "线上输入包") { model.makeStage4IntroductionOnlinePack() }
+                        ActionArrow()
+                        OrderedActionButton(order: "5", title: "合并输出包") { model.chooseAndMergeStage4IntroductionOnlineOutput() }
+                        ActionArrow()
+                        OrderedActionButton(order: "6", title: "刷新本节") { model.refreshStage4IntroductionProgress() }
+                    }
+                    OperationLine(title: "本地") {
+                        OrderedActionButton(order: "8", title: "复制本地MCP闭环") { model.copyStage4IntroductionPrompt(marker: "LOCAL_EVIDENCE_RESOLVER_PROMPT", preferredRoute: "local_mcp") }
+                        ActionArrow()
+                        OrderedActionButton(order: "9", title: "复制本地MCP C提示") { model.copyStage4IntroductionPrompt(marker: "09_PARAGRAPH_WRITING_PROMPT_TEMPLATE", preferredRoute: "local_mcp") }
+                        ActionArrow()
+                        OrderedActionButton(order: "10", title: "刷新全局") { model.refreshStage4IntroductionProgressAndIndex() }
+                    }
+                    AuxiliaryActions {
+                        Button("复制线上往返提示词") { model.copyStage4IntroductionPrompt(marker: "ONLINE_ROUNDTRIP_PROMPT") }
+                        Button("打开线上往返目录") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/07_online_roundtrip") }
+                        Button("打开引言分批文献上下文") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/01_inputs/INTRO_combined_library.md") }
+                        Button("打开引言范文目录") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/01_inputs/INTRO_exemplar_introductions") }
+                        Button("查看线上待处理") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/05_audit/online_todo_register.csv") }
+                        Button("打开本地待办") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/05_audit/LOCAL_AI_TODO.md") }
+                        Button("打开 outputs") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/03_outputs") }
+                        Button("打开 audit") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/05_audit") }
+                        Button("打开 Zotero写回") { model.openURLFromPath(model.stage4IntroductionWorkspaceDir() + "/06_zotero_writeback") }
+                    }
+                    Text("推荐顺序：先让 AI 入队综述或只重选范文；watcher 同步后点 `2I, 准备引言材料`；再点 `2, 线上输入包`；合并输出后按 `8/9` 走本地 MCP 证据闭环和 C 写作。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            AppPanel("引言核心文件") {
+                FileListView(items: [
+                    "01_inputs/INTRO_review_library.csv",
+                    "01_inputs/INTRO_EXEMPLAR_SELECTION.json",
+                    "01_inputs/INTRO_combined_library.md",
+                    "01_inputs/INTRO_combined_library_part_*.md",
+                    "01_inputs/INTRO_exemplar_introductions/*.md",
+                    "01_inputs/INTRO_merged_body_sections.md",
+                    "02_ai_prompts/SECTION_1_INTRO_REVIEW_QUEUE_MCP_PROMPT.md",
+                    "02_ai_prompts/SECTION_1_INTRO_EXEMPLAR_RESELECT_MCP_PROMPT.md",
+                    "07_online_roundtrip/*.zip",
+                    "03_outputs/07_section_literature_analysis.md",
+                    "03_outputs/08_paragraph_outline.md"
+                ])
+            }
+        }
+        .onAppear {
+            model.ensureIntroductionSectionSelected()
         }
     }
 }

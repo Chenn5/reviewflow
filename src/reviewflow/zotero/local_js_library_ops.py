@@ -41,11 +41,17 @@ async function _rfFindByDOI(libraryID, doi) {
 async function _rfEnsureItem(libraryID, op) {
   if (op.item_key) {
     const existing = _rfFindItemByKey(libraryID, op.item_key);
-    if (existing) return existing;
+    if (existing) {
+      await _rfFillMissingMetadata(existing, op.desired || {});
+      return existing;
+    }
   }
   if (op.doi) {
     const byDOI = await _rfFindByDOI(libraryID, op.doi);
-    if (byDOI) return byDOI;
+    if (byDOI) {
+      await _rfFillMissingMetadata(byDOI, op.desired || {});
+      return byDOI;
+    }
   }
   if (op.action !== 'ensure_item') {
     throw new Error('item_not_found:' + (op.item_key || op.doi || op.title || 'unknown'));
@@ -67,6 +73,36 @@ async function _rfEnsureItem(libraryID, op) {
     await item.saveTx();
   }
   return item;
+}
+
+async function _rfFillMissingMetadata(item, desired) {
+  if (!item || !desired) return false;
+  let changed = false;
+  const fields = desired.fields || {};
+  for (const [field, value] of Object.entries(fields)) {
+    const text = _rfString(value);
+    if (!text) continue;
+    let current = "";
+    try { current = _rfString(item.getField(field)); } catch (e) {}
+    if (!current) {
+      try {
+        if (!REVIEWFLOW_DRY_RUN) item.setField(field, text);
+        changed = true;
+      } catch (e) {}
+    }
+  }
+  if (Array.isArray(desired.creators) && desired.creators.length) {
+    let currentCreators = [];
+    try { currentCreators = item.getCreators ? item.getCreators() : []; } catch (e) {}
+    if (!currentCreators || !currentCreators.length) {
+      try {
+        if (!REVIEWFLOW_DRY_RUN) item.setCreators(desired.creators);
+        changed = true;
+      } catch (e) {}
+    }
+  }
+  if (changed && !REVIEWFLOW_DRY_RUN) await item.saveTx();
+  return changed;
 }
 
 function _rfCacheItem(itemCache, op, item) {

@@ -19,6 +19,11 @@ LIB_ALIASES = {
     "journal": ["Publication Title", "期刊", "Journal", "journal"],
     "doi": ["DOI", "doi"],
     "abstract": ["Abstract Note", "摘要", "Abstract", "abstract"],
+    "tags": ["Tags", "标签", "tags"],
+    "direct_sections": ["最直接相关章节", "direct_sections", "direct section", "direct_sections_from_tags"],
+    "indirect_sections": ["间接相关章节", "indirect_sections", "indirect section", "indirect_sections_from_tags"],
+    "contribution": ["核心贡献与应用点", "contribution", "application point"],
+    "classification_reason": ["分类理由", "Step06分类理由", "classification reason"],
 }
 
 FULL_RESULT_FILENAME = "STEP06_FULL_RESULT.csv"
@@ -90,6 +95,11 @@ def normalize_library(library_path: str | Path, sheet: str | int | None = None) 
                 "期刊": clean_text(row.get(col.get("journal") or "", "")) if col.get("journal") else "",
                 "DOI": clean_text(row.get(col.get("doi") or "", "")) if col.get("doi") else "",
                 "摘要": abstract,
+                "Tags": clean_text(row.get(col.get("tags") or "", "")) if col.get("tags") else "",
+                "最直接相关章节": clean_text(row.get(col.get("direct_sections") or "", "")) if col.get("direct_sections") else "",
+                "间接相关章节": clean_text(row.get(col.get("indirect_sections") or "", "")) if col.get("indirect_sections") else "",
+                "核心贡献与应用点": clean_text(row.get(col.get("contribution") or "", "")) if col.get("contribution") else "",
+                "Step06分类理由": clean_text(row.get(col.get("classification_reason") or "", "")) if col.get("classification_reason") else "",
             }
         )
     return papers

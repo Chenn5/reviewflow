@@ -114,13 +114,26 @@ let reviewWorkflowSteps: [WorkflowStep] = [
         code: "07-09",
         title: "章节初稿写作 section_drafting",
         status: .implemented,
-        purpose: "06 之前完成整体文献库准备；从这里开始按线上/本地 AI 协作主线写具体 section：生成工作区、线上 A/B/C0、合并输出、本地证据闭环、本地 C 逐段初稿、刷新进度与人工审查。",
+        purpose: "06 之前完成整体文献库准备；从这里开始按线上/本地 AI 协作主线写正文 section：生成工作区、线上 A/B/C0、合并输出、本地证据闭环、本地 C 逐段初稿、刷新进度与人工审查。",
         aiRole: "线上 AI 默认处理输入包并返回 A 文献分析、B 段落大纲和 C0 待办；本地 AI/MCP 随后处理 [ONLINE_SUPP]、补文献入 Zotero、下载/读取全文、补标签和 AI章节分类记录、归一化引用编号，并完成 C 逐段初稿。",
         localRole: "生成 section workspace、online input/output package、线上/本地提示词、seed 文献清单、outputs/audit/Zotero 写回模板、Stage4 MCP 文件写入白名单、进度刷新和全文章节 index。本地 MCP 直写 A/B/C 是辅助路线。",
         humanRole: "上传线上输入包、合并线上输出包，最后审查具体事实是否都使用正式 [REXXX]、是否没有遗留 [SUPP:DOI]/[ONLINE_SUPP]、证据缺口/全文请求是否已处理、线上补文献是否同步或拒绝、段落是否是论点整合。",
         inputs: ["outline.txt / outline.md", "library_tagged.xlsx / csv", "step06_ai_classification_merged.csv", "Research MCP + Zotero 文献库"],
         outputs: ["runs/stage4_sections/x.x/02_ai_prompts/SECTION_x.x_AI_MASTER_PROMPT.md", "02_ai_prompts/*ONLINE_ROUNDTRIP_PROMPT.md", "02_ai_prompts/*LOCAL_MCP_EXECUTION_PROMPT.md", "02_ai_prompts/*LOCAL_DIRECTORY_EXECUTION_PROMPT.md", "07_online_roundtrip/*.zip", "03_outputs/07_section_literature_analysis.md", "03_outputs/08_paragraph_outline.md", "03_outputs/09_section_draft.md", "05_audit/*.csv", "05_audit/LOCAL_AI_TODO.md", "06_zotero_writeback/*.jsonl", "stage4_sections_index.csv"],
         icon: "square.stack.3d.up"
+    ),
+    WorkflowStep(
+        id: "07I",
+        code: "07-09",
+        title: "引言写作 introduction_drafting",
+        status: .implemented,
+        purpose: "把引言作为 07-09 的特殊 Stage4 section 单独操作：AI 先检索顶刊综述并排队 Zotero 同步，再从已有综述库中选择两篇引言范文，最后打包合并后的全量文献库、两篇范文引言和正文合并稿。",
+        aiRole: "本地 AI/MCP 负责生成 Scopus 检索式、调用 review queue 工具写入同步队列、从已有综述库中选择两篇最相关范文；线上 AI 基于范文蓝图、合并文献库和正文合并稿完成引言文献分析与段落大纲。",
+        localRole: "生成引言工作区、刷新 Zotero 文献库表格、准备 INTRO_review_library、INTRO_EXEMPLAR_SELECTION、INTRO_combined_library_part_*.md、INTRO_exemplar_introductions、INTRO_merged_body_sections 和线上输入包。",
+        humanRole: "确认是否需要重新检索或只重选范文，等待 watcher 同步后点击准备材料，上传线上输入包并复核引言大纲与正文衔接。",
+        inputs: ["outline.txt / outline.md", "最新 Zotero 文献库表格", "Research MCP + Scopus", "Zotero 文献库", "已完成或进行中的正文 section"],
+        outputs: ["01_inputs/INTRO_review_library.*", "01_inputs/INTRO_EXEMPLAR_SELECTION.json", "01_inputs/INTRO_combined_library.md", "01_inputs/INTRO_combined_library_part_*.md", "01_inputs/INTRO_exemplar_introductions/*.md", "01_inputs/INTRO_merged_body_sections.md", "07_online_roundtrip/*.zip", "03_outputs/07_section_literature_analysis.md", "03_outputs/08_paragraph_outline.md"],
+        icon: "text.book.closed"
     ),
     WorkflowStep(
         id: "10",
@@ -138,14 +151,14 @@ let reviewWorkflowSteps: [WorkflowStep] = [
     WorkflowStep(
         id: "11",
         code: "11",
-        title: "引言 / 结论 / 摘要 / 配图",
+        title: "结论 / 摘要 / 配图",
         status: .planned,
-        purpose: "用正文和范文反向构建论文门面与收尾材料。",
-        aiRole: "分析范文结构，生成引言/结论/摘要指导稿和配图路线图。",
+        purpose: "用正文和范文反向构建论文摘要、收尾材料与配图方案。",
+        aiRole: "分析范文结构，生成结论/摘要指导稿和配图路线图。",
         localRole: "整理范文、正文、图表候选文献和版权记录。",
         humanRole: "完成最终叙事、图文对应和版权判断。",
-        inputs: ["revised_sections/*.md", "example_intros.txt", "example_abstracts.txt", "figure_examples.txt"],
-        outputs: ["intro.md", "conclusion.md", "abstract.md", "figure_plan.md", "figures/"],
+        inputs: ["revised_sections/*.md", "example_abstracts.txt", "figure_examples.txt"],
+        outputs: ["conclusion.md", "abstract.md", "figure_plan.md", "figures/"],
         icon: "photo.on.rectangle"
     ),
     WorkflowStep(

@@ -30,6 +30,41 @@ def _resolution() -> dict:
 
 
 class ExecutorBrowserTests(unittest.TestCase):
+    def test_ingest_metadata_is_enriched_from_scopus_when_plan_is_sparse(self) -> None:
+        scopus_metadata = {
+            "itemType": "journalArticle",
+            "fields": {
+                "title": "Full Scopus Title",
+                "DOI": "10.1000/full",
+                "date": "2025",
+                "publicationTitle": "Nature Reviews Materials",
+                "abstractNote": "Full Scopus abstract.",
+            },
+            "creators": [{"creatorType": "author", "firstName": "A.", "lastName": "Author"}],
+            "source": "scopus_abstract",
+        }
+        with patch("reviewflow.library_ops.executor._scopus_item_metadata", return_value=scopus_metadata), \
+            patch("reviewflow.library_ops.executor._crossref_item_metadata", side_effect=AssertionError("Scopus enrichment should be sufficient")):
+            metadata = executor_mod._ensure_metadata(
+                {
+                    "title": "Sparse title",
+                    "doi": "10.1000/full",
+                    "metadata": {
+                        "itemType": "journalArticle",
+                        "fields": {
+                            "title": "Sparse title",
+                            "DOI": "10.1000/full",
+                            "abstractNote": "",
+                        },
+                        "creators": [],
+                    },
+                }
+            )
+
+        self.assertEqual(metadata["fields"]["title"], "Sparse title")
+        self.assertEqual(metadata["fields"]["abstractNote"], "Full Scopus abstract.")
+        self.assertEqual(metadata["creators"][0]["lastName"], "Author")
+
     def test_auto_apply_report_timeout_defaults_to_sixty_seconds(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(executor_mod._auto_apply_report_timeout_seconds(), 60.0)

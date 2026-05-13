@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "ReviewFlow Zotero Connector",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Import ReviewFlow Zotero update plans and write section-classification tags/notes to Zotero locally.",
   "author": "ReviewFlow",
   "applications": {

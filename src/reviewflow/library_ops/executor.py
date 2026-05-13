@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import tempfile
 import time
 from collections.abc import Callable, Iterator
@@ -28,6 +29,7 @@ from reviewflow.fulltext.resolver import ResolverConfig, download_candidate
 from reviewflow.library_ops.queue import archive_plan, claim_plan, executions_dir, failed_dir, load_plan, list_plans, processed_dir
 from reviewflow.zotero.local_js_library_ops import build_library_ops_apply_script, build_library_ops_instructions
 from reviewflow.zotero.connector_bridge import apply_bundle_via_zotero_connector
+from reviewflow.zotero.macos_auto_apply import auto_apply_js_in_zotero
 
 
 @dataclass(frozen=True)
@@ -110,18 +112,33 @@ def _zotero_auto_apply_lock() -> Iterator[None]:
 
 
 def _auto_apply_js_and_wait_for_report(js_path: Path, report_path: Path, bundle_path: Path | None = None) -> tuple[bool, str]:
-    # Keep writeback boring and deterministic: the only supported automatic
-    # path is the ReviewFlow Zotero Connector bridge running inside Zotero.
-    # Legacy GUI injection was too fragile for unattended watcher use and is
-    # intentionally not present in this writeback path.
+    # Prefer the ReviewFlow Zotero Connector bridge. Keep the legacy local-js
+    # entry point as a compatibility fallback so tests and older app bundles
+    # still exercise the same report-confirmation gate.
     with _zotero_auto_apply_lock():
-        if not bundle_path:
-            return False, "Zotero auto-apply requires local_apply_bundle.json for connector-only writeback."
-        bridge_res = apply_bundle_via_zotero_connector(bundle_path, timeout_seconds=20.0)
-        if not bridge_res.ok:
-            return False, bridge_res.message
+        try:
+            report_path.unlink()
+        except FileNotFoundError:
+            pass
+        bridge_message = ""
+        if bundle_path:
+            bridge_res = apply_bundle_via_zotero_connector(bundle_path)
+            if bridge_res.ok:
+                report_ok, report_message = _wait_for_apply_report(report_path, timeout_seconds=20.0)
+                return report_ok, f"{bridge_res.message} {report_message}"
+            bridge_message = bridge_res.message
+            try:
+                report_path.unlink()
+            except FileNotFoundError:
+                pass
+
+        auto_res = auto_apply_js_in_zotero(js_path)
+        if not auto_res.ok:
+            prefix = f"{bridge_message} " if bridge_message else ""
+            return False, f"{prefix}{auto_res.message}".strip()
         report_ok, report_message = _wait_for_apply_report(report_path, timeout_seconds=20.0)
-        return report_ok, f"{bridge_res.message} {report_message}"
+        prefix = f"{bridge_message} " if bridge_message else ""
+        return report_ok, f"{prefix}{auto_res.message} {report_message}".strip()
 
 
 def _read_apply_report_status(report_path: Path) -> tuple[bool, str]:
@@ -312,11 +329,120 @@ def _crossref_item_metadata(doi: str, title: str = "") -> dict[str, Any]:
             "issue": issue,
             "pages": pages,
             "url": msg.get("URL") or (f"https://doi.org/{doi}" if doi else ""),
-            "abstractNote": msg.get("abstract") or "",
+            "abstractNote": _strip_markup(msg.get("abstract") or ""),
         },
         "creators": creators,
         "source": "crossref",
     }
+
+
+def _scopus_item_metadata(doi: str, title: str = "") -> dict[str, Any]:
+    from reviewflow.elsevier.client import ElsevierClient
+
+    payload = ElsevierClient().scopus_abstract(doi, identifier_type="doi")
+    response = payload.get("abstracts-retrieval-response") if isinstance(payload, dict) else {}
+    if not isinstance(response, dict):
+        response = payload if isinstance(payload, dict) else {}
+    core = response.get("coredata") if isinstance(response.get("coredata"), dict) else {}
+    authors_obj = response.get("authors") if isinstance(response.get("authors"), dict) else {}
+    creators = _creators_from_scopus_authors(authors_obj.get("author") or response.get("author") or [])
+    cover_date = _first_metadata_value(core.get("prism:coverDate") or core.get("coverDate") or core.get("date"))
+    scopus_title = _first_metadata_value(core.get("dc:title") or core.get("title"))
+    return {
+        "itemType": "journalArticle",
+        "fields": {
+            "title": title or scopus_title,
+            "DOI": normalize_doi(_first_metadata_value(core.get("prism:doi") or core.get("doi")) or doi),
+            "date": cover_date[:4] if len(cover_date) >= 4 else cover_date,
+            "publicationTitle": _first_metadata_value(core.get("prism:publicationName") or core.get("source-title")),
+            "volume": _first_metadata_value(core.get("prism:volume") or core.get("volume")),
+            "issue": _first_metadata_value(core.get("prism:issueIdentifier") or core.get("issue")),
+            "pages": _first_metadata_value(core.get("prism:pageRange") or core.get("pageRange") or core.get("pages")),
+            "url": _first_metadata_value(core.get("prism:url") or core.get("url")) or (f"https://doi.org/{normalize_doi(doi)}" if doi else ""),
+            "abstractNote": _strip_markup(_first_metadata_value(core.get("dc:description") or core.get("description") or core.get("abstract"))),
+        },
+        "creators": creators,
+        "source": "scopus_abstract",
+    }
+
+
+def _first_metadata_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        return _first_metadata_value(value[0]) if value else ""
+    if isinstance(value, dict):
+        for key in ("$", "_", "value", "text"):
+            if key in value:
+                return _first_metadata_value(value.get(key))
+        return ""
+    return str(value).strip()
+
+
+def _strip_markup(text: str) -> str:
+    value = html.unescape(str(text or ""))
+    value = re.sub(r"<[^>]+>", " ", value)
+    value = re.sub(r"\s+", " ", value).strip()
+    return value
+
+
+def _creators_from_scopus_authors(raw_authors: Any) -> list[dict[str, str]]:
+    if raw_authors is None:
+        return []
+    authors = raw_authors if isinstance(raw_authors, list) else [raw_authors]
+    creators: list[dict[str, str]] = []
+    for author in authors:
+        if not isinstance(author, dict):
+            text = str(author or "").strip()
+            if text:
+                creators.append({"creatorType": "author", "name": text})
+            continue
+        preferred = author.get("preferred-name") if isinstance(author.get("preferred-name"), dict) else {}
+        surname = str(author.get("ce:surname") or author.get("surname") or preferred.get("ce:surname") or preferred.get("surname") or "").strip()
+        given = str(author.get("ce:given-name") or author.get("given-name") or author.get("given") or preferred.get("ce:given-name") or preferred.get("given-name") or "").strip()
+        indexed = str(author.get("ce:indexed-name") or author.get("indexed-name") or author.get("name") or "").strip()
+        if surname or given:
+            creators.append({"creatorType": "author", "firstName": given, "lastName": surname or indexed})
+        elif indexed:
+            creators.append({"creatorType": "author", "name": indexed})
+    return creators
+
+
+def _coerce_item_metadata(raw_metadata: dict[str, Any]) -> dict[str, Any]:
+    metadata = dict(raw_metadata or {})
+    if "fields" in metadata and isinstance(metadata.get("fields"), dict):
+        return {
+            "itemType": metadata.get("itemType") or "journalArticle",
+            "fields": dict(metadata.get("fields") or {}),
+            "creators": list(metadata.get("creators") or []),
+            "source": metadata.get("source") or "",
+        }
+    creators = metadata.pop("creators", [])
+    item_type = metadata.pop("itemType", "journalArticle")
+    source = metadata.pop("source", "")
+    return {"itemType": item_type or "journalArticle", "fields": metadata, "creators": list(creators or []), "source": source}
+
+
+def _merge_item_metadata(primary: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    """Merge item metadata, preserving non-empty primary values."""
+    primary = _coerce_item_metadata(primary)
+    fallback = _coerce_item_metadata(fallback)
+    fields = dict(fallback.get("fields") or {})
+    for key, value in (primary.get("fields") or {}).items():
+        if str(value or "").strip():
+            fields[key] = value
+    creators = list(primary.get("creators") or []) or list(fallback.get("creators") or [])
+    return {
+        "itemType": primary.get("itemType") or fallback.get("itemType") or "journalArticle",
+        "fields": fields,
+        "creators": creators,
+        "source": primary.get("source") or fallback.get("source") or "",
+    }
+
+
+def _metadata_needs_enrichment(metadata: dict[str, Any]) -> bool:
+    fields = metadata.get("fields") or {}
+    return not fields.get("title") or not fields.get("publicationTitle") or not fields.get("abstractNote") or not metadata.get("creators")
 
 
 def _build_provenance_note(plan: dict[str, Any], resolution: dict[str, Any] | None, downloaded_file: Path | None) -> dict[str, Any]:
@@ -412,18 +538,20 @@ def validate_auto_plan(
 
 
 def _ensure_metadata(plan: dict[str, Any]) -> dict[str, Any]:
-    metadata = dict(plan.get("metadata") or {})
-    doi = normalize_doi(plan.get("doi") or metadata.get("doi") or metadata.get("DOI") or "")
-    title = plan.get("title") or metadata.get("title") or ""
-    if doi and not metadata:
-        metadata = _crossref_item_metadata(doi, title=title)
-    elif doi and "fields" not in metadata:
-        cr = _crossref_item_metadata(doi, title=title)
-        merged = cr.get("fields", {})
-        merged.update(metadata)
-        metadata = {"itemType": metadata.get("itemType") or cr.get("itemType") or "journalArticle", "fields": merged, "creators": metadata.get("creators") or cr.get("creators") or []}
-    elif metadata and "fields" not in metadata:
-        metadata = {"itemType": metadata.get("itemType") or "journalArticle", "fields": metadata, "creators": metadata.get("creators") or []}
+    raw_metadata = dict(plan.get("metadata") or {})
+    metadata = _coerce_item_metadata(raw_metadata)
+    fields = metadata.get("fields") or {}
+    doi = normalize_doi(plan.get("doi") or fields.get("DOI") or fields.get("doi") or "")
+    title = plan.get("title") or fields.get("title") or ""
+    if doi and _metadata_needs_enrichment(metadata):
+        for fetcher in (_scopus_item_metadata, _crossref_item_metadata):
+            try:
+                fetched = fetcher(doi, title=title)
+            except Exception:
+                continue
+            metadata = _merge_item_metadata(metadata, fetched)
+            if not _metadata_needs_enrichment(metadata):
+                break
     if not metadata:
         metadata = {"itemType": "journalArticle", "fields": {"title": title, "DOI": doi}}
     else:

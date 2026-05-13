@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 import requests
 
@@ -24,6 +26,7 @@ def data_dir_candidates() -> list[Path]:
         Path.home() / "Zotero",
         Path.home() / "zotero",
         Path.home() / "Documents" / "Zotero",
+        Path.home() / "Documents" / "Zotero.nosync",
     ])
     out: list[Path] = []
     seen: set[str] = set()
@@ -153,7 +156,9 @@ def resolve_attachment_path(attachment_key: str, path_field: str = "", filename:
     """
     path_field = (path_field or "").strip()
     if path_field.startswith("file://"):
-        p = Path(path_field.removeprefix("file://")).expanduser()
+        parsed = urlparse(path_field)
+        raw_path = parsed.path if parsed.scheme == "file" else path_field.removeprefix("file://")
+        p = Path(unquote(raw_path)).expanduser()
         return p if p.exists() else None
     if path_field and not path_field.startswith("storage:"):
         p = Path(path_field).expanduser()
@@ -205,6 +210,9 @@ def fetch_item_context(zotero_key: str, *, include_pdf_text: bool = False, max_c
             notes.append(str(data.get("note")))
         elif item_type == "attachment":
             key = child.get("key") or data.get("key") or ""
+            links = child.get("links") if isinstance(child.get("links"), dict) else {}
+            enclosure = links.get("enclosure") if isinstance(links.get("enclosure"), dict) else {}
+            enclosure_href = str(enclosure.get("href") or "")
             att = {
                 "attachment_key": key,
                 "title": data.get("title") or data.get("filename") or key,
@@ -213,7 +221,7 @@ def fetch_item_context(zotero_key: str, *, include_pdf_text: bool = False, max_c
                 "has_local_path": False,
                 "pdf_text": "",
             }
-            resolved = resolve_attachment_path(key, data.get("path") or "", att["filename"])
+            resolved = resolve_attachment_path(key, data.get("path") or enclosure_href, att["filename"])
             if resolved:
                 att["has_local_path"] = True
                 att["local_path_hint"] = str(resolved.name)
@@ -250,12 +258,35 @@ def search_items_by_title(title: str, limit: int = 10) -> list[dict[str, Any]]:
 def find_item_by_doi(doi: str) -> dict[str, Any] | None:
     matches = search_items_by_doi(doi, limit=3)
     if not matches:
-        return None
+        key = _find_item_key_by_doi_from_index(doi, force_rebuild=False) or _find_item_key_by_doi_from_index(doi, force_rebuild=True)
+        return fetch_item_context(key, include_pdf_text=False) if key else None
     item = matches[0]
     key = (item.get('key') or (item.get('data') or {}).get('key') or '')
     if not key:
         return None
     return fetch_item_context(key, include_pdf_text=False)
+
+
+def _find_item_key_by_doi_from_index(doi: str, *, force_rebuild: bool = False) -> str:
+    doi_n = (doi or "").strip().lower()
+    if not doi_n:
+        return ""
+    try:
+        from reviewflow.zotero.index import ensure_index, rebuild_index, zotero_index_path
+
+        if force_rebuild:
+            rebuild_index(source="local_api", include_notes=True, include_attachments=True, force=True)
+        else:
+            ensure_index()
+        path = zotero_index_path()
+        with sqlite3.connect(str(path)) as conn:
+            row = conn.execute(
+                "SELECT key FROM items WHERE lower(doi) = ? AND item_type NOT IN ('attachment', 'note') ORDER BY date_modified DESC LIMIT 1",
+                (doi_n,),
+            ).fetchone()
+        return str(row[0]) if row else ""
+    except Exception:
+        return ""
 
 
 def find_best_item(doi: str = '', title: str = '') -> dict[str, Any] | None:

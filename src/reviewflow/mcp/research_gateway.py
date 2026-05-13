@@ -22,6 +22,11 @@ from reviewflow.fulltext.browser_downloader import (
 from reviewflow.library_ops.executor import apply_existing_execution, execute_plan
 from reviewflow.library_ops.queue import create_plan, list_plans, load_plan, queue_root, executions_dir, plans_dir
 from reviewflow.step07.section_pack import section_slug
+from reviewflow.step07.stage4_introduction import (
+    prepare_stage4_introduction_inputs,
+    queue_stage4_introduction_reviews,
+    select_stage4_introduction_exemplars,
+)
 from reviewflow.step07.stage4_mcp_io import (
     append_stage4_action_log,
     append_stage4_audit_row,
@@ -614,6 +619,121 @@ def create_server(profile: str = "local"):
     async def stage4_get_workspace(section: str) -> dict[str, Any]:
         """Get manifest, progress, allowed file keys, and safe write policy for one Stage4 section workspace."""
         return _stage4_call("stage4_get_workspace", get_stage4_workspace, section, section=section)
+
+    @mcp.tool()
+    async def stage4_prepare_introduction_inputs(
+        section: str,
+        scopus_query: str = "",
+        max_reviews: int = 80,
+        body_root: str = "",
+        target_collection: str = "",
+        fetch_exemplar_fulltext: bool = True,
+    ) -> dict[str, Any]:
+        """Prepare introduction online-pack inputs: merged full library, Scopus top reviews, exemplar introductions, and merged body."""
+        try:
+            sec_dir = stage4_root() / section_slug(section)
+            result = prepare_stage4_introduction_inputs(
+                sec_dir,
+                scopus_query=scopus_query,
+                max_reviews=max_reviews,
+                body_root=body_root or None,
+                target_collection=target_collection or "",
+                fetch_exemplar_fulltext=fetch_exemplar_fulltext,
+            )
+            return _mcp_ok(
+                {
+                    "section": section,
+                    "workspace": str(result.workspace),
+                    "query": result.query,
+                    "review_count": result.review_count,
+                    "combined_library_csv": str(result.combined_library_csv),
+                    "combined_library_md": str(result.combined_library_md),
+                    "combined_library_context_files": [str(p) for p in result.combined_library_context_files],
+                    "review_library_csv": str(result.review_library_csv),
+                    "merged_body_file": str(result.merged_body_file),
+                    "exemplar_files": [str(p) for p in result.exemplar_files],
+                    "library_ops_plan_ids": result.library_ops_plan_ids,
+                    "summary_file": str(result.summary_file),
+                }
+            )
+        except Exception as exc:
+            return _stage4_error_payload("stage4_prepare_introduction_inputs", exc, section=section)
+
+    @mcp.tool()
+    async def stage4_queue_introduction_reviews(
+        section: str,
+        scopus_query: str = "",
+        max_reviews: int = 80,
+        target_collection: str = "",
+    ) -> dict[str, Any]:
+        """Search introduction top reviews and queue Zotero/library-ops sync plans only; watcher performs actual Zotero sync."""
+        try:
+            sec_dir = stage4_root() / section_slug(section)
+            result = queue_stage4_introduction_reviews(
+                sec_dir,
+                scopus_query=scopus_query,
+                max_reviews=max_reviews,
+                target_collection=target_collection or "",
+            )
+            return _mcp_ok(
+                {
+                    "section": section,
+                    "workspace": str(result.workspace),
+                    "query": result.query,
+                    "review_count": result.review_count,
+                    "review_library_csv": str(result.review_library_csv),
+                    "review_library_jsonl": str(result.review_library_jsonl),
+                    "review_library_md": str(result.review_library_md),
+                    "library_ops_plan_ids": result.library_ops_plan_ids,
+                    "summary_file": str(result.summary_file),
+                    "zotero_sync_policy": "queued_for_library_ops_watcher_only",
+                    "next_app_action": "Let watcher auto-sync queued plans, then click 准备引言材料 in the app.",
+                }
+            )
+        except Exception as exc:
+            return _stage4_error_payload("stage4_queue_introduction_reviews", exc, section=section)
+
+    @mcp.tool()
+    async def stage4_select_introduction_exemplars(
+        section: str,
+        selections_json: str = "",
+        dois_csv: str = "",
+        rationale: str = "",
+        selector: str = "AI",
+    ) -> dict[str, Any]:
+        """Record exactly two AI-selected top-review articles whose Introduction sections should be extracted as exemplars."""
+        try:
+            sec_dir = stage4_root() / section_slug(section)
+            result = select_stage4_introduction_exemplars(
+                sec_dir,
+                selections_json=selections_json,
+                dois_csv=dois_csv,
+                rationale=rationale,
+                selector=selector,
+            )
+            return _mcp_ok(
+                {
+                    "section": section,
+                    "workspace": str(result.workspace),
+                    "selected_count": result.selected_count,
+                    "selection_file": str(result.selection_file),
+                    "selected_exemplars": [
+                        {
+                            "ref_id": row.get("ref_id", ""),
+                            "doi": row.get("doi", ""),
+                            "title": row.get("title", ""),
+                            "publication": row.get("publication", ""),
+                            "year": row.get("year", ""),
+                            "reason": row.get("exemplar_selection_reason", ""),
+                            "narrative_function": row.get("exemplar_narrative_function", ""),
+                        }
+                        for row in result.selected_rows
+                    ],
+                    "next_app_action": "After watcher sync, click 准备引言材料; the app will extract Introduction text from these two selected exemplars.",
+                }
+            )
+        except Exception as exc:
+            return _stage4_error_payload("stage4_select_introduction_exemplars", exc, section=section)
 
     @mcp.tool()
     async def stage4_get_queue_summary(section: str) -> dict[str, Any]:

@@ -14,7 +14,7 @@
 
 var ReviewFlowConnector = {
   id: "reviewflow-connector@reviewflow.local",
-  version: "0.2.5",
+  version: "0.2.6",
   menuItems: [],
   lastPlanPath: "",
 
@@ -270,7 +270,9 @@ var ReviewFlowConnector = {
 
   async ensureLibraryOpsItem(libraryID, op, dryRun) {
     try {
-      return await this.findLibraryOpsItem(libraryID, op);
+      const existing = await this.findLibraryOpsItem(libraryID, op);
+      await this.fillMissingLibraryOpsMetadata(existing, op.desired || {}, dryRun);
+      return existing;
     } catch (err) {
       if (op.action !== "ensure_item") throw err;
     }
@@ -288,6 +290,36 @@ var ReviewFlowConnector = {
     }
     if (!dryRun) await item.saveTx();
     return item;
+  },
+
+  async fillMissingLibraryOpsMetadata(item, desired, dryRun) {
+    if (!item || !desired) return false;
+    let changed = false;
+    for (const [field, value] of Object.entries(desired.fields || {})) {
+      const text = this.stringValue(value);
+      if (!text) continue;
+      let current = "";
+      try { current = this.stringValue(item.getField(field)); } catch (_err) {}
+      if (!current) {
+        try {
+          if (!dryRun) item.setField(field, text);
+          changed = true;
+        } catch (_err) {}
+      }
+    }
+    const desiredCreators = Array.isArray(desired.creators) ? desired.creators : [];
+    if (desiredCreators.length) {
+      let currentCreators = [];
+      try { currentCreators = item.getCreators ? item.getCreators() : []; } catch (_err) {}
+      if (!currentCreators || !currentCreators.length) {
+        try {
+          if (!dryRun) item.setCreators(desiredCreators);
+          changed = true;
+        } catch (_err) {}
+      }
+    }
+    if (changed && !dryRun) await item.saveTx();
+    return changed;
   },
 
   tagNames(item) {

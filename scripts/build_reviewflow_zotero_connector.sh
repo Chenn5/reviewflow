@@ -11,7 +11,7 @@ rm -f "$OUT"
 
 (
   cd "$PLUGIN_DIR"
-  zip -qr "$OUT" manifest.json bootstrap.js README.md
+  zip -qr "$OUT" manifest.json bootstrap.js prefs.js README.md
 )
 
 echo "Built: $OUT"

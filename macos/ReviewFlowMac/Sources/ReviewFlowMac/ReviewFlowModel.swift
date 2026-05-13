@@ -37,11 +37,13 @@ struct SectionMaterialSettings: Codable {
     var stage4MinParagraphRefs: String = "4"
     var stage4MCPProfile: String = "local_or_public"
     var stage4OnlinePhase: String = "AB"
+    var stage4IntroQuery: String = ""
+    var stage4IntroMaxReviews: String = "80"
     var stage4TargetCollection: String = ProcessInfo.processInfo.environment["REVIEWFLOW_TARGET_COLLECTION"] ?? ProcessInfo.processInfo.environment["REVIEWFLOW_ZOTERO_COLLECTION"] ?? ""
 
     enum CodingKeys: String, CodingKey {
         case outlinePath, libraryPath, classificationTable, targetSection, sheetName, outDir, maxPapers, batchSize, includeIndirect, outputsDir, mergedAnalysis
-        case stage4OutDir, stage4WorkspaceDir, stage4Topic, stage4Language, stage4MinParagraphRefs, stage4MCPProfile, stage4OnlinePhase, stage4TargetCollection
+        case stage4OutDir, stage4WorkspaceDir, stage4Topic, stage4Language, stage4MinParagraphRefs, stage4MCPProfile, stage4OnlinePhase, stage4IntroQuery, stage4IntroMaxReviews, stage4TargetCollection
     }
 
     init() {}
@@ -67,6 +69,8 @@ struct SectionMaterialSettings: Codable {
         stage4MinParagraphRefs = try c.decodeIfPresent(String.self, forKey: .stage4MinParagraphRefs) ?? defaults.stage4MinParagraphRefs
         stage4MCPProfile = try c.decodeIfPresent(String.self, forKey: .stage4MCPProfile) ?? defaults.stage4MCPProfile
         stage4OnlinePhase = try c.decodeIfPresent(String.self, forKey: .stage4OnlinePhase) ?? defaults.stage4OnlinePhase
+        stage4IntroQuery = try c.decodeIfPresent(String.self, forKey: .stage4IntroQuery) ?? defaults.stage4IntroQuery
+        stage4IntroMaxReviews = try c.decodeIfPresent(String.self, forKey: .stage4IntroMaxReviews) ?? defaults.stage4IntroMaxReviews
         stage4TargetCollection = try c.decodeIfPresent(String.self, forKey: .stage4TargetCollection) ?? defaults.stage4TargetCollection
     }
 }
@@ -884,8 +888,40 @@ STEP06_FULL_RESULT.csv
         return pathJoin(root, stage4SectionSlug(section))
     }
 
+    func stage4IntroductionWorkspaceDir() -> String {
+        pathJoin(stage4RootDir(), stage4SectionSlug("1"))
+    }
+
+    func ensureIntroductionSectionSelected() {
+        material.targetSection = "1"
+        material.stage4WorkspaceDir = stage4IntroductionWorkspaceDir()
+    }
+
     func stage4RootDir() -> String {
         stage4RootForMCP(workspaceRoot: section.projectRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : section.projectRoot)
+    }
+
+    func syncStage4LibraryFromZotero() {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        let outDir = pathJoin(stage4RootDir(), "00_zotero_library_exports")
+        let out = pathJoin(outDir, "zotero_library_synced_\(formatter.string(from: Date())).xlsx")
+        var args = [
+            "stage4-sync-zotero-library",
+            "--out", out
+        ]
+        let collection = material.stage4TargetCollection.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !collection.isEmpty { args.append(contentsOf: ["--collection", collection]) }
+        runReviewFlowCLI(args, label: "同步 Zotero 文献库表格", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            self.material.libraryPath = out
+            self.section.libraryPath = out
+            self.material.sheetName = ""
+            self.appendLog("已将“文献库表格”更新为：\(out)")
+            self.savePersistedSettings(showLog: false)
+            self.openURLFromPath(outDir)
+            self.showAlert(title: "同步完成", message: "已从 Zotero 导出最新文献库表格，并填入“文献库表格”。\n\n\(out)")
+        })
     }
 
     func makeStage4Workspace(allSections: Bool = false) {
@@ -930,6 +966,95 @@ STEP06_FULL_RESULT.csv
             self.material.stage4WorkspaceDir = self.stage4WorkspaceDir()
             self.refreshStage4Progress()
         })
+    }
+
+    func makeStage4IntroductionWorkspace() {
+        if material.outlinePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            material.outlinePath = section.outlinePath
+        }
+        if material.libraryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            material.libraryPath = section.libraryPath
+        }
+        guard !material.outlinePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择 outline 文件。"); return }
+        guard !material.libraryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择文献库 Excel/CSV 文件。"); return }
+        ensureIntroductionSectionSelected()
+        let writingLanguage = material.stage4Language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "English" : material.stage4Language
+        let minParagraphRefs = material.stage4MinParagraphRefs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "5" : material.stage4MinParagraphRefs
+        let mcpProfile = material.stage4MCPProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "local_or_public" : material.stage4MCPProfile
+        var args = [
+            "make-stage4-introduction-workspace",
+            "--outline", material.outlinePath,
+            "--library", material.libraryPath,
+            "--section", material.targetSection,
+            "--outdir", material.stage4OutDir,
+            "--writing-language", writingLanguage,
+            "--min-paragraph-refs", minParagraphRefs,
+            "--mcp-profile", mcpProfile
+        ]
+        let sheet = material.sheetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sheet.isEmpty { args.append(contentsOf: ["--sheet", sheet]) }
+        let topic = material.stage4Topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !topic.isEmpty { args.append(contentsOf: ["--topic", topic]) }
+        let collection = material.stage4TargetCollection.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !collection.isEmpty { args.append(contentsOf: ["--target-collection", collection]) }
+        runReviewFlowCLI(args, label: "生成引言特殊章节工作区", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            self.material.stage4WorkspaceDir = self.stage4WorkspaceDir()
+            self.refreshStage4Progress()
+        })
+    }
+
+    func prepareStage4IntroductionInputs() {
+        ensureIntroductionSectionSelected()
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成引言工作区：\(workspace)")
+            return
+        }
+        var args = [
+            "stage4-prepare-introduction",
+            "--workspace", workspace,
+            "--max-reviews", material.stage4IntroMaxReviews.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "80" : material.stage4IntroMaxReviews
+        ]
+        let query = material.stage4IntroQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty { args.append(contentsOf: ["--query", query]) }
+        let collection = material.stage4TargetCollection.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !collection.isEmpty { args.append(contentsOf: ["--target-collection", collection]) }
+        runReviewFlowCLI(args, label: "准备引言线上输入材料", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            self.openURLFromPath(self.pathJoin(workspace, "01_inputs"))
+            self.loadStage4QueueStatus()
+        })
+    }
+
+    func copyStage4IntroductionPrompt(marker: String, preferredRoute: String? = nil) {
+        ensureIntroductionSectionSelected()
+        copyStage4Prompt(marker: marker, preferredRoute: preferredRoute)
+    }
+
+    func copyStage4IntroductionExemplarReselectPrompt() {
+        copyStage4IntroductionPrompt(marker: "INTRO_EXEMPLAR_RESELECT_MCP_PROMPT")
+    }
+
+    func makeStage4IntroductionOnlinePack() {
+        ensureIntroductionSectionSelected()
+        makeStage4OnlinePack()
+    }
+
+    func chooseAndMergeStage4IntroductionOnlineOutput() {
+        ensureIntroductionSectionSelected()
+        chooseAndMergeStage4OnlineOutput()
+    }
+
+    func refreshStage4IntroductionProgress() {
+        ensureIntroductionSectionSelected()
+        refreshStage4Progress()
+    }
+
+    func refreshStage4IntroductionProgressAndIndex() {
+        ensureIntroductionSectionSelected()
+        refreshStage4ProgressAndIndex()
     }
 
     func refreshStage4Progress() {
@@ -992,8 +1117,13 @@ STEP06_FULL_RESULT.csv
             return
         }
         let phase = material.stage4OnlinePhase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AB" : material.stage4OnlinePhase
+        var args = ["stage4-make-online-pack", "--workspace", workspace, "--phase", phase]
+        let query = material.stage4IntroQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty { args.append(contentsOf: ["--introduction-query", query]) }
+        let maxReviews = material.stage4IntroMaxReviews.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !maxReviews.isEmpty { args.append(contentsOf: ["--max-introduction-reviews", maxReviews]) }
         runReviewFlowCLI(
-            ["stage4-make-online-pack", "--workspace", workspace, "--phase", phase],
+            args,
             label: "生成 Stage4 线上输入包",
             module: "reviewflow.step07.cli",
             afterSuccess: { [weak self] in
@@ -3356,9 +3486,24 @@ STEP06_FULL_RESULT.csv
             if (value.hasPrefix("\"") && value.hasSuffix("\"")) || (value.hasPrefix("'") && value.hasSuffix("'")) {
                 value = String(value.dropFirst().dropLast())
             }
+            value = expandDotenvValue(value)
             if !key.isEmpty { env[key] = value }
         }
         return env
+    }
+
+    private func expandDotenvValue(_ value: String) -> String {
+        var expanded = value
+        let home = NSHomeDirectory()
+        expanded = expanded.replacingOccurrences(of: "${HOME}", with: home)
+        expanded = expanded.replacingOccurrences(of: "$HOME", with: home)
+        if expanded == "~" {
+            return home
+        }
+        if expanded.hasPrefix("~/") {
+            return home + String(expanded.dropFirst())
+        }
+        return expanded
     }
 
     private func shellQuote(_ value: String) -> String {

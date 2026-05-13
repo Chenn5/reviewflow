@@ -15,6 +15,12 @@ from reviewflow.step10.common import clean_text
 
 from .section_pack import section_slug
 from .stage4_workspace import AUDIT_TARGETS, OUTPUT_TARGETS, PLACEHOLDER_MARKER, refresh_stage4_progress
+from .stage4_introduction import (
+    INTRODUCTION_PREP_SUMMARY,
+    build_introduction_online_roundtrip_prompt,
+    is_introduction_manifest,
+    prepare_stage4_introduction_inputs,
+)
 
 ONLINE_ROUNDTRIP_DIR = "07_online_roundtrip"
 ONLINE_OUTPUT_TEMPLATE_DIR = "OUTPUT_PACKAGE_TEMPLATE"
@@ -70,6 +76,10 @@ def make_stage4_online_input_pack(
     *,
     phase: str = DEFAULT_ONLINE_PHASE,
     outdir: str | Path | None = None,
+    prepare_introduction: bool | None = None,
+    introduction_query: str = "",
+    max_introduction_reviews: int = 80,
+    introduction_body_root: str | Path | None = None,
 ) -> Stage4OnlinePackResult:
     """Create a zip package for an online AI that cannot reliably call MCP.
 
@@ -82,6 +92,17 @@ def make_stage4_online_input_pack(
     section = str(manifest.get("section") or ws.name)
     section_title = str(manifest.get("section_title") or "")
     phase_norm = _normalize_phase(phase)
+    if is_introduction_manifest(manifest):
+        prep_summary = ws / INTRODUCTION_PREP_SUMMARY
+        should_prepare = prepare_introduction is True or (prepare_introduction is None and not prep_summary.exists())
+        if should_prepare:
+            prepare_stage4_introduction_inputs(
+                ws,
+                scopus_query=introduction_query,
+                max_reviews=max_introduction_reviews,
+                body_root=introduction_body_root,
+            )
+            manifest = _load_manifest(ws)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     root = Path(outdir).expanduser().resolve() if outdir else ws / ONLINE_ROUNDTRIP_DIR
     pack_dir = root / f"input_{section_slug(section)}_{phase_norm}_{stamp}"
@@ -233,6 +254,8 @@ def build_online_roundtrip_prompt(workspace: str | Path, manifest: dict[str, Any
     language = str(manifest.get("writing_language") or "English")
     min_refs = str(manifest.get("min_paragraph_refs") or "4")
     phase_norm = _normalize_phase(phase)
+    if is_introduction_manifest(manifest):
+        return build_introduction_online_roundtrip_prompt(manifest, phase=phase_norm)
     return f"""# ReviewFlow online AI round-trip prompt — {section} {title}
 
 你正在处理 ReviewFlow Stage4 的单个 section。你现在**不能可靠调用 MCP / Zotero / 本地文件工具**，因此必须采用“线上输入包 → 线上输出包 → 本地合并 → 本地 AI/MCP 证据闭环”的工作方式。

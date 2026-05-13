@@ -21,6 +21,22 @@ online_roundtrip：线上 AI 无 MCP/目录写权限，只生成 output package�
 
 若线上 AI 不能可靠调用 MCP，则使用 section 级线上输入包/输出包往返：UI 生成 `07_online_roundtrip/*.zip`，线上 AI 主要完成 A/B 和 C0 待办，下载后合并回同一个 section workspace；本地 AI/MCP 或本地目录执行再完成全文、补文献入 Zotero、`[ONLINE_SUPP]` 归一化和 C 最终逐段初稿。详见 `docs/stage4_online_offline_roundtrip.md`。
 
+引言写作也属于 Stage4，只是一个特殊 section。它在生成线上输入包前多一个准备动作：通过 Scopus/Elsevier 检索指定顶刊综述（默认上限 80，硬上限 100），为新增或复用综述分配全局 `RE***`，生成 library-ops Zotero 同步计划，然后把**带 `#x.x` / `##x.x` 章节标签的项目文献 + 顶刊综述条目**去重合并为 `01_inputs/INTRO_combined_library.csv/jsonl/md`，并额外生成 `INTRO_combined_library_part_*.md` 分批上下文文件（约 100 篇/文件，包含摘要和章节标签）。线上 AI 的引言文献匹配必须以这些分批上下文为主清单；`INTRO_review_library.*` 只是新增综述审计视图。准备动作还会抽取两篇最相关综述的引言范文（抽取失败则登记本地 TODO）并把所有已完成正文 section 合并为 `INTRO_merged_body_sections.md`。
+
+推荐让本地 AI 介入检索和入队决策：引言工作区会生成 `02_ai_prompts/SECTION_1_INTRO_REVIEW_QUEUE_MCP_PROMPT.md`，app 中对应按钮是 `复制引言综述入队提示词`。AI 读取大纲、已有文献和正文合并稿后，生成 `FINAL_SCOPUS_QUERY`，然后调用 `stage4_queue_introduction_reviews` 执行 Scopus 检索、RE 分配和 library-ops plan 生成。AI 不执行 Zotero apply，不直接同步 Zotero；watcher 负责自动同步队列。后续 `INTRO_combined_library.*`、范文引言和正文合并稿仍由 app 的 `准备引言材料` 按钮完成。若 MCP 不可用，AI 只输出 query；用户再把 query 填入 app 的 `引言 Scopus 检索式，可留空` 并点击 `准备引言材料`。
+
+```bash
+reviewflow-step07 make-stage4-introduction-workspace \
+  --outline inputs/outline.txt \
+  --library inputs/library_tagged.xlsx \
+  --section 1 \
+  --outdir runs/stage4_sections
+
+reviewflow-step07 stage4-prepare-introduction \
+  --workspace runs/stage4_sections/1 \
+  --max-reviews 80
+```
+
 
 ## 本次优化后的强制边界
 

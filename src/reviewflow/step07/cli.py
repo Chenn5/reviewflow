@@ -6,6 +6,8 @@ from .merge_validate import merge_section_outputs, validate_section_analysis
 from .section_pack import build_section_index, make_all_section_packs, make_section_pack
 from .stage4_workspace import build_stage4_index, make_all_stage4_workspaces, make_stage4_workspace, refresh_stage4_progress, register_stage4_manual_fulltext_pdf, register_stage4_manual_supplement_sync
 from .stage4_online_roundtrip import make_stage4_online_input_pack, merge_stage4_online_output
+from .stage4_introduction import make_stage4_introduction_workspace, prepare_stage4_introduction_inputs, queue_stage4_introduction_reviews
+from reviewflow.zotero.library_export import export_zotero_library_table
 from reviewflow.elsevier.client import ElsevierClient, write_json
 
 
@@ -58,6 +60,19 @@ def main() -> None:
     sw.add_argument("--mcp-profile", default="local_or_public")
     sw.add_argument("--target-collection", default=None)
 
+    iw = sub.add_parser("make-stage4-introduction-workspace", help="Generate a Stage 4 special-section workspace for introduction drafting.")
+    iw.add_argument("--outline", required=True)
+    iw.add_argument("--library", required=True)
+    iw.add_argument("--outdir", required=True, help="Root output directory, e.g. runs/stage4_sections")
+    iw.add_argument("--section", default="1", help="Introduction section code. Default: 1")
+    iw.add_argument("--section-title", default="Introduction")
+    iw.add_argument("--sheet", default=None)
+    iw.add_argument("--topic", default=None)
+    iw.add_argument("--writing-language", default="English")
+    iw.add_argument("--min-paragraph-refs", type=int, default=5)
+    iw.add_argument("--mcp-profile", default="local_or_public")
+    iw.add_argument("--target-collection", default=None)
+
     sp = sub.add_parser("stage4-progress", help="Refresh progress status for one Stage 4 section workspace.")
     sp.add_argument("--workspace", required=True)
 
@@ -94,6 +109,33 @@ def main() -> None:
     op.add_argument("--workspace", required=True, help="Stage4 section workspace, e.g. runs/stage4_sections/2.1")
     op.add_argument("--phase", default="AB", help="A, B, AB, C0, C, or PARAGRAPH. Recommended default: AB.")
     op.add_argument("--outdir", default=None, help="Optional output directory. Default: <workspace>/07_online_roundtrip")
+    op.add_argument("--skip-introduction-prep", action="store_true", help="For introduction workspaces, do not auto-refresh missing Scopus/review-library prep files.")
+    op.add_argument("--refresh-introduction-prep", action="store_true", help="For introduction workspaces, force Scopus/review-library prep before packaging.")
+    op.add_argument("--introduction-query", default="", help="Optional Scopus query override for introduction prep.")
+    op.add_argument("--max-introduction-reviews", type=int, default=80, help="Maximum top-review records to retrieve for introduction prep; capped at 100.")
+    op.add_argument("--introduction-body-root", default=None, help="Optional Stage4 body-section root to merge. Default: sibling directory of the introduction workspace.")
+
+    ip = sub.add_parser("stage4-prepare-introduction", help="Prepare introduction online-pack inputs: merged full library, top-review corpus, exemplar intros, and merged body draft.")
+    ip.add_argument("--workspace", required=True)
+    ip.add_argument("--query", default="", help="Optional Scopus query override.")
+    ip.add_argument("--max-reviews", type=int, default=80)
+    ip.add_argument("--body-root", default=None)
+    ip.add_argument("--target-collection", default=None)
+    ip.add_argument("--no-fetch-exemplar-fulltext", action="store_true")
+
+    iq = sub.add_parser("stage4-queue-introduction-reviews", help="Search introduction top reviews and queue Zotero/library-ops sync plans only.")
+    iq.add_argument("--workspace", required=True)
+    iq.add_argument("--query", default="", help="Optional AI-generated Scopus query.")
+    iq.add_argument("--max-reviews", type=int, default=80)
+    iq.add_argument("--target-collection", default=None)
+
+    zl = sub.add_parser("stage4-sync-zotero-library", help="Rebuild Zotero metadata index and export a current Step07/Stage4 library table.")
+    zl.add_argument("--out", required=True, help="Output .xlsx or .csv path for the refreshed library table.")
+    zl.add_argument("--collection", default="", help="Optional Zotero collection key or name to limit the export.")
+    zl.add_argument("--source", default="auto", choices=["auto", "web_api", "local_api"], help="Zotero source used to rebuild the local metadata index.")
+    zl.add_argument("--include-untagged", action="store_true", help="Include Zotero items without a bare RExxx tag. Not recommended for Stage4 writing.")
+    zl.add_argument("--allow-duplicate-ref-ids", action="store_true", help="Write the table even if multiple Zotero items carry the same bare RExxx tag.")
+    zl.add_argument("--index-path", default=None)
 
     om = sub.add_parser("stage4-merge-online-output", help="Merge an online AI returned zip/folder into a Stage4 section workspace.")
     om.add_argument("--workspace", required=True, help="Stage4 section workspace, e.g. runs/stage4_sections/2.1")
@@ -161,6 +203,25 @@ def main() -> None:
             print(f"Manifest: {r.manifest_file}")
             print(f"Selected/candidate/omitted: {r.selected_count}/{r.candidate_count}/{r.omitted_count}")
 
+    elif args.cmd == "make-stage4-introduction-workspace":
+        r = make_stage4_introduction_workspace(
+            args.outline,
+            args.library,
+            args.outdir,
+            section=args.section,
+            section_title=args.section_title,
+            sheet=args.sheet,
+            topic=args.topic,
+            writing_language=args.writing_language,
+            min_paragraph_refs=args.min_paragraph_refs,
+            mcp_profile=args.mcp_profile,
+            target_collection=args.target_collection,
+        )
+        print(f"Stage 4 introduction workspace written to: {r.section_dir}")
+        print(f"AI master prompt: {r.master_prompt_file}")
+        print(f"Manifest: {r.manifest_file}")
+        print("Next: run stage4-prepare-introduction or stage4-make-online-pack, which auto-prepares if needed.")
+
     elif args.cmd == "stage4-progress":
         progress = refresh_stage4_progress(args.workspace)
         print(f"Stage 4 progress: {progress.get('overall_status')}")
@@ -211,11 +272,71 @@ def main() -> None:
         print(f"Stage 4 section index written to: {out}")
 
     elif args.cmd == "stage4-make-online-pack":
-        result = make_stage4_online_input_pack(args.workspace, phase=args.phase, outdir=args.outdir)
+        prep_flag = False if args.skip_introduction_prep else (True if args.refresh_introduction_prep else None)
+        result = make_stage4_online_input_pack(
+            args.workspace,
+            phase=args.phase,
+            outdir=args.outdir,
+            prepare_introduction=prep_flag,
+            introduction_query=args.introduction_query,
+            max_introduction_reviews=args.max_introduction_reviews,
+            introduction_body_root=args.introduction_body_root,
+        )
         print(f"Online AI input pack written to: {result.zip_file}")
         print(f"Unzipped pack dir: {result.pack_dir}")
         print(f"Prompt: {result.prompt_file}")
         print(f"Output template: {result.output_template_dir}")
+
+    elif args.cmd == "stage4-prepare-introduction":
+        result = prepare_stage4_introduction_inputs(
+            args.workspace,
+            scopus_query=args.query,
+            max_reviews=args.max_reviews,
+            body_root=args.body_root,
+            target_collection=args.target_collection,
+            fetch_exemplar_fulltext=not args.no_fetch_exemplar_fulltext,
+        )
+        print(f"Introduction prep complete: {result.review_count} review records")
+        print(f"Combined library: {result.combined_library_csv}")
+        print(f"Combined library index: {result.combined_library_md}")
+        for p in result.combined_library_context_files:
+            print(f"Combined library context: {p}")
+        print(f"Review-only library: {result.review_library_csv}")
+        print(f"Merged body: {result.merged_body_file}")
+        for p in result.exemplar_files:
+            print(f"Exemplar introduction: {p}")
+        print(f"Library-ops plans queued: {len(result.library_ops_plan_ids)}")
+        print(f"Summary: {result.summary_file}")
+
+    elif args.cmd == "stage4-queue-introduction-reviews":
+        result = queue_stage4_introduction_reviews(
+            args.workspace,
+            scopus_query=args.query,
+            max_reviews=args.max_reviews,
+            target_collection=args.target_collection,
+        )
+        print(f"Introduction review queue complete: {result.review_count} review records")
+        print(f"Review-only library: {result.review_library_csv}")
+        print(f"Library-ops plans queued for watcher: {len(result.library_ops_plan_ids)}")
+        for plan_id in result.library_ops_plan_ids:
+            print(f"- plan: {plan_id}")
+        print(f"Summary: {result.summary_file}")
+
+    elif args.cmd == "stage4-sync-zotero-library":
+        result = export_zotero_library_table(
+            args.out,
+            collection=args.collection,
+            source=args.source,
+            require_re_tag=not args.include_untagged,
+            fail_on_duplicate_ref_ids=not args.allow_duplicate_ref_ids,
+            index_path=args.index_path,
+        )
+        print(f"Zotero library table exported: {result.output_file}")
+        print(f"Rows: {result.row_count}")
+        print(f"Skipped without RE tag: {result.skipped_without_re_tag}")
+        print(f"Report: {result.report_file}")
+        if result.index_status:
+            print(f"Index source: {result.index_status.get('source')} · indexed items: {result.index_status.get('indexed_items')}")
 
     elif args.cmd == "stage4-merge-online-output":
         result = merge_stage4_online_output(args.workspace, args.input)
