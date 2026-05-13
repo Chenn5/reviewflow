@@ -31,3 +31,12 @@
 2. `merge-ai`：合并 GPT Pro 批次输出；
 3. `validate-ai`：检查章节号、编号、ZoteroKey；
 4. `sync-zotero`：将 AI 分类表写入 Zotero 标签和笔记。
+
+Step 10 / 事实核查与语言精修实现位于 `src/reviewflow/stage5`，并通过 `reviewflow-step10` 兼容入口暴露：
+
+1. `make-stage5-workspace`：在单个 Stage4 section 下创建 `10_factcheck_polish/`，生成本地 AI 可复制执行的事实核查/精修提示词；
+2. `stage5-make-online-pack`：生成 section 级线上输入包，结构与 07-09 的线上往返包一致；
+3. `stage5-merge-online-output`：把线上 AI 返回的输出包合并回本地 `10_factcheck_polish/`；
+4. `stage5-progress`：刷新 fact-check rows、claim issues、revision decisions 和 polished draft 状态。
+
+Step 10 以 section/paragraph 为最小核查单位；整篇合并后只做术语、重复、前后逻辑和引用格式的一致性扫尾。

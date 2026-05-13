@@ -144,6 +144,8 @@ struct StepDetailView: View {
                     SectionClassificationView()
                 } else if step.id == "07" {
                     SectionMaterialsView()
+                } else if step.id == "10" {
+                    FactCheckPolishView()
                 } else {
                     StepOverviewView(step: step)
                 }
@@ -1566,6 +1568,94 @@ struct Stage4TodoRow: View {
         case .onlineTodo: return "arrow.down.doc"
         case .evidenceGap: return "exclamationmark.bubble"
         case .zoteroWriteback: return "tray.and.arrow.down"
+        }
+    }
+}
+
+struct FactCheckPolishView: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        AppAlignedPage {
+            AppPanel("当前 Step10 section 工作区") {
+                DerivedPathRow(title: "Stage4 section", path: model.stage4WorkspaceDir()) {
+                    model.openURLFromPath(model.stage4WorkspaceDir())
+                }
+                DerivedPathRow(title: "Step10 工作区", path: model.stage5Dir()) {
+                    model.openURLFromPath(model.stage5Dir())
+                }
+                TextField("目标期刊/风格标签", text: $model.stage5.targetJournal)
+                PathField(title: "范文/风格样例，可留空", path: $model.stage5.styleExamplesPath, mode: .openFile(["md", "txt"]))
+                Text("Step10 以 section/paragraph 为单位：先逐句事实核查，再语言精修。整篇合并后只做术语、重复、前后逻辑和引用格式扫尾。")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            AppPanel("本地 AI 路线") {
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "本地") {
+                        OrderedActionButton(order: "1", title: "生成工作区", isDefault: true) { model.makeStage5Workspace() }
+                        ActionArrow()
+                        OrderedActionButton(order: "2", title: "复制本地AI提示词") { model.copyStage5LocalPrompt() }
+                        ActionArrow()
+                        OrderedActionButton(order: "3", title: "刷新进度") { model.refreshStage5Progress() }
+                        Spacer()
+                        InlineRunIndicator(isRunning: model.isRunning)
+                    }
+                    AuxiliaryActions {
+                        Button("打开 prompts") { model.openURLFromPath(model.stage5Dir() + "/02_ai_prompts") }
+                        Button("打开 fact-check") { model.openURLFromPath(model.stage5Dir() + "/03_outputs/fact_checks/section_fact_check.csv") }
+                        Button("打开精修稿") { model.openURLFromPath(model.stage5Dir() + "/03_outputs/revised_sections/section_polished.md") }
+                        Button("打开 audit") { model.openURLFromPath(model.stage5Dir() + "/05_audit") }
+                    }
+                }
+            }
+            AppPanel("线上/本地往返路线") {
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "线上") {
+                        OrderedActionButton(order: "1", title: "线上输入包", isDefault: true) { model.makeStage5OnlinePack() }
+                        ActionArrow()
+                        OrderedActionButton(order: "2", title: "合并输出包") { model.chooseAndMergeStage5OnlineOutput() }
+                        ActionArrow()
+                        OrderedActionButton(order: "3", title: "刷新进度") { model.refreshStage5Progress() }
+                    }
+                    AuxiliaryActions {
+                        Button("打开线上往返目录") { model.openURLFromPath(model.stage5Dir() + "/07_online_roundtrip") }
+                        Button("打开输出目录") { model.openURLFromPath(model.stage5Dir() + "/03_outputs") }
+                        Button("打开本地待办") { model.openURLFromPath(model.stage5Dir() + "/05_audit/LOCAL_AI_TODO.md") }
+                    }
+                    Text("线上 AI 返回的 fact-check / polish 输出只合并到 10_factcheck_polish/，不会自动覆盖 Stage4 的 09_section_draft.md。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            AppPanel("Step10 进度") {
+                HStack {
+                    Button("刷新 Step10 进度") { model.refreshStage5Progress() }
+                    Button("打开 revision report") { model.openURLFromPath(model.stage5Dir() + "/03_outputs/revision_report.md") }
+                    Button("打开人工清单") { model.openURLFromPath(model.stage5Dir() + "/05_audit/human_review_checklist.md") }
+                }
+                Text(model.stage5Status)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+            AppPanel("输出文件") {
+                FileListView(items: [
+                    "10_factcheck_polish/02_ai_prompts/*LOCAL_FACTCHECK_POLISH_PROMPT.md",
+                    "10_factcheck_polish/07_online_roundtrip/*.zip",
+                    "10_factcheck_polish/03_outputs/fact_checks/section_fact_check.csv",
+                    "10_factcheck_polish/03_outputs/fact_checks/FACT_CHECK_SUMMARY.md",
+                    "10_factcheck_polish/03_outputs/revised_sections/section_polished.md",
+                    "10_factcheck_polish/05_audit/claim_issue_register.csv",
+                    "10_factcheck_polish/05_audit/revision_decision_register.csv",
+                    "10_factcheck_polish/05_audit/style_issue_register.csv"
+                ])
+            }
+        }
+        .onAppear {
+            model.loadStage5Status()
         }
     }
 }

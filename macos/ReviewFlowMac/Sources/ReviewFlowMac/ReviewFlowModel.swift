@@ -71,6 +71,11 @@ struct SectionMaterialSettings: Codable {
     }
 }
 
+struct Stage5PolishSettings: Codable {
+    var targetJournal: String = ""
+    var styleExamplesPath: String = ""
+}
+
 struct MCPSettings: Codable {
     var localEnabled: Bool = true
     var remoteEnabled: Bool = false
@@ -326,6 +331,7 @@ struct PersistedReviewFlowSettings: Codable {
     var showInspector: Bool
     var section: SectionClassificationSettings
     var material: SectionMaterialSettings
+    var stage5: Stage5PolishSettings
     var mcp: MCPSettings
     var zoteroWeb: ZoteroWebAPISettings
     var watcher: LibraryOpsWatcherSettings
@@ -333,7 +339,7 @@ struct PersistedReviewFlowSettings: Codable {
     var projectSync: RemoteProjectSyncSettings
 
     enum CodingKeys: String, CodingKey {
-        case selectedStepID, showInspector, section, material, mcp, zoteroWeb, watcher, fulltext, projectSync
+        case selectedStepID, showInspector, section, material, stage5, mcp, zoteroWeb, watcher, fulltext, projectSync
     }
 
     init(
@@ -341,6 +347,7 @@ struct PersistedReviewFlowSettings: Codable {
         showInspector: Bool,
         section: SectionClassificationSettings,
         material: SectionMaterialSettings,
+        stage5: Stage5PolishSettings,
         mcp: MCPSettings,
         zoteroWeb: ZoteroWebAPISettings,
         watcher: LibraryOpsWatcherSettings,
@@ -351,6 +358,7 @@ struct PersistedReviewFlowSettings: Codable {
         self.showInspector = showInspector
         self.section = section
         self.material = material
+        self.stage5 = stage5
         self.mcp = mcp
         self.zoteroWeb = zoteroWeb
         self.watcher = watcher
@@ -364,6 +372,7 @@ struct PersistedReviewFlowSettings: Codable {
             showInspector: true,
             section: SectionClassificationSettings(),
             material: SectionMaterialSettings(),
+            stage5: Stage5PolishSettings(),
             mcp: MCPSettings(),
             zoteroWeb: ZoteroWebAPISettings(),
             watcher: LibraryOpsWatcherSettings(),
@@ -375,6 +384,7 @@ struct PersistedReviewFlowSettings: Codable {
         showInspector = try c.decodeIfPresent(Bool.self, forKey: .showInspector) ?? defaults.showInspector
         section = try c.decodeIfPresent(SectionClassificationSettings.self, forKey: .section) ?? defaults.section
         material = try c.decodeIfPresent(SectionMaterialSettings.self, forKey: .material) ?? defaults.material
+        stage5 = try c.decodeIfPresent(Stage5PolishSettings.self, forKey: .stage5) ?? defaults.stage5
         mcp = try c.decodeIfPresent(MCPSettings.self, forKey: .mcp) ?? defaults.mcp
         zoteroWeb = try c.decodeIfPresent(ZoteroWebAPISettings.self, forKey: .zoteroWeb) ?? defaults.zoteroWeb
         watcher = try c.decodeIfPresent(LibraryOpsWatcherSettings.self, forKey: .watcher) ?? defaults.watcher
@@ -389,6 +399,7 @@ final class ReviewFlowModel: ObservableObject {
     @Published var selectedStepID: String? = "07"
     @Published var section = SectionClassificationSettings()
     @Published var material = SectionMaterialSettings()
+    @Published var stage5 = Stage5PolishSettings()
     @Published var mcp = MCPSettings()
     @Published var zoteroWeb = ZoteroWebAPISettings()
     @Published var watcher = LibraryOpsWatcherSettings()
@@ -405,6 +416,7 @@ final class ReviewFlowModel: ObservableObject {
     @Published var stage4DashboardStatus: String = "Dashboard：请点击刷新本节进度。"
     @Published var stage4EvidenceClosureStatus: String = "证据闭环：请先刷新本节进度。"
     @Published var stage4EvidenceTodos: [Stage4EvidenceTodo] = []
+    @Published var stage5Status: String = "Step10：请先生成或刷新事实核查/精修工作区。"
     @Published var stage4ShowOpenTodosOnly: Bool = true {
         didSet {
             guard oldValue != stage4ShowOpenTodosOnly else { return }
@@ -504,6 +516,7 @@ final class ReviewFlowModel: ObservableObject {
             showInspector: showInspector,
             section: section,
             material: material,
+            stage5: stage5,
             mcp: mcp,
             zoteroWeb: zoteroWeb,
             watcher: watcher,
@@ -531,6 +544,7 @@ final class ReviewFlowModel: ObservableObject {
             showInspector = payload.showInspector
             section = payload.section
             material = payload.material
+            stage5 = payload.stage5
             mcp = payload.mcp
             zoteroWeb = payload.zoteroWeb
             watcher = payload.watcher
@@ -1026,6 +1040,145 @@ STEP06_FULL_RESULT.csv
                 self?.refreshStage4Progress()
             }
         )
+    }
+
+    func stage5Dir() -> String {
+        pathJoin(stage4WorkspaceDir(), "10_factcheck_polish")
+    }
+
+    func makeStage5Workspace() {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成当前 Stage4 section 工作区：\(workspace)")
+            return
+        }
+        var args = ["make-stage5-workspace", "--workspace", workspace]
+        let journal = stage5.targetJournal.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !journal.isEmpty { args.append(contentsOf: ["--target-journal", journal]) }
+        let style = stage5.styleExamplesPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !style.isEmpty { args.append(contentsOf: ["--style-examples", style]) }
+        let language = material.stage4Language.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !language.isEmpty { args.append(contentsOf: ["--writing-language", language]) }
+        runReviewFlowCLI(args, label: "生成 Step10 事实核查/精修工作区", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+            self?.loadStage5Status()
+        })
+    }
+
+    func refreshStage5Progress() {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成当前 Stage4 section 工作区：\(workspace)")
+            return
+        }
+        runReviewFlowCLI(["stage5-progress", "--workspace", workspace], label: "刷新 Step10 事实核查/精修进度", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+            self?.loadStage5Status()
+        })
+    }
+
+    func makeStage5OnlinePack() {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成当前 Stage4 section 工作区：\(workspace)")
+            return
+        }
+        var args = ["stage5-make-online-pack", "--workspace", workspace]
+        let journal = stage5.targetJournal.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !journal.isEmpty { args.append(contentsOf: ["--target-journal", journal]) }
+        let style = stage5.styleExamplesPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !style.isEmpty { args.append(contentsOf: ["--style-examples", style]) }
+        let language = material.stage4Language.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !language.isEmpty { args.append(contentsOf: ["--writing-language", language]) }
+        runReviewFlowCLI(args, label: "生成 Step10 线上输入包", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            self.openURLFromPath(self.pathJoin(self.stage5Dir(), "07_online_roundtrip"))
+            self.loadStage5Status()
+        })
+    }
+
+    func chooseAndMergeStage5OnlineOutput() {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成当前 Stage4 section 工作区：\(workspace)")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "选择 Step10 线上 AI 返回的输出包 zip 或输出目录"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        mergeStage5OnlineOutput(url.path)
+    }
+
+    func mergeStage5OnlineOutput(_ input: String) {
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成当前 Stage4 section 工作区：\(workspace)")
+            return
+        }
+        guard FileManager.default.fileExists(atPath: absolutePath(input)) else {
+            appendLog("ERROR: 找不到 Step10 线上输出包：\(input)")
+            return
+        }
+        runReviewFlowCLI(
+            ["stage5-merge-online-output", "--workspace", workspace, "--input", input],
+            label: "合并 Step10 线上输出包",
+            module: "reviewflow.step10.cli",
+            afterSuccess: { [weak self] in self?.loadStage5Status() }
+        )
+    }
+
+    func copyStage5LocalPrompt() {
+        let path = stage5LocalPromptPath()
+        guard FileManager.default.fileExists(atPath: absolutePath(path)) else {
+            appendLog("ERROR: 未找到 Step10 本地 AI 提示词，请先生成工作区：\(path)")
+            return
+        }
+        let text = (try? String(contentsOfFile: absolutePath(path), encoding: .utf8)) ?? ""
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: Step10 本地 AI 提示词为空：\(path)")
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        appendLog("Step10 本地 AI 提示词已复制到剪贴板：\(path)")
+    }
+
+    func stage5LocalPromptPath() -> String {
+        let promptDir = absolutePath(pathJoin(stage5Dir(), "02_ai_prompts"))
+        if let urls = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: promptDir), includingPropertiesForKeys: nil) {
+            if let hit = urls.first(where: { $0.lastPathComponent.hasSuffix("LOCAL_FACTCHECK_POLISH_PROMPT.md") }) {
+                return hit.path
+            }
+        }
+        return pathJoin(pathJoin(stage5Dir(), "02_ai_prompts"), "LOCAL_FACTCHECK_POLISH_PROMPT.md")
+    }
+
+    func loadStage5Status() {
+        let progressPath = absolutePath(pathJoin(stage5Dir(), "stage5_progress.json"))
+        guard
+            let data = FileManager.default.contents(atPath: progressPath),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            stage5Status = "Step10：尚未创建或刷新 10_factcheck_polish/。"
+            return
+        }
+        let outputs = obj["outputs"] as? [String: Any] ?? [:]
+        let outputText = outputs.keys.sorted().map { "\($0)=\(outputs[$0] ?? "")" }.joined(separator: "；")
+        let next = (obj["next_actions"] as? [String])?.first ?? ""
+        stage5Status = [
+            "Step10 状态：\(obj["overall_status"] as? String ?? "")",
+            "paragraphs=\(obj["paragraph_count"] ?? 0)；fact-check rows=\(obj["fact_check_rows"] ?? 0)；problem rows=\(obj["problem_fact_check_rows"] ?? 0)",
+            "open claim issues=\(obj["open_claim_issues"] ?? 0)；open revision decisions=\(obj["open_revision_decisions"] ?? 0)；open style issues=\(obj["open_style_issues"] ?? 0)",
+            outputText.isEmpty ? "" : "outputs: \(outputText)",
+            next.isEmpty ? "" : "下一步：\(next)"
+        ].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     func loadStage4QueueStatus() {

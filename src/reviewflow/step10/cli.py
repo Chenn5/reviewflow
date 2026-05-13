@@ -7,6 +7,7 @@ from pathlib import Path
 from reviewflow.zotero.local_api import test_local_api, write_status_report
 from reviewflow.zotero.update_plan import make_update_plan
 from reviewflow.zotero.local_sync import make_local_write_bundle
+from reviewflow.stage5.cli import add_stage5_subparsers, handle_stage5_args
 
 from .merge_validate import merge_ai_outputs, validate_ai_table
 from .promptpack import make_promptpack
@@ -70,7 +71,11 @@ def main() -> None:
     s.add_argument("--local-api-base-url", default="http://localhost:23119/api")
     s.add_argument("--skip-success-report", default="", help="Existing Web API sync report CSV. Rows already marked synced are skipped; error/missing rows still run.")
 
+    add_stage5_subparsers(sub)
+
     args = parser.parse_args()
+    if handle_stage5_args(args):
+        return
     if args.cmd == "make-promptpack":
         out = make_promptpack(args.outline, args.library, args.outdir, sheet=args.sheet, batch_size=args.batch_size, topic=args.topic, single_upload=args.single_upload, fallback_batches=not args.no_fallback_batches)
         print(f"Promptpack written to: {out}")

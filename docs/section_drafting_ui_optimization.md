@@ -5,7 +5,8 @@
 ```text
 01–06 = 整体文献库准备
 07-09 = 具体 section 初稿写作
-10 以后 = 事实核查、精修、投稿准备
+10 = 事实核查、语言精修
+11 以后 = 引言/结论/摘要/配图、投稿准备
 ```
 
 因此左侧工作流不再把 07、08、09 拆成三个主步骤，而是归并为：
@@ -29,6 +30,31 @@ Research MCP 暴露 `stage4_*` 文件工具后，本地 AI 和远程 AI 都可�
 ## 线上 AI 无 MCP 往返包
 
 UI 现在支持在当前 section 工作区中生成线上输入包，并把线上 AI 返回的输出包合并回本地。线上 AI 推荐承担 A 文献分析和 B 段落大纲；C 逐段最终写作默认交给本地 AI，因为 C 通常需要 PDF/全文和 Zotero 证据闭环。线上新增文献用 `[ONLINE_SUPP:*]` 标记，合并后由本地 AI/MCP 在 Step 8 检索同步到 Zotero，并写入 `AI章节分类记录`；Step 8 只闭合证据，不写 C 正文。Step 9 才写 C 逐段初稿。待本地处理事项集中在 `05_audit/online_todo_register.csv` 和 `05_audit/LOCAL_AI_TODO.md`。ScienceDirect/Elsevier 全文必须先走 MCP/API，失败后才允许浏览器或人工补充。
+
+## Step 10：section 级事实核查与语言精修
+
+Step 10 不把所有 section 先合并再核查，而是接在每个 Stage4 section workspace 后面运行：
+
+```text
+runs/stage4_sections/x.x/10_factcheck_polish/
+```
+
+本地 AI 路线：
+
+```bash
+reviewflow-step10 make-stage5-workspace --workspace runs/stage4_sections/2.1
+```
+
+生成 `10_factcheck_polish/02_ai_prompts/*LOCAL_FACTCHECK_POLISH_PROMPT.md`，用户可复制给本地 AI 执行。AI 先逐句写 `section_fact_check.csv`，再写 claim issue、revision decision、style issue 和精修稿。
+
+线上/本地往返路线：
+
+```bash
+reviewflow-step10 stage5-make-online-pack --workspace runs/stage4_sections/2.1
+reviewflow-step10 stage5-merge-online-output --workspace runs/stage4_sections/2.1 --input <online-returned.zip>
+```
+
+线上包包含 section draft、Pxx 段落、A/B 输出、Step8 证据闭环报告和 target style examples。线上 AI 返回的内容只合并到 `10_factcheck_polish/`，不会自动覆盖 Stage4 初稿。所有 section 都完成后，再进入整篇合并后的术语统一、重复检查和全局逻辑扫尾。
 
 ## Python Tk GUI
 

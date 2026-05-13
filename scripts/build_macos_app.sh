@@ -63,6 +63,7 @@ EOF
   done <<'EOF'
 reviewflow-step06 reviewflow.step10.cli
 reviewflow-step10 reviewflow.step10.cli
+reviewflow-stage5 reviewflow.stage5.cli
 reviewflow-step07 reviewflow.step07.cli
 reviewflow-gui reviewflow.gui.app
 reviewflow-elsevier reviewflow.elsevier.cli
