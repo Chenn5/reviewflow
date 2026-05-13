@@ -21,18 +21,18 @@ class Stage5FactcheckPolishTests(unittest.TestCase):
             self.assertTrue(result.local_prompt_file.exists())
             self.assertTrue(result.online_prompt_file.exists())
             self.assertTrue((result.stage5_dir / "03_outputs" / "fact_checks" / "section_fact_check.csv").exists())
+            self.assertTrue((result.stage5_dir / "03_outputs" / "fact_checks" / "section_factchecked_for_polish.md").exists())
             self.assertEqual(result.paragraph_count, 2)
-            self.assertEqual(progress["overall_status"], "ready_for_factcheck")
+            self.assertEqual(progress["overall_status"], "ready_for_local_factcheck")
             self.assertIn("事实核查", result.local_prompt_file.read_text(encoding="utf-8"))
+            self.assertIn("language polish only", result.online_prompt_file.read_text(encoding="utf-8"))
 
     def test_online_pack_can_be_merged_into_stage5_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ws = _make_stage4_workspace(root)
-            pack = make_stage5_online_input_pack(ws, target_journal="Joule")
-            returned = root / "returned_output"
-            _copy_output_template(pack.output_template_dir, returned)
-            fact_csv = returned / "03_outputs" / "fact_checks" / "section_fact_check.csv"
+            result = make_stage5_workspace(ws, target_journal="Joule")
+            fact_csv = result.stage5_dir / "03_outputs" / "fact_checks" / "section_fact_check.csv"
             with fact_csv.open("w", encoding="utf-8-sig", newline="") as f:
                 writer = csv.DictWriter(f, fieldnames=FACT_CHECK_HEADERS)
                 writer.writeheader()
@@ -52,6 +52,17 @@ class Stage5FactcheckPolishTests(unittest.TestCase):
                         "status": "resolved",
                     }
                 )
+            (result.stage5_dir / "03_outputs" / "fact_checks" / "section_factchecked_for_polish.md").write_text(
+                "# Fact-checked section\n\nInterfaces improve cycling stability in the reported system [RE001].\n",
+                encoding="utf-8",
+            )
+            progress = refresh_stage5_progress(ws)
+            self.assertEqual(progress["overall_status"], "local_factcheck_done_ready_for_online_polish")
+
+            pack = make_stage5_online_input_pack(ws, target_journal="Joule")
+            self.assertTrue((pack.pack_dir / "stage5_context" / "03_outputs" / "fact_checks" / "section_factchecked_for_polish.md").exists())
+            returned = root / "returned_output"
+            _copy_output_template(pack.output_template_dir, returned)
             polished = returned / "03_outputs" / "revised_sections" / "section_polished.md"
             polished.parent.mkdir(parents=True, exist_ok=True)
             polished.write_text("# Polished section\n\nInterfaces improved cycling stability in the reported system [RE001].\n", encoding="utf-8")
@@ -61,6 +72,7 @@ class Stage5FactcheckPolishTests(unittest.TestCase):
 
             self.assertEqual(len(rows), 1)
             self.assertIn("03_outputs/revised_sections/section_polished.md", merge.copied_markdown_outputs)
+            self.assertNotIn("03_outputs/fact_checks/section_fact_check.csv", merge.merged_csv_outputs)
             self.assertEqual(merge.progress["overall_status"], "section_stage5_ready_for_human_final_read")
 
 

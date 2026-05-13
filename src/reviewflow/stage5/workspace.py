@@ -19,6 +19,7 @@ PLACEHOLDER_MARKER = "等待 AI 输出"
 OUTPUT_TARGETS = {
     "section_fact_check": "03_outputs/fact_checks/section_fact_check.csv",
     "fact_check_summary": "03_outputs/fact_checks/FACT_CHECK_SUMMARY.md",
+    "fact_checked_section": "03_outputs/fact_checks/section_factchecked_for_polish.md",
     "polished_section": "03_outputs/revised_sections/section_polished.md",
     "revision_report": "03_outputs/revision_report.md",
 }
@@ -33,8 +34,8 @@ AUDIT_TARGETS = {
 }
 
 PROMPT_TARGETS = {
-    "local_execution": "02_ai_prompts/{prefix}_10_LOCAL_FACTCHECK_POLISH_PROMPT.md",
-    "online_roundtrip": "02_ai_prompts/{prefix}_10_ONLINE_ROUNDTRIP_PROMPT.md",
+    "local_execution": "02_ai_prompts/{prefix}_10_LOCAL_FACTCHECK_PROMPT.md",
+    "online_roundtrip": "02_ai_prompts/{prefix}_10_ONLINE_POLISH_PROMPT.md",
 }
 
 FACT_CHECK_HEADERS = [
@@ -119,7 +120,7 @@ def make_stage5_workspace(
     style_examples: str | Path | None = None,
     writing_language: str | None = None,
 ) -> Stage5WorkspaceResult:
-    """Create the section-level Step 10 fact-check/polish workspace.
+    """Create the section-level Step 10 fact-check and polish workspace.
 
     Stage 5 intentionally lives under each Stage 4 section workspace so the
     fact-checking context remains close to the exact paragraphs, evidence
@@ -175,12 +176,14 @@ def make_stage5_workspace(
         "outputs": OUTPUT_TARGETS,
         "audit_files": AUDIT_TARGETS,
         "prompts": {
-            "local_execution": str(local_prompt),
-            "online_roundtrip": str(online_prompt),
+            "local_factcheck": str(local_prompt),
+            "online_language_polish": str(online_prompt),
         },
-        "execution_routes": ["local_ai_prompt", "online_roundtrip_package"],
+        "execution_routes": ["local_ai_factcheck_prompt", "online_ai_language_polish_package"],
         "policy": {
             "fact_check_before_polish": True,
+            "local_ai_owns_factcheck": True,
+            "online_ai_owns_language_polish": True,
             "section_level_first": True,
             "whole_manuscript_pass": "only after all section-level fact checks are closed",
             "no_new_facts_during_polish": True,
@@ -188,7 +191,7 @@ def make_stage5_workspace(
     }
     manifest_file = stage5_dir / "stage5_manifest.json"
     manifest_file.write_text(json.dumps(manifest_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    _append_action_log(stage5_dir, phase="setup", action="make_stage5_workspace", target=str(stage5_dir), reason="initialize Step 10 section fact-check/polish workspace", output_file_or_plan_id="stage5_manifest.json", human_review="not_required")
+    _append_action_log(stage5_dir, phase="setup", action="make_stage5_workspace", target=str(stage5_dir), reason="initialize Step 10 split local fact-check / online polish workspace", output_file_or_plan_id="stage5_manifest.json", human_review="not_required")
     progress = refresh_stage5_progress(stage4_ws)
     return Stage5WorkspaceResult(
         stage4_workspace=stage4_ws,
@@ -216,18 +219,22 @@ def refresh_stage5_progress(stage4_workspace: str | Path, *, write: bool = True)
     style_rows = read_csv_rows(stage5_dir / AUDIT_TARGETS["style_issue_register"])
     revised_files = sorted((stage5_dir / "03_outputs" / "revised_sections").glob("*.md"))
     meaningful_revised = [p for p in revised_files if has_meaningful_markdown(p)]
+    fact_checked_ready = has_meaningful_markdown(stage5_dir / OUTPUT_TARGETS["fact_checked_section"])
+    polished_ready = has_meaningful_markdown(stage5_dir / OUTPUT_TARGETS["polished_section"])
     open_claim_issues = sum(1 for row in claim_rows if _open_status(row.get("status")))
     open_revision_decisions = sum(1 for row in revision_rows if _open_status(row.get("human_decision") or row.get("status")))
     open_style_issues = sum(1 for row in style_rows if _open_status(row.get("status")))
     unmatched = sum(1 for row in fact_rows if _is_factcheck_problem(row))
     if not fact_rows:
-        status = "ready_for_factcheck"
+        status = "ready_for_local_factcheck"
     elif unmatched or open_claim_issues:
-        status = "factcheck_issues_need_revision"
-    elif not meaningful_revised:
-        status = "factcheck_done_ready_for_polish"
+        status = "local_factcheck_issues_need_revision"
+    elif not fact_checked_ready:
+        status = "local_factcheck_done_needs_factchecked_draft"
+    elif not polished_ready:
+        status = "local_factcheck_done_ready_for_online_polish"
     elif open_revision_decisions or open_style_issues:
-        status = "polished_needs_human_review"
+        status = "online_polish_needs_human_review"
     else:
         status = "section_stage5_ready_for_human_final_read"
     progress = {
@@ -245,6 +252,8 @@ def refresh_stage5_progress(stage4_workspace: str | Path, *, write: bool = True)
         "open_revision_decisions": open_revision_decisions,
         "style_issue_rows": len(style_rows),
         "open_style_issues": open_style_issues,
+        "fact_checked_section_ready": fact_checked_ready,
+        "polished_section_ready": polished_ready,
         "revised_markdown_files": [str(p.relative_to(stage5_dir)) for p in meaningful_revised],
         "outputs": {
             key: "done" if _target_done(stage5_dir / rel) else "missing"
@@ -328,15 +337,16 @@ def build_local_ai_prompt(ctx: dict[str, Any]) -> str:
         f"- `{row['paragraph_id']}`: `{row['relative_path']}`; refs: {row['citations'] or 'none detected'}; chars={row['chars']}"
         for row in ctx["paragraph_files"]
     ) or "- 未发现 `03_outputs/09_paragraphs/Pxx.md`；请先检查 Stage4 C 初稿是否完成。"
-    return f"""# ReviewFlow Step 10 local AI prompt — fact-check then polish
+    return f"""# ReviewFlow Step 10 local AI prompt — fact-check only
 
-你正在执行 ReviewFlow **Step 10：事实核查与语言精修**，对象是单个 section，而不是整篇合并稿。
+你正在执行 ReviewFlow **Step 10A：本地事实核查**，对象是单个 section，而不是整篇合并稿。
+
+本轮只做事实核查和事实层面的保守修订交接稿；**不要做目标期刊风格润色，不要追求句式漂亮**。语言精修会在 Step 10B 交给线上 AI，但线上 AI 只能基于你产出的事实核查表和事实修订稿工作。
 
 ## 0. Section context
 
 - section: `{ctx['section']} {ctx['section_title']}`
 - writing language: `{ctx['writing_language']}`
-- target journal/style: `{ctx['target_journal']}`
 - Stage4 workspace: `{ctx['stage4_workspace']}`
 - Step10 workspace: `{ctx['stage5_dir']}`
 
@@ -352,15 +362,12 @@ def build_local_ai_prompt(ctx: dict[str, Any]) -> str:
 5. Evidence closure report: `{ctx['evidence_report']}`
 6. Evidence closure TODO table: `{ctx['evidence_todo']}`
 7. Human review checklist: `{ctx['human_checklist']}`
-8. Target style examples: `{ctx['style_examples']}`
 
 如果某个文件不存在，请在 `05_audit/LOCAL_AI_TODO.md` 记录缺口，不要假装已经读取。
 
-## 2. 工作顺序，不能倒置
+## 2. 逐句事实核查
 
-### A. 逐句事实核查
-
-对每个 `Pxx.md` 逐句拆分并核查，尤其是带 `[REXXX]` 引用的句子。只能基于本 section 的 Stage4 文献分析、段落文件、证据闭环报告、已登记全文/摘要状态和用户提供的 style examples，不得联网补充新事实，不得凭模型记忆给事实背书。
+对每个 `Pxx.md` 逐句拆分并核查，尤其是带 `[REXXX]` 引用的句子。只能基于本 section 的 Stage4 文献分析、段落文件、证据闭环报告和已登记全文/摘要状态，不得联网补充新事实，不得凭模型记忆给事实背书。
 
 每个句子必须写入：
 
@@ -385,44 +392,40 @@ def build_local_ai_prompt(ctx: dict[str, Any]) -> str:
 {','.join(CLAIM_ISSUE_HEADERS)}
 ```
 
-### B. 修改策略
+## 3. 事实层面的保守修订交接稿
 
-只在事实核查后给修改。对于 `部分匹配` 和 `不匹配或幻觉`：
+事实核查完成后，请输出一个只解决事实边界的交接稿：
 
-- 不要静默润色过去。
-- 必须先提出事实层面的修正方案：删去、降级、加限制条件、拆分不同体系/条件、替换引用、或标记人工复核。
-- 如果证据不足，改写时必须保守表达，或保留 TODO 给人工核查。
+`{ctx['stage5_dir']}/03_outputs/fact_checks/section_factchecked_for_polish.md`
 
-### C. 范文对标语言精修
+这个文件是给线上 AI 做语言精修的唯一正文底稿。要求：
 
-在不新增事实、不新增未核实机制、不改变引用含义的前提下，对标目标期刊范文做语言精修。输出：
+- 只做事实层面的删除、降级、加限制条件、拆分体系/条件、替换为已核实引用，或保留人工复核标记。
+- 不做风格润色；不要把句子改得更“高级”。
+- 对 `部分匹配` 和 `不匹配或幻觉`，不能静默保留；必须在 fact-check row、claim issue 或 TODO 中留下可追溯解释。
+- 如果证据不足，宁可保守表达或保留 TODO，不要扩写。
 
-1. `{ctx['stage5_dir']}/03_outputs/revised_sections/section_polished.md`
-2. 可选：`{ctx['stage5_dir']}/03_outputs/revised_sections/Pxx_polished.md`
-3. `{ctx['stage5_dir']}/03_outputs/revision_report.md`
-4. `{ctx['stage5_dir']}/05_audit/revision_decision_register.csv`
-5. `{ctx['stage5_dir']}/05_audit/style_issue_register.csv`
+同时输出：
 
-对应 CSV 列名分别为：
+`{ctx['stage5_dir']}/03_outputs/fact_checks/FACT_CHECK_SUMMARY.md`
 
-```csv
-{','.join(REVISION_HEADERS)}
-```
+必须列出：
 
-```csv
-{','.join(STYLE_HEADERS)}
-```
+- 逐句总数、强匹配、部分匹配、不匹配或幻觉、N/A 数量。
+- 已删除/降级/加限制条件的核心 claim。
+- 仍需人工读 PDF、表格、图注或补充材料的问题。
+- 哪些段落已经可以进入线上语言精修。
 
-## 3. 硬性边界
+## 4. 硬性边界
 
 1. 事实核查以 section/paragraph 为单位完成；整篇合并稿只用于后续全局一致性检查。
-2. 精修不能引入新数据、新机制、新性能结论、新文献。
+2. 本地 AI 不做目标期刊风格润色；语言精修由线上 AI 在 Step 10B 完成。
 3. 每个具体事实、材料体系、性能数据、机制解释、限制条件都必须有 `[REXXX]` 或明确写入人工复核。
 4. 不得把 `[ONLINE_SUPP:*]`、raw DOI、未同步补文献写成正式引用。
 5. 不得修改 Zotero、`.env.local`、PDF、密钥或 `zotero.sqlite`。
-6. 保留作者原创表达空间：可以输出 polished draft，但必须同时给出 fact-check / revision register，方便人工逐项接受或拒绝。
+6. 保留作者原创表达空间：本轮只给事实核查结果和事实修订交接稿，方便后续精修和人工逐项接受或拒绝。
 
-## 4. 完成后
+## 5. 完成后
 
 最后运行或提示用户运行：
 
@@ -433,9 +436,11 @@ reviewflow-step10 stage5-progress --workspace "{ctx['stage4_workspace']}"
 
 
 def build_online_ai_prompt(ctx: dict[str, Any]) -> str:
-    return f"""# ReviewFlow Step 10 online round-trip prompt — fact-check and polish
+    return f"""# ReviewFlow Step 10 online round-trip prompt — language polish only
 
-你正在处理 ReviewFlow **Step 10：事实核查与语言精修** 的线上输入包。你不能访问用户本地 Zotero、MCP、PDF 或项目根目录；只能使用上传包内的 `section_context/`、`stage5_context/` 和 `target_style_examples`。
+你正在处理 ReviewFlow **Step 10B：线上语言精修** 的输入包。事实核查已经由本地 AI 在 Step 10A 完成；你不能重新做事实判断，也不能覆盖本地 fact-check 结论。
+
+你不能访问用户本地 Zotero、MCP、PDF 或项目根目录；只能使用上传包内的 `section_context/`、`stage5_context/` 和 `target_style_examples`。
 
 ## 0. 当前 section
 
@@ -445,46 +450,42 @@ def build_online_ai_prompt(ctx: dict[str, Any]) -> str:
 
 ## 1. 任务边界
 
-1. 必须先逐句事实核查，再语言精修。
-2. 不要联网补充新事实；不要凭模型记忆纠正事实。
-3. 不要新增引用、机制、数据或性能结论。
-4. 对证据不足的句子，标记 `部分匹配`、`不匹配或幻觉` 或 `requires_human_review=yes`，不要用漂亮语言掩盖。
-5. 线上输出是“待本地合并和人工审查”的建议稿，不是最终稿。
+1. 只做语言精修：表达、衔接、段落节奏、术语一致性、目标期刊风格。
+2. 不要逐句事实核查；不要修改 `section_fact_check.csv`；不要基于模型记忆或联网知识纠正事实。
+3. 不要新增引用、机制、数据、性能结论或材料体系。
+4. 对本地 fact-check 标记为不确定或需人工复核的句子，只能保守表达或保留 TODO，不能用漂亮语言掩盖。
+5. 线上输出是“待本地合并和人工审查”的语言建议稿，不是最终稿。
 
 ## 2. 输入文件
 
 请读取上传包中的：
 
-- `section_context/03_outputs/09_section_draft.md`
-- `section_context/03_outputs/09_paragraphs/Pxx.md`
-- `section_context/03_outputs/07_section_literature_analysis.md`
-- `section_context/03_outputs/08_paragraph_outline.md`
-- `section_context/05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md`
-- `section_context/05_audit/evidence_closure_todo_register.csv`
+- `stage5_context/03_outputs/fact_checks/section_factchecked_for_polish.md`，这是本轮语言精修的主正文底稿。
+- `stage5_context/03_outputs/fact_checks/section_fact_check.csv`
+- `stage5_context/03_outputs/fact_checks/FACT_CHECK_SUMMARY.md`
+- `stage5_context/05_audit/claim_issue_register.csv`
 - `stage5_context/stage5_manifest.json`
 - `stage5_context/01_inputs/target_style_examples.md` 或同目录下的 style examples 文件
+- 必要时参考 `section_context/03_outputs/09_section_draft.md` 和 `section_context/03_outputs/09_paragraphs/Pxx.md`，但不得绕过本地 fact-check 结论。
 
 ## 3. 输出包结构
 
 请填充并返回 `OUTPUT_PACKAGE_TEMPLATE/`，不要只在聊天窗口输出正文。至少包含：
 
 ```text
-03_outputs/fact_checks/section_fact_check.csv
-03_outputs/fact_checks/FACT_CHECK_SUMMARY.md
 03_outputs/revised_sections/section_polished.md
 03_outputs/revision_report.md
-05_audit/claim_issue_register.csv
 05_audit/revision_decision_register.csv
 05_audit/style_issue_register.csv
 05_audit/LOCAL_AI_TODO.md
 ONLINE_AI_OUTPUT_MANIFEST.json
 ```
 
-CSV 必须保留模板表头。`section_fact_check.csv` 的 `check_result` 只能使用：`强匹配`、`部分匹配`、`不匹配或幻觉`、`N/A`。
+CSV 必须保留模板表头。不要返回或修改 `section_fact_check.csv`；事实核查表只由本地 AI 维护。
 
 ## 4. 精修要求
 
-语言精修只处理表达、衔接、段落节奏、术语一致性和目标期刊风格。任何事实层面的改动必须能回溯到 fact-check row，并写入 `revision_decision_register.csv`。如果某句话证据不够，优先保守降级或标人工复核，不要扩写。
+语言精修必须以 `section_factchecked_for_polish.md` 为底稿。任何可能改变事实边界的措辞都必须写入 `revision_decision_register.csv`，并把 `fact_check_status` 填为对应句子的本地核查状态。如果某句话证据不够，优先保守降级或标人工复核，不要扩写。
 """
 
 
@@ -623,7 +624,7 @@ def _write_input_readme(stage5_dir: Path, stage4_ws: Path, section: str, title: 
     readme.write_text(
         f"""# Step 10 inputs — {section} {title}
 
-This workspace performs section-level fact-checking and polish after Stage4 drafting.
+This workspace performs section-level fact-checking and language polish after Stage4 drafting.
 
 - Stage4 workspace: `{stage4_ws}`
 - Source draft: `03_outputs/09_section_draft.md`
@@ -631,7 +632,7 @@ This workspace performs section-level fact-checking and polish after Stage4 draf
 - Target journal/style: `{target_journal or 'not specified'}`
 - Style examples: `{style_copy.name}`
 
-Do fact-checking per paragraph first. Use whole-manuscript checks only after all sections have closed their section-level fact checks.
+Step 10 is split into two routes: local AI performs fact-checking and writes a conservative fact-checked handoff draft; online AI performs language polish from that handoff draft. Use whole-manuscript checks only after all sections have closed their section-level fact checks.
 """.strip()
         + "\n",
         encoding="utf-8",
@@ -660,6 +661,9 @@ def _write_output_placeholders(stage5_dir: Path, stage4_ws: Path, section: str, 
             + "\n",
             encoding="utf-8",
         )
+    fact_checked = stage5_dir / OUTPUT_TARGETS["fact_checked_section"]
+    if not fact_checked.exists():
+        fact_checked.write_text(f"# Fact-checked section for polish — {section} {title}\n\n{PLACEHOLDER_MARKER}。\n", encoding="utf-8")
     polished = stage5_dir / OUTPUT_TARGETS["polished_section"]
     if not polished.exists():
         polished.write_text(f"# Polished section — {section} {title}\n\n{PLACEHOLDER_MARKER}。\n", encoding="utf-8")
@@ -672,11 +676,10 @@ def _write_output_placeholders(stage5_dir: Path, stage4_ws: Path, section: str, 
 
 ## Required report
 
-- Fact-level corrections made:
-- Claims downgraded or removed:
+- Source fact-checked handoff used:
 - Sentences requiring human review:
 - Style changes based on target examples:
-- Items not changed because evidence is insufficient:
+- Items not changed because local fact-check marked them uncertain:
 """.strip()
             + "\n",
             encoding="utf-8",
@@ -708,11 +711,11 @@ def _write_audit_placeholders(stage5_dir: Path, section: str, title: str) -> Non
         local_todo.write_text(
             f"""# Local AI TODO — Step 10 {section} {title}
 
-这里记录事实核查/精修阶段发现但不能自动解决的问题。
+这里记录本地事实核查或线上语言精修阶段发现但不能自动解决的问题。
 
 - 未能从 Stage4 证据闭环材料确认的句子。
 - 需要人工读原文 PDF、表格、图注或补充材料的句子。
-- 语言精修可能改变事实边界、需要作者确认的句子。
+- 线上语言精修可能改变事实边界、需要作者确认的句子。
 - 合并整篇后才可判断的术语统一、重复和跨 section 逻辑问题。
 """.strip()
             + "\n",
@@ -725,6 +728,7 @@ def _write_audit_placeholders(stage5_dir: Path, section: str, title: str) -> Non
 
 - [ ] 每个句子都有 fact-check row。
 - [ ] 所有 `部分匹配` 和 `不匹配或幻觉` 均已删除、降级、加限制条件、换引用或标记人工复核。
+- [ ] `section_factchecked_for_polish.md` 已作为线上语言精修底稿。
 - [ ] 精修稿没有新增未核实事实、机制、数据或文献。
 - [ ] `[ONLINE_SUPP:*]`、raw DOI、未同步补文献没有进入精修稿。
 - [ ] 作者已逐项接受/拒绝 `revision_decision_register.csv` 中的重要修改。
@@ -778,10 +782,11 @@ def _is_factcheck_problem(row: dict[str, str]) -> bool:
 def _next_actions(status: str) -> list[str]:
     mapping = {
         "not_created": ["Run make-stage5-workspace for each finished Stage4 section."],
-        "ready_for_factcheck": ["Run local AI prompt or create an online round-trip package for Step 10 fact-checking."],
-        "factcheck_issues_need_revision": ["Resolve claim issues before accepting polished prose."],
-        "factcheck_done_ready_for_polish": ["Run language polish constrained by the fact-check table."],
-        "polished_needs_human_review": ["Human author should accept/reject revision decisions and unresolved style issues."],
+        "ready_for_local_factcheck": ["Run the local AI fact-check prompt first."],
+        "local_factcheck_issues_need_revision": ["Resolve claim issues locally before creating the online polish package."],
+        "local_factcheck_done_needs_factchecked_draft": ["Write section_factchecked_for_polish.md before online language polish."],
+        "local_factcheck_done_ready_for_online_polish": ["Create the online polish package and ask online AI to polish language only."],
+        "online_polish_needs_human_review": ["Human author should accept/reject revision decisions and unresolved style issues."],
         "section_stage5_ready_for_human_final_read": ["Use this section in the later whole-manuscript consistency pass."],
     }
     return mapping.get(status, ["Review stage5_progress.json."])

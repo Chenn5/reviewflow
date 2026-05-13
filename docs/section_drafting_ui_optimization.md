@@ -39,22 +39,22 @@ Step 10 不把所有 section 先合并再核查，而是接在每个 Stage4 sect
 runs/stage4_sections/x.x/10_factcheck_polish/
 ```
 
-本地 AI 路线：
+本地 AI 事实核查路线：
 
 ```bash
 reviewflow-step10 make-stage5-workspace --workspace runs/stage4_sections/2.1
 ```
 
-生成 `10_factcheck_polish/02_ai_prompts/*LOCAL_FACTCHECK_POLISH_PROMPT.md`，用户可复制给本地 AI 执行。AI 先逐句写 `section_fact_check.csv`，再写 claim issue、revision decision、style issue 和精修稿。
+生成 `10_factcheck_polish/02_ai_prompts/*LOCAL_FACTCHECK_PROMPT.md`，用户可复制给本地 AI 执行。本地 AI 只做事实核查和事实层面的保守修订，写入 `section_fact_check.csv`、`FACT_CHECK_SUMMARY.md`、`claim_issue_register.csv` 和 `section_factchecked_for_polish.md`；不做目标期刊语言精修。
 
-线上/本地往返路线：
+线上 AI 语言精修往返路线：
 
 ```bash
 reviewflow-step10 stage5-make-online-pack --workspace runs/stage4_sections/2.1
 reviewflow-step10 stage5-merge-online-output --workspace runs/stage4_sections/2.1 --input <online-returned.zip>
 ```
 
-线上包包含 section draft、Pxx 段落、A/B 输出、Step8 证据闭环报告和 target style examples。线上 AI 返回的内容只合并到 `10_factcheck_polish/`，不会自动覆盖 Stage4 初稿。所有 section 都完成后，再进入整篇合并后的术语统一、重复检查和全局逻辑扫尾。
+线上包以本地生成的 `section_factchecked_for_polish.md` 为主正文底稿，并携带 `section_fact_check.csv`、`FACT_CHECK_SUMMARY.md`、claim issue 和 target style examples。线上 AI 只做表达、衔接、术语一致性和目标期刊风格精修，不重新事实核查、不修改 fact-check 表。返回内容只合并到 `10_factcheck_polish/`，不会自动覆盖 Stage4 初稿。所有 section 都完成后，再进入整篇合并后的术语统一、重复检查和全局逻辑扫尾。
 
 ## Python Tk GUI
 

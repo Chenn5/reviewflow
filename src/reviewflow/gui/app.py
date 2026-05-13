@@ -669,10 +669,10 @@ class ReviewFlowApp(tk.Tk):
         top = self._card(wrapper, pad=16)
         top.pack(fill="x", pady=(0, 12))
         ttk.Label(top, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
-        self._paragraph(top, "Step 10 接在每个 Stage4 section 初稿之后运行：先逐 paragraph / 逐句事实核查，再做语言精修。线上返回包只合并到 10_factcheck_polish/，不会覆盖 Stage4 初稿；所有 section 通过后，整篇合并稿再做术语和逻辑一致性扫尾。")
+        self._paragraph(top, "Step 10 接在每个 Stage4 section 初稿之后运行，并拆成两条明确路线：本地 AI 先逐 paragraph / 逐句事实核查，产出事实核查表和保守事实修订交接稿；线上 AI 再基于这个交接稿做语言精修。线上返回包只合并到 10_factcheck_polish/，不会覆盖 Stage4 初稿。")
         flow = tk.Label(
             top,
-            text="输入：09_section_draft + Pxx 段落 + A/B + Step8 证据闭环报告 + 范文 → 本地 AI prompt 或线上输入包 → fact-check 表 / issue registers / 精修稿 → 人工逐项接受或改写",
+            text="输入：09_section_draft + Pxx 段落 + A/B + Step8 证据闭环报告 → 本地 AI 事实核查 → section_factchecked_for_polish.md → 线上 AI 语言精修 + 范文 → 精修稿 / revision register → 人工逐项接受或改写",
             bg=CARD_BG,
             fg=PRIMARY,
             font=("Microsoft YaHei UI", 10, "bold"),
@@ -686,8 +686,8 @@ class ReviewFlowApp(tk.Tk):
         notebook = ttk.Notebook(body)
         notebook.pack(fill="both", expand=True)
         tab1 = ttk.Frame(notebook); tab2 = ttk.Frame(notebook); tab3 = ttk.Frame(notebook)
-        notebook.add(tab1, text="1 本地 AI 提示词")
-        notebook.add(tab2, text="2 线上往返包")
+        notebook.add(tab1, text="1 本地事实核查")
+        notebook.add(tab2, text="2 线上语言精修")
         notebook.add(tab3, text="3 进度/审查")
         self._render_stage5_local_tab(tab1)
         self._render_stage5_online_tab(tab2)
@@ -696,13 +696,13 @@ class ReviewFlowApp(tk.Tk):
     def _render_stage5_local_tab(self, parent: ttk.Frame) -> None:
         card = self._card(parent)
         card.pack(fill="both", expand=True, padx=2, pady=2)
-        ttk.Label(card, text="本地 AI 路线：生成并复制事实核查/精修提示词", style="SectionTitle.TLabel").pack(anchor="w")
+        ttk.Label(card, text="本地 AI 路线：生成并复制事实核查提示词", style="SectionTitle.TLabel").pack(anchor="w")
         self._dir_row(card, "Stage4 section 工作区", "step10_stage4_workspace")
         self._entry_row(card, "目标期刊/风格标签", "step10_target_journal")
         self._path_row(card, "范文/风格样例，可留空", "step10_style_examples", filetypes=(("Markdown / Text", "*.md *.txt"), ("All files", "*.*")))
         actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(14, 10))
         ttk.Button(actions, text="生成 Step10 工作区", style="Primary.TButton", command=self._generate_stage5_workspace).pack(side="left")
-        ttk.Button(actions, text="复制本地AI提示词", command=self._copy_stage5_local_prompt).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="复制本地事实核查提示词", command=self._copy_stage5_local_prompt).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开 Step10 工作区", command=lambda: self._open_path(self._stage5_dir())).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开 prompts", command=lambda: self._open_path(self._stage5_dir() / "02_ai_prompts")).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="刷新进度", command=self._refresh_stage5_progress).pack(side="left", padx=(10, 0))
@@ -723,11 +723,11 @@ class ReviewFlowApp(tk.Tk):
     def _render_stage5_online_tab(self, parent: ttk.Frame) -> None:
         card = self._card(parent)
         card.pack(fill="both", expand=True, padx=2, pady=2)
-        ttk.Label(card, text="线上/本地往返路线：生成输入包，合并输出包", style="SectionTitle.TLabel").pack(anchor="w")
+        ttk.Label(card, text="线上/本地往返路线：语言精修输入包与输出合并", style="SectionTitle.TLabel").pack(anchor="w")
         self._readonly_path_row(card, "Stage4 section 工作区", "step10_stage4_workspace", command=lambda: self._open_path(self._stage5_stage4_workspace()))
         info = tk.Label(
             card,
-            text="线上包包含 section draft、Pxx 段落、A/B 输出、Step8 证据闭环报告和 target style examples。线上 AI 必须先输出 fact-check 表，再输出精修稿；合并只进入 10_factcheck_polish/。",
+            text="线上包包含本地 AI 已完成的 fact-check 表、FACT_CHECK_SUMMARY 和 section_factchecked_for_polish.md，并附带 target style examples。线上 AI 只做语言精修，不重新做事实核查；合并只进入 10_factcheck_polish/。",
             bg=CARD_BG,
             fg=MUTED,
             font=("Microsoft YaHei UI", 10),
@@ -736,13 +736,13 @@ class ReviewFlowApp(tk.Tk):
         )
         info.pack(anchor="w", pady=(6, 10))
         actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(8, 10))
-        ttk.Button(actions, text="生成线上输入包", style="Primary.TButton", command=self._make_stage5_online_pack).pack(side="left")
-        ttk.Button(actions, text="合并线上输出包", command=self._merge_stage5_online_output).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="生成线上精修包", style="Primary.TButton", command=self._make_stage5_online_pack).pack(side="left")
+        ttk.Button(actions, text="合并精修输出包", command=self._merge_stage5_online_output).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开线上往返目录", command=lambda: self._open_path(self._stage5_dir() / "07_online_roundtrip")).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开输出模板/结果", command=lambda: self._open_path(self._stage5_dir() / "03_outputs")).pack(side="left", padx=(10, 0))
         self.stage5_online_status = tk.Label(
             card,
-            text="等待生成线上输入包。",
+            text="等待本地事实核查完成后生成线上语言精修包。",
             bg=CARD_BG,
             fg=MUTED,
             font=("Microsoft YaHei UI", 10),
@@ -760,6 +760,7 @@ class ReviewFlowApp(tk.Tk):
         actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(12, 8))
         ttk.Button(actions, text="刷新 Step10 进度", style="Primary.TButton", command=self._refresh_stage5_progress).pack(side="left")
         ttk.Button(actions, text="打开 fact-check CSV", command=lambda: self._open_path(self._stage5_dir() / "03_outputs" / "fact_checks" / "section_fact_check.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="打开事实交接稿", command=lambda: self._open_path(self._stage5_dir() / "03_outputs" / "fact_checks" / "section_factchecked_for_polish.md")).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开 claim issues", command=lambda: self._open_path(self._stage5_dir() / "05_audit" / "claim_issue_register.csv")).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开精修稿", command=lambda: self._open_path(self._stage5_dir() / "03_outputs" / "revised_sections" / "section_polished.md")).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开人工清单", command=lambda: self._open_path(self._stage5_dir() / "05_audit" / "human_review_checklist.md")).pack(side="left", padx=(10, 0))
@@ -1104,8 +1105,10 @@ class ReviewFlowApp(tk.Tk):
 
     def _stage5_local_prompt_path(self) -> Path:
         prompt_dir = self._stage5_dir() / "02_ai_prompts"
-        matches = sorted(prompt_dir.glob("*LOCAL_FACTCHECK_POLISH_PROMPT.md"))
-        return matches[0] if matches else prompt_dir / "LOCAL_FACTCHECK_POLISH_PROMPT.md"
+        matches = sorted(prompt_dir.glob("*LOCAL_FACTCHECK_PROMPT.md"))
+        if not matches:
+            matches = sorted(prompt_dir.glob("*LOCAL_FACTCHECK_POLISH_PROMPT.md"))
+        return matches[0] if matches else prompt_dir / "LOCAL_FACTCHECK_PROMPT.md"
 
     def _format_stage5_progress_summary(self, progress: dict) -> str:
         if not progress or progress.get("overall_status") == "not_created":
@@ -1113,6 +1116,7 @@ class ReviewFlowApp(tk.Tk):
         lines = [
             f"Step10 状态：{progress.get('overall_status')}",
             f"paragraphs={progress.get('paragraph_count', 0)}；fact-check rows={progress.get('fact_check_rows', 0)}；problem rows={progress.get('problem_fact_check_rows', 0)}",
+            f"fact-checked handoff={'done' if progress.get('fact_checked_section_ready') else 'missing'}；polished section={'done' if progress.get('polished_section_ready') else 'missing'}",
             f"open claim issues={progress.get('open_claim_issues', 0)}；open revision decisions={progress.get('open_revision_decisions', 0)}；open style issues={progress.get('open_style_issues', 0)}",
         ]
         outputs = progress.get("outputs") or {}
@@ -1163,7 +1167,7 @@ class ReviewFlowApp(tk.Tk):
                 writing_language=self.vars["step07_stage4_language"].get().strip() or None,
             )
             self._append_log(self.log_stage5_local if hasattr(self, "log_stage5_local") else None, f"Step10 工作区已生成：{result.stage5_dir}")
-            self._append_log(self.log_stage5_local if hasattr(self, "log_stage5_local") else None, f"本地 AI prompt：{result.local_prompt_file}")
+            self._append_log(self.log_stage5_local if hasattr(self, "log_stage5_local") else None, f"本地事实核查 prompt：{result.local_prompt_file}")
             self._append_log(self.log_stage5_local if hasattr(self, "log_stage5_local") else None, f"段落数：{result.paragraph_count}")
             self._update_stage5_widgets(refresh_stage5_progress(workspace))
         self._safe(self.log_stage5_local if hasattr(self, "log_stage5_local") else None, run)
@@ -1176,7 +1180,7 @@ class ReviewFlowApp(tk.Tk):
         text = path.read_text(encoding="utf-8")
         self.clipboard_clear()
         self.clipboard_append(text)
-        messagebox.showinfo("已复制", f"已复制本地 AI 提示词：{path.name}")
+        messagebox.showinfo("已复制", f"已复制本地事实核查提示词：{path.name}")
 
     def _make_stage5_online_pack(self) -> None:
         def run() -> None:
@@ -1192,8 +1196,8 @@ class ReviewFlowApp(tk.Tk):
                 style_examples=style,
                 writing_language=self.vars["step07_stage4_language"].get().strip() or None,
             )
-            self._append_log(self.log_stage5_online if hasattr(self, "log_stage5_online") else None, f"线上输入包已生成：{result.zip_file}")
-            self._append_log(self.log_stage5_online if hasattr(self, "log_stage5_online") else None, f"线上 prompt：{result.prompt_file}")
+            self._append_log(self.log_stage5_online if hasattr(self, "log_stage5_online") else None, f"线上语言精修输入包已生成：{result.zip_file}")
+            self._append_log(self.log_stage5_online if hasattr(self, "log_stage5_online") else None, f"线上精修 prompt：{result.prompt_file}")
             self._open_path(result.zip_file.parent)
             self._update_stage5_widgets(refresh_stage5_progress(workspace))
         self._safe(self.log_stage5_online if hasattr(self, "log_stage5_online") else None, run)
@@ -1204,17 +1208,17 @@ class ReviewFlowApp(tk.Tk):
             messagebox.showwarning("未找到工作区", "请先选择有效的 Stage4 section 工作区。")
             return
         path = filedialog.askopenfilename(
-            title="选择 Step10 线上 AI 返回的输出包 zip",
+            title="选择 Step10 线上 AI 返回的语言精修输出包 zip",
             filetypes=(("Zip package", "*.zip"), ("All files", "*.*")),
         )
         if not path:
-            folder = filedialog.askdirectory(title="或选择 Step10 线上 AI 返回的输出目录")
+            folder = filedialog.askdirectory(title="或选择 Step10 线上 AI 返回的语言精修输出目录")
             path = folder or ""
         if not path:
             return
         def run() -> None:
             result = merge_stage5_online_output(workspace, path)
-            self._append_log(self.log_stage5_online if hasattr(self, "log_stage5_online") else None, f"已合并线上输出包：{result.source}")
+            self._append_log(self.log_stage5_online if hasattr(self, "log_stage5_online") else None, f"已合并线上语言精修输出包：{result.source}")
             self._append_log(self.log_stage5_online if hasattr(self, "log_stage5_online") else None, f"Markdown：{len(result.copied_markdown_outputs)}；CSV：{len(result.merged_csv_outputs)}；TODO：{len(result.appended_todo_files)}")
             self._update_stage5_widgets(result.progress)
         self._safe(self.log_stage5_online if hasattr(self, "log_stage5_online") else None, run)

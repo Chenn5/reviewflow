@@ -14,8 +14,6 @@ from reviewflow.step10.common import clean_text
 
 from .workspace import (
     AUDIT_TARGETS,
-    CLAIM_ISSUE_HEADERS,
-    FACT_CHECK_HEADERS,
     OUTPUT_TARGETS,
     REVISION_HEADERS,
     STAGE5_DIRNAME,
@@ -67,7 +65,7 @@ def make_stage5_online_input_pack(
     style_examples: str | Path | None = None,
     writing_language: str | None = None,
 ) -> Stage5OnlinePackResult:
-    """Create a self-contained online package for section-level Step 10."""
+    """Create a self-contained online package for Step 10 language polish."""
     ws = Path(stage4_workspace).expanduser().resolve()
     result = make_stage5_workspace(
         ws,
@@ -97,7 +95,7 @@ def make_stage5_online_input_pack(
         target_journal=target_journal,
         style_examples_path=_stage5_style_file(stage5_dir),
     )
-    prompt_file = pack_dir / f"ONLINE_AI_PROMPT_STEP10_SECTION_{section_slug(section)}.md"
+    prompt_file = pack_dir / f"ONLINE_AI_PROMPT_STEP10_POLISH_SECTION_{section_slug(section)}.md"
     prompt_file.write_text(build_online_ai_prompt(ctx).strip() + "\n", encoding="utf-8")
     _write_pack_readme(pack_dir, section, section_title)
     _write_output_template(pack_dir / ONLINE_OUTPUT_TEMPLATE_DIR, section, section_title)
@@ -108,13 +106,13 @@ def make_stage5_online_input_pack(
     if zip_file.exists():
         zip_file.unlink()
     _zip_dir(pack_dir, zip_file)
-    _append_action_log(stage5_dir, phase="online_roundtrip", action="make_online_input_pack", target=str(zip_file), reason="Step 10 online fact-check/polish package", output_file_or_plan_id=zip_file.name, human_review="not_required")
+    _append_action_log(stage5_dir, phase="online_polish", action="make_online_polish_input_pack", target=str(zip_file), reason="Step 10 online language-polish package after local fact-check", output_file_or_plan_id=zip_file.name, human_review="not_required")
     refresh_stage5_progress(ws)
     return Stage5OnlinePackResult(ws, stage5_dir, pack_dir, zip_file, prompt_file, pack_dir / ONLINE_OUTPUT_TEMPLATE_DIR)
 
 
 def merge_stage5_online_output(stage4_workspace: str | Path, source: str | Path) -> Stage5OnlineMergeResult:
-    """Merge an online AI Step 10 output zip/folder into the local Stage5 workspace."""
+    """Merge an online AI Step 10 language-polish output zip/folder."""
     ws = Path(stage4_workspace).expanduser().resolve()
     stage5_dir = stage5_dir_for(ws)
     if not (stage5_dir / "stage5_manifest.json").exists():
@@ -139,13 +137,10 @@ def merge_stage5_online_output(stage4_workspace: str | Path, source: str | Path)
     merged_csv: list[str] = []
     appended_todos: list[str] = []
     csv_targets = {
-        OUTPUT_TARGETS["section_fact_check"]: FACT_CHECK_HEADERS,
-        AUDIT_TARGETS["claim_issue_register"]: CLAIM_ISSUE_HEADERS,
         AUDIT_TARGETS["revision_decision_register"]: REVISION_HEADERS,
         AUDIT_TARGETS["style_issue_register"]: STYLE_HEADERS,
     }
     markdown_targets = [
-        OUTPUT_TARGETS["fact_check_summary"],
         OUTPUT_TARGETS["polished_section"],
         OUTPUT_TARGETS["revision_report"],
     ]
@@ -183,8 +178,8 @@ def merge_stage5_online_output(stage4_workspace: str | Path, source: str | Path)
                 appended_todos.append(str(found.relative_to(extract_dir)))
     _append_action_log(
         stage5_dir,
-        phase="online_roundtrip",
-        action="merge_online_output_package",
+        phase="online_polish",
+        action="merge_online_polish_output_package",
         target=str(src),
         reason=f"markdown={len(copied_markdown)}, csv={len(merged_csv)}, todos={len(appended_todos)}",
         output_file_or_plan_id=str(extract_dir.relative_to(stage5_dir)),
@@ -240,8 +235,9 @@ def _copy_stage5_context(stage5_dir: Path, dest: Path) -> None:
         "stage5_manifest.json",
         "stage5_progress.json",
         "01_inputs",
-        "02_ai_prompts",
         "03_outputs/fact_checks/section_fact_check.csv",
+        "03_outputs/fact_checks/FACT_CHECK_SUMMARY.md",
+        "03_outputs/fact_checks/section_factchecked_for_polish.md",
         "05_audit/claim_issue_register.csv",
         "05_audit/revision_decision_register.csv",
         "05_audit/style_issue_register.csv",
@@ -268,39 +264,19 @@ def _stage5_style_file(stage5_dir: Path) -> Path:
 
 
 def _write_output_template(template_dir: Path, section: str, title: str) -> None:
-    write_csv_if_missing(template_dir / OUTPUT_TARGETS["section_fact_check"], FACT_CHECK_HEADERS)
-    write_csv_if_missing(template_dir / AUDIT_TARGETS["claim_issue_register"], CLAIM_ISSUE_HEADERS)
     write_csv_if_missing(template_dir / AUDIT_TARGETS["revision_decision_register"], REVISION_HEADERS)
     write_csv_if_missing(template_dir / AUDIT_TARGETS["style_issue_register"], STYLE_HEADERS)
-    _write_md_if_missing(
-        template_dir / OUTPUT_TARGETS["fact_check_summary"],
-        f"""# Fact-check summary — {section} {title}
-
-## Counts
-
-- total sentences:
-- strong matches:
-- partial matches:
-- mismatches/hallucinations:
-- N/A author-summary sentences:
-- unresolved human-review items:
-
-## Most important corrections
-
--
-""",
-    )
     _write_md_if_missing(
         template_dir / OUTPUT_TARGETS["polished_section"],
         f"# Polished section — {section} {title}\n\n",
     )
     _write_md_if_missing(
         template_dir / OUTPUT_TARGETS["revision_report"],
-        f"""# Revision report — {section} {title}
+        f"""# Language polish report — {section} {title}
 
-- Fact-level corrections made:
-- Claims downgraded or removed:
+- Source fact-checked handoff used:
 - Style changes:
+- Terminology/flow changes:
 - Human-review blockers:
 """,
     )
@@ -312,10 +288,10 @@ def _write_output_template(template_dir: Path, section: str, title: str) -> None
     (template_dir / "ONLINE_AI_OUTPUT_MANIFEST.json").write_text(
         json.dumps(
             {
-                "package_type": "stage5_step10_online_ai_output",
+                "package_type": "stage5_step10_online_polish_output",
                 "section": section,
                 "section_title": title,
-                "notes": "Fill this template and return it as a zip/folder. Local ReviewFlow will merge it into 10_factcheck_polish/.",
+                "notes": "Fill this language-polish template and return it as a zip/folder. Do not modify fact-check CSVs; local ReviewFlow will merge it into 10_factcheck_polish/.",
             },
             ensure_ascii=False,
             indent=2,
@@ -326,14 +302,14 @@ def _write_output_template(template_dir: Path, section: str, title: str) -> None
 
 def _write_pack_readme(pack_dir: Path, section: str, title: str) -> None:
     (pack_dir / "README_UPLOAD_TO_ONLINE_AI.md").write_text(
-        f"""# Step 10 online input pack — {section} {title}
+        f"""# Step 10 online language-polish input pack — {section} {title}
 
 1. Upload this package to the online AI.
-2. Ask it to read `ONLINE_AI_PROMPT_STEP10_SECTION_{section_slug(section)}.md`.
-3. It should fill `OUTPUT_PACKAGE_TEMPLATE/` and return a zip/folder.
+2. Ask it to read `ONLINE_AI_PROMPT_STEP10_POLISH_SECTION_{section_slug(section)}.md`.
+3. It should polish language only from `stage5_context/03_outputs/fact_checks/section_factchecked_for_polish.md`.
 4. Merge that returned package locally with `reviewflow-step10 stage5-merge-online-output`.
 
-This package is section-scoped. Whole-manuscript consistency comes later, after all sections pass section-level fact-checking.
+This package is section-scoped and assumes local fact-checking is already done. Whole-manuscript consistency comes later, after all sections pass section-level fact-checking and polish.
 """.strip()
         + "\n",
         encoding="utf-8",
@@ -342,12 +318,14 @@ This package is section-scoped. Whole-manuscript consistency comes later, after 
 
 def _write_pack_manifest(pack_dir: Path, section: str, title: str, prompt_file: Path) -> None:
     payload = {
-        "package_type": "stage5_step10_online_ai_input",
+        "package_type": "stage5_step10_online_polish_input",
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "section": section,
         "section_title": title,
         "prompt_file": prompt_file.name,
         "output_template_dir": ONLINE_OUTPUT_TEMPLATE_DIR,
+        "factcheck_owner": "local_ai",
+        "polish_owner": "online_ai",
         "merge_instruction": "reviewflow-step10 stage5-merge-online-output --workspace <stage4 section workspace> --input <returned zip/folder>",
     }
     (pack_dir / "ONLINE_INPUT_MANIFEST.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

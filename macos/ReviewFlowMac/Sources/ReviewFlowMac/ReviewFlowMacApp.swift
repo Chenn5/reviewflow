@@ -1586,16 +1586,16 @@ struct FactCheckPolishView: View {
                 }
                 TextField("目标期刊/风格标签", text: $model.stage5.targetJournal)
                 PathField(title: "范文/风格样例，可留空", path: $model.stage5.styleExamplesPath, mode: .openFile(["md", "txt"]))
-                Text("Step10 以 section/paragraph 为单位：先逐句事实核查，再语言精修。整篇合并后只做术语、重复、前后逻辑和引用格式扫尾。")
+                Text("Step10 拆成两段：本地 AI 负责逐句事实核查和事实交接稿，线上 AI 只基于交接稿做语言精修。整篇合并后再做术语、重复、前后逻辑和引用格式扫尾。")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            AppPanel("本地 AI 路线") {
+            AppPanel("本地 AI 事实核查") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "本地") {
                         OrderedActionButton(order: "1", title: "生成工作区", isDefault: true) { model.makeStage5Workspace() }
                         ActionArrow()
-                        OrderedActionButton(order: "2", title: "复制本地AI提示词") { model.copyStage5LocalPrompt() }
+                        OrderedActionButton(order: "2", title: "复制事实核查提示") { model.copyStage5LocalPrompt() }
                         ActionArrow()
                         OrderedActionButton(order: "3", title: "刷新进度") { model.refreshStage5Progress() }
                         Spacer()
@@ -1604,17 +1604,17 @@ struct FactCheckPolishView: View {
                     AuxiliaryActions {
                         Button("打开 prompts") { model.openURLFromPath(model.stage5Dir() + "/02_ai_prompts") }
                         Button("打开 fact-check") { model.openURLFromPath(model.stage5Dir() + "/03_outputs/fact_checks/section_fact_check.csv") }
-                        Button("打开精修稿") { model.openURLFromPath(model.stage5Dir() + "/03_outputs/revised_sections/section_polished.md") }
+                        Button("打开事实交接稿") { model.openURLFromPath(model.stage5Dir() + "/03_outputs/fact_checks/section_factchecked_for_polish.md") }
                         Button("打开 audit") { model.openURLFromPath(model.stage5Dir() + "/05_audit") }
                     }
                 }
             }
-            AppPanel("线上/本地往返路线") {
+            AppPanel("线上 AI 语言精修") {
                 VStack(alignment: .leading, spacing: 8) {
                     OperationLine(title: "线上") {
-                        OrderedActionButton(order: "1", title: "线上输入包", isDefault: true) { model.makeStage5OnlinePack() }
+                        OrderedActionButton(order: "1", title: "线上精修包", isDefault: true) { model.makeStage5OnlinePack() }
                         ActionArrow()
-                        OrderedActionButton(order: "2", title: "合并输出包") { model.chooseAndMergeStage5OnlineOutput() }
+                        OrderedActionButton(order: "2", title: "合并精修包") { model.chooseAndMergeStage5OnlineOutput() }
                         ActionArrow()
                         OrderedActionButton(order: "3", title: "刷新进度") { model.refreshStage5Progress() }
                     }
@@ -1623,7 +1623,7 @@ struct FactCheckPolishView: View {
                         Button("打开输出目录") { model.openURLFromPath(model.stage5Dir() + "/03_outputs") }
                         Button("打开本地待办") { model.openURLFromPath(model.stage5Dir() + "/05_audit/LOCAL_AI_TODO.md") }
                     }
-                    Text("线上 AI 返回的 fact-check / polish 输出只合并到 10_factcheck_polish/，不会自动覆盖 Stage4 的 09_section_draft.md。")
+                    Text("线上 AI 只做语言精修，不修改本地 fact-check 表；返回结果只合并到 10_factcheck_polish/，不会自动覆盖 Stage4 的 09_section_draft.md。")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1643,10 +1643,12 @@ struct FactCheckPolishView: View {
             }
             AppPanel("输出文件") {
                 FileListView(items: [
-                    "10_factcheck_polish/02_ai_prompts/*LOCAL_FACTCHECK_POLISH_PROMPT.md",
+                    "10_factcheck_polish/02_ai_prompts/*LOCAL_FACTCHECK_PROMPT.md",
+                    "10_factcheck_polish/02_ai_prompts/*ONLINE_POLISH_PROMPT.md",
                     "10_factcheck_polish/07_online_roundtrip/*.zip",
                     "10_factcheck_polish/03_outputs/fact_checks/section_fact_check.csv",
                     "10_factcheck_polish/03_outputs/fact_checks/FACT_CHECK_SUMMARY.md",
+                    "10_factcheck_polish/03_outputs/fact_checks/section_factchecked_for_polish.md",
                     "10_factcheck_polish/03_outputs/revised_sections/section_polished.md",
                     "10_factcheck_polish/05_audit/claim_issue_register.csv",
                     "10_factcheck_polish/05_audit/revision_decision_register.csv",

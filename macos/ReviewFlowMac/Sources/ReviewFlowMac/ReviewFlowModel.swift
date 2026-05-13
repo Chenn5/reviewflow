@@ -416,7 +416,7 @@ final class ReviewFlowModel: ObservableObject {
     @Published var stage4DashboardStatus: String = "Dashboard：请点击刷新本节进度。"
     @Published var stage4EvidenceClosureStatus: String = "证据闭环：请先刷新本节进度。"
     @Published var stage4EvidenceTodos: [Stage4EvidenceTodo] = []
-    @Published var stage5Status: String = "Step10：请先生成或刷新事实核查/精修工作区。"
+    @Published var stage5Status: String = "Step10：请先生成或刷新事实核查/语言精修工作区。"
     @Published var stage4ShowOpenTodosOnly: Bool = true {
         didSet {
             guard oldValue != stage4ShowOpenTodosOnly else { return }
@@ -1060,7 +1060,7 @@ STEP06_FULL_RESULT.csv
         if !style.isEmpty { args.append(contentsOf: ["--style-examples", style]) }
         let language = material.stage4Language.trimmingCharacters(in: .whitespacesAndNewlines)
         if !language.isEmpty { args.append(contentsOf: ["--writing-language", language]) }
-        runReviewFlowCLI(args, label: "生成 Step10 事实核查/精修工作区", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+        runReviewFlowCLI(args, label: "生成 Step10 本地事实核查工作区", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
             self?.loadStage5Status()
         })
     }
@@ -1072,7 +1072,7 @@ STEP06_FULL_RESULT.csv
             appendLog("ERROR: 请先生成当前 Stage4 section 工作区：\(workspace)")
             return
         }
-        runReviewFlowCLI(["stage5-progress", "--workspace", workspace], label: "刷新 Step10 事实核查/精修进度", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+        runReviewFlowCLI(["stage5-progress", "--workspace", workspace], label: "刷新 Step10 事实核查/语言精修进度", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
             self?.loadStage5Status()
         })
     }
@@ -1091,7 +1091,7 @@ STEP06_FULL_RESULT.csv
         if !style.isEmpty { args.append(contentsOf: ["--style-examples", style]) }
         let language = material.stage4Language.trimmingCharacters(in: .whitespacesAndNewlines)
         if !language.isEmpty { args.append(contentsOf: ["--writing-language", language]) }
-        runReviewFlowCLI(args, label: "生成 Step10 线上输入包", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+        runReviewFlowCLI(args, label: "生成 Step10 线上语言精修输入包", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
             guard let self else { return }
             self.openURLFromPath(self.pathJoin(self.stage5Dir(), "07_online_roundtrip"))
             self.loadStage5Status()
@@ -1106,7 +1106,7 @@ STEP06_FULL_RESULT.csv
             return
         }
         let panel = NSOpenPanel()
-        panel.title = "选择 Step10 线上 AI 返回的输出包 zip 或输出目录"
+        panel.title = "选择 Step10 线上 AI 返回的语言精修输出包 zip 或输出目录"
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -1123,12 +1123,12 @@ STEP06_FULL_RESULT.csv
             return
         }
         guard FileManager.default.fileExists(atPath: absolutePath(input)) else {
-            appendLog("ERROR: 找不到 Step10 线上输出包：\(input)")
+            appendLog("ERROR: 找不到 Step10 线上语言精修输出包：\(input)")
             return
         }
         runReviewFlowCLI(
             ["stage5-merge-online-output", "--workspace", workspace, "--input", input],
-            label: "合并 Step10 线上输出包",
+            label: "合并 Step10 线上语言精修输出包",
             module: "reviewflow.step10.cli",
             afterSuccess: { [weak self] in self?.loadStage5Status() }
         )
@@ -1137,27 +1137,30 @@ STEP06_FULL_RESULT.csv
     func copyStage5LocalPrompt() {
         let path = stage5LocalPromptPath()
         guard FileManager.default.fileExists(atPath: absolutePath(path)) else {
-            appendLog("ERROR: 未找到 Step10 本地 AI 提示词，请先生成工作区：\(path)")
+            appendLog("ERROR: 未找到 Step10 本地事实核查提示词，请先生成工作区：\(path)")
             return
         }
         let text = (try? String(contentsOfFile: absolutePath(path), encoding: .utf8)) ?? ""
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            appendLog("ERROR: Step10 本地 AI 提示词为空：\(path)")
+            appendLog("ERROR: Step10 本地事实核查提示词为空：\(path)")
             return
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        appendLog("Step10 本地 AI 提示词已复制到剪贴板：\(path)")
+        appendLog("Step10 本地事实核查提示词已复制到剪贴板：\(path)")
     }
 
     func stage5LocalPromptPath() -> String {
         let promptDir = absolutePath(pathJoin(stage5Dir(), "02_ai_prompts"))
         if let urls = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: promptDir), includingPropertiesForKeys: nil) {
+            if let hit = urls.first(where: { $0.lastPathComponent.hasSuffix("LOCAL_FACTCHECK_PROMPT.md") }) {
+                return hit.path
+            }
             if let hit = urls.first(where: { $0.lastPathComponent.hasSuffix("LOCAL_FACTCHECK_POLISH_PROMPT.md") }) {
                 return hit.path
             }
         }
-        return pathJoin(pathJoin(stage5Dir(), "02_ai_prompts"), "LOCAL_FACTCHECK_POLISH_PROMPT.md")
+        return pathJoin(pathJoin(stage5Dir(), "02_ai_prompts"), "LOCAL_FACTCHECK_PROMPT.md")
     }
 
     func loadStage5Status() {
@@ -1175,6 +1178,7 @@ STEP06_FULL_RESULT.csv
         stage5Status = [
             "Step10 状态：\(obj["overall_status"] as? String ?? "")",
             "paragraphs=\(obj["paragraph_count"] ?? 0)；fact-check rows=\(obj["fact_check_rows"] ?? 0)；problem rows=\(obj["problem_fact_check_rows"] ?? 0)",
+            "fact-checked handoff=\((obj["fact_checked_section_ready"] as? Bool ?? false) ? "done" : "missing")；polished section=\((obj["polished_section_ready"] as? Bool ?? false) ? "done" : "missing")",
             "open claim issues=\(obj["open_claim_issues"] ?? 0)；open revision decisions=\(obj["open_revision_decisions"] ?? 0)；open style issues=\(obj["open_style_issues"] ?? 0)",
             outputText.isEmpty ? "" : "outputs: \(outputText)",
             next.isEmpty ? "" : "下一步：\(next)"
