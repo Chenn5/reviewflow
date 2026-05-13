@@ -2063,6 +2063,19 @@ If any older base prompt below conflicts with this block, this block wins.
 - Step 8 must also build a supporting_refs readiness map for each paragraph: evidence_role, citation_intent, read_scope_required, read_status, claim_coverage, citation_allowed_in_C, and blocker_if_no.
 - Do not mark a paragraph `evidence_closed` while it still contains `[ONLINE_SUPP:*]`, `[SUPP:DOI]`, raw DOI citation, missing `[REXXX]`, or adopted supplement without required Zotero/fulltext verification.
 
+## Step 8 global RE registry gate for supplemental literature
+
+`REXXX` supplemental citation IDs are library-global, not section-local. Never assign the next ID only from the current section's new supplement order.
+
+Before duplicate/adopt/normalize decisions for any supplemental paper:
+
+1. Check `GLOBAL_RE_REGISTRY.csv`, all Stage4 section workspaces under the expected Stage4 root, existing DOI/title/Zotero key records, and Zotero tags that look like bare `REXXX`.
+2. Treat DOI and Zotero key as the primary identity; `[ONLINE_SUPP:*]`, `[SUPP:DOI]`, raw DOI strings, and row numbers are temporary placeholders only.
+3. If the DOI/title/Zotero key already has an assigned reference ID, reuse that existing `[REXXX]` and update all registers/A/B/report mappings. Do not allocate a new ID.
+4. If the paper is genuinely new and adopted, call `stage4_accept_supplement_for_draft` or the equivalent MCP tool so the tool performs global dedupe/allocation and records `normalized_ref_id=[REXXX]`.
+5. Do not manually force requested IDs such as `[RE275]` when another section or Zotero already uses that ID for a different DOI/title/Zotero key. Leave the task open as a conflict until it is normalized to a non-conflicting global ID.
+6. The Citation normalization map must show the original token/raw DOI, final `normalized_ref_id`, DOI, Zotero key, duplicate/adopt decision, and every updated file/table.
+
 ## Step 8 Zotero reference-tag writeback hard gate
 
 When Step 8 adopts, normalizes, supersedes, or assigns any formal `[REXXX]` citation ID to a paper, the mapping is not complete until the corresponding Zotero item is verified to carry the same reference tag.
