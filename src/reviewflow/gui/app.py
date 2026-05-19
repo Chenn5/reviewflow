@@ -32,6 +32,7 @@ from reviewflow.step07.stage4_workspace import (
 )
 from reviewflow.step07.stage4_online_roundtrip import make_stage4_online_input_pack, merge_stage4_online_output
 from reviewflow.step07.stage4_introduction import make_stage4_introduction_workspace, prepare_stage4_introduction_inputs
+from reviewflow.step07.stage4_conclusion import make_stage4_conclusion_workspace, prepare_stage4_conclusion_inputs
 from reviewflow.step07.merge_validate import merge_section_outputs, validate_section_analysis
 from reviewflow.zotero.library_export import export_zotero_library_table
 from reviewflow.stage5.online_roundtrip import make_stage5_online_input_pack, merge_stage5_online_output
@@ -148,6 +149,7 @@ class ReviewFlowApp(tk.Tk):
         self.vars["step07_stage4_online_phase"] = sv("AB")
         self.vars["step07_intro_query"] = sv("")
         self.vars["step07_intro_max_reviews"] = sv("80")
+        self.vars["step07_conclusion_exemplar_dir"] = sv("")
         self.vars["step07_stage4_todo_open_only"] = bv(True)
         self.vars["step07_queue_root"] = sv("runs/library_ops_queue")
         self.vars["step07_browser_profile_dir"] = sv(str(Path.home() / ".reviewflow/.reviewflow-playwright"))
@@ -444,6 +446,7 @@ class ReviewFlowApp(tk.Tk):
         self._entry_row(card, "MCP profile", "step07_stage4_mcp_profile")
         self._entry_row(card, "引言 Scopus 检索式，可留空", "step07_intro_query")
         self._entry_row(card, "引言顶刊综述上限", "step07_intro_max_reviews")
+        self._dir_row(card, "结论范文目录，可留空", "step07_conclusion_exemplar_dir")
         row = ttk.Frame(card, style="Card.TFrame"); row.pack(fill="x", pady=4)
         tk.Checkbutton(row, text="纳入间接相关文献", variable=self.vars["step07_include_indirect"], bg=CARD_BG, fg=TEXT, activebackground=CARD_BG, selectcolor=CARD_BG).pack(anchor="w")
         self._dir_row(card, "章节初稿根目录", "step07_stage4_outdir")
@@ -452,6 +455,7 @@ class ReviewFlowApp(tk.Tk):
         ttk.Button(actions, text="同步 Zotero 文献库表格", command=self._sync_stage4_library_from_zotero).pack(side="left")
         ttk.Button(actions, text="生成当前章节工作区", style="Primary.TButton", command=self._generate_stage4_workspace).pack(side="left")
         ttk.Button(actions, text="生成引言工作区", command=self._generate_stage4_introduction_workspace).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="生成结论工作区", command=self._generate_stage4_conclusion_workspace).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="生成全部章节工作区", command=self._generate_all_stage4_workspaces).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="刷新整篇文章进度表", command=self._refresh_stage4_index).pack(side="left", padx=(10, 0))
         ttk.Button(actions, text="打开工作区", command=lambda: self._open_path(self._stage4_section_dir())).pack(side="left", padx=(10, 0))
@@ -482,6 +486,7 @@ class ReviewFlowApp(tk.Tk):
         ttk.Entry(online, textvariable=self.vars["step07_stage4_online_phase"], width=10).pack(side="left", padx=(8, 10))
         ttk.Button(online, text="生成线上输入包", style="Primary.TButton", command=self._make_stage4_online_pack).pack(side="left")
         ttk.Button(online, text="准备引言材料", command=self._prepare_stage4_introduction).pack(side="left", padx=(10, 0))
+        ttk.Button(online, text="准备结论材料", command=self._prepare_stage4_conclusion).pack(side="left", padx=(10, 0))
         ttk.Button(online, text="合并线上输出包", command=self._merge_stage4_online_output).pack(side="left", padx=(10, 0))
         ttk.Button(online, text="刷新本节进度", command=self._refresh_stage4_progress).pack(side="left", padx=(10, 0))
 
@@ -490,10 +495,16 @@ class ReviewFlowApp(tk.Tk):
         ttk.Button(main_actions, text="复制本地MCP Step 9", command=lambda: self._copy_stage4_prompt("09_PARAGRAPH_WRITING_PROMPT_TEMPLATE", preferred_route="local_mcp")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="复制本地目录主线", command=lambda: self._copy_stage4_prompt("LOCAL_DIRECTORY_EXECUTION_PROMPT")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="复制引言综述入队提示词", command=lambda: self._copy_stage4_prompt("INTRO_REVIEW_QUEUE_MCP_PROMPT")).pack(side="left", padx=(10, 0))
+        ttk.Button(main_actions, text="复制结论范文选择提示词", command=lambda: self._copy_stage4_prompt("CONCLUSION_REVIEW_QUEUE_MCP_PROMPT")).pack(side="left", padx=(10, 0))
+        ttk.Button(main_actions, text="复制结论范文重选提示词", command=lambda: self._copy_stage4_prompt("CONCLUSION_EXEMPLAR_RESELECT_MCP_PROMPT")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="刷新整篇进度表", command=self._refresh_stage4_index).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开线上往返目录", command=lambda: self._open_path(self._stage4_section_dir() / "07_online_roundtrip")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开引言分批文献上下文", command=lambda: self._open_path(self._stage4_section_dir() / "01_inputs" / "INTRO_combined_library.md")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开引言范文目录", command=lambda: self._open_path(self._stage4_section_dir() / "01_inputs" / "INTRO_exemplar_introductions")).pack(side="left", padx=(10, 0))
+        ttk.Button(main_actions, text="打开结论合并正文", command=lambda: self._open_path(self._stage4_section_dir() / "01_inputs" / "CONCLUSION_merged_body_sections.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(main_actions, text="打开结论 review 文献库", command=lambda: self._open_path(self._stage4_section_dir() / "01_inputs" / "CONCLUSION_review_library.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(main_actions, text="打开结论范文选择", command=lambda: self._open_path(self._stage4_section_dir() / "01_inputs" / "CONCLUSION_EXEMPLAR_SELECTION.json")).pack(side="left", padx=(10, 0))
+        ttk.Button(main_actions, text="打开结论范文目录", command=lambda: self._open_path(self._stage4_section_dir() / "01_inputs" / "CONCLUSION_exemplar_conclusions")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开证据闭环待办表", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "evidence_closure_todo_register.csv")).pack(side="left", padx=(10, 0))
         ttk.Button(main_actions, text="打开本地AI待办", command=lambda: self._open_path(self._stage4_section_dir() / "05_audit" / "LOCAL_AI_TODO.md")).pack(side="left", padx=(10, 0))
         tk.Label(
@@ -2223,6 +2234,32 @@ STEP06_FULL_RESULT.csv
             self._refresh_stage4_summary()
         self._safe(self.log_stage4 if hasattr(self, "log_stage4") else None, run)
 
+    def _generate_stage4_conclusion_workspace(self) -> None:
+        def run() -> None:
+            outline = self.vars["step07_outline"].get().strip()
+            outdir = self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections"
+            if not outline or not Path(outline).exists():
+                raise FileNotFoundError("请先选择 outline 文件。")
+            self.vars["step07_section"].set("conclusion")
+            result = make_stage4_conclusion_workspace(
+                outline,
+                outdir,
+                section="conclusion",
+                section_title="Conclusion and outlook",
+                topic=self.vars["step07_stage4_topic"].get().strip() or None,
+                writing_language=self.vars["step07_stage4_language"].get().strip() or "English",
+                min_paragraph_refs=int(self.vars["step07_stage4_min_refs"].get().strip() or "0"),
+                mcp_profile=self.vars["step07_stage4_mcp_profile"].get().strip() or "local_or_public",
+                target_collection=self.vars["step07_target_collection"].get().strip() or None,
+            )
+            self.vars["step07_stage4_workspace"].set(str(result.section_dir))
+            self._append_log(self.log_stage4, f"结论与展望特殊章节工作区已生成：{result.section_dir}")
+            self._append_log(self.log_stage4, f"AI Master Prompt：{result.master_prompt_file}")
+            self._append_log(self.log_stage4, "下一步：可先复制“结论范文选择提示词”交给本地 AI；新提示词会选择范文并尽量直接准备/校验结论材料。也可点击“准备结论材料”。")
+            self._write_manifest(result.section_dir, "stage4_conclusion_workspace_generated", {"section": "conclusion", "master_prompt": str(result.master_prompt_file)})
+            self._refresh_stage4_summary()
+        self._safe(self.log_stage4 if hasattr(self, "log_stage4") else None, run)
+
     def _sync_stage4_library_from_zotero(self) -> None:
         def run() -> None:
             root = Path(self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections")
@@ -2258,6 +2295,22 @@ STEP06_FULL_RESULT.csv
             self._append_log(logbox, f"正文合并稿：{result.merged_body_file}")
             self._append_log(logbox, f"范文引言文件：{len(result.exemplar_files)} 个；Zotero 同步计划：{len(result.library_ops_plan_ids)} 个")
             self._open_path(result.combined_library_csv.parent)
+            self._refresh_stage4_summary()
+        self._safe(self.log_stage4_prompts if hasattr(self, "log_stage4_prompts") else (self.log_stage4 if hasattr(self, "log_stage4") else None), run)
+
+    def _prepare_stage4_conclusion(self) -> None:
+        def run() -> None:
+            workspace = self._stage4_section_dir()
+            if not (workspace / "stage4_manifest.json").exists():
+                raise FileNotFoundError("请先生成结论与展望工作区。")
+            exemplar_dir = self.vars["step07_conclusion_exemplar_dir"].get().strip() or None
+            result = prepare_stage4_conclusion_inputs(workspace, exemplar_dir=exemplar_dir)
+            logbox = self.log_stage4_prompts if hasattr(self, "log_stage4_prompts") else (self.log_stage4 if hasattr(self, "log_stage4") else None)
+            self._append_log(logbox, f"结论材料准备完成：{result.body_section_count} 个正文 section。")
+            self._append_log(logbox, f"合并正文：{result.merged_body_file}")
+            self._append_log(logbox, f"正文来源索引：{result.body_source_index_csv}")
+            self._append_log(logbox, f"范文结论文件：{len(result.exemplar_files)} 个")
+            self._open_path(result.merged_body_file.parent)
             self._refresh_stage4_summary()
         self._safe(self.log_stage4_prompts if hasattr(self, "log_stage4_prompts") else (self.log_stage4 if hasattr(self, "log_stage4") else None), run)
 
@@ -2350,6 +2403,7 @@ STEP06_FULL_RESULT.csv
                 phase=phase,
                 introduction_query=self.vars["step07_intro_query"].get().strip(),
                 max_introduction_reviews=int(self.vars["step07_intro_max_reviews"].get().strip() or "80"),
+                conclusion_exemplar_dir=self.vars["step07_conclusion_exemplar_dir"].get().strip() or None,
             )
             logbox = self.log_stage4_prompts if hasattr(self, "log_stage4_prompts") else None
             self._append_log(logbox, f"线上输入包已生成：{result.zip_file}")

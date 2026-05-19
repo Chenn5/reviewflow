@@ -15,7 +15,7 @@ from reviewflow.step07.stage4_introduction import (
     select_stage4_introduction_exemplars,
 )
 from reviewflow.step07.stage4_online_roundtrip import make_stage4_online_input_pack
-from reviewflow.step07.stage4_workspace import make_stage4_workspace
+from reviewflow.step07.stage4_workspace import make_stage4_workspace, refresh_stage4_progress
 
 
 class FakeElsevierClient:
@@ -194,6 +194,10 @@ def test_introduction_prep_writes_combined_library_body_and_exemplars() -> None:
             reselect_text = reselect_prompt.read_text(encoding="utf-8")
             assert "不要重新检索 Scopus" in reselect_text
             assert "stage4_select_introduction_exemplars" in reselect_text
+            step8_prompt = intro / "02_ai_prompts" / "SECTION_1_LOCAL_EVIDENCE_RESOLVER_PROMPT.md"
+            step8_text = step8_prompt.read_text(encoding="utf-8")
+            assert "ReviewFlow Introduction Step 8 override" in step8_text
+            assert "不要仅因为它不是 original research article 就降级" in step8_text
 
             result = prepare_stage4_introduction_inputs(
                 intro,
@@ -238,6 +242,43 @@ def test_introduction_prep_writes_combined_library_body_and_exemplars() -> None:
             os.environ.pop("REVIEWFLOW_STAGE4_ROOT", None)
             os.environ.pop("REVIEWFLOW_PLAN_QUEUE_DIR", None)
             os.environ.pop("REVIEWFLOW_ZOTERO_INDEX_PATH", None)
+
+
+def test_introduction_context_review_does_not_create_research_article_blocker() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        outline, library, _classification = _seed_files(root)
+        stage4_root = root / "runs" / "stage4_sections"
+        os.environ["REVIEWFLOW_STAGE4_ROOT"] = str(stage4_root)
+        try:
+            intro = make_stage4_introduction_workspace(outline, library, stage4_root, section="1").section_dir
+            pd.DataFrame(
+                [
+                    {
+                        "candidate_id": "INTRO_REVIEW:10.1000/review",
+                        "normalized_ref_id": "RE099",
+                        "paragraph_id": "INTRO",
+                        "title": "Review for introduction framing",
+                        "doi": "10.1000/review",
+                        "source": "scopus_top_review_search",
+                        "publication_type": "review_article",
+                        "study_type": "review_context",
+                        "research_article_priority": "context_only_review",
+                        "non_research_justification": "Introduction background/exemplar review corpus; not used as core experimental evidence.",
+                        "decision": "adopted_for_introduction_context",
+                        "status": "synced",
+                        "zotero_sync_status": "synced_or_applied",
+                    }
+                ]
+            ).to_csv(intro / "05_audit" / "supplement_candidate_register.csv", index=False, encoding="utf-8-sig")
+
+            refresh_stage4_progress(intro)
+
+            todo_text = (intro / "05_audit" / "evidence_closure_todo_register.csv").read_text(encoding="utf-8-sig")
+            assert "research_article_type_validation" not in todo_text
+            assert "SUPP:INTRO_REVIEW:10.1000/review" in todo_text
+        finally:
+            os.environ.pop("REVIEWFLOW_STAGE4_ROOT", None)
 
 
 def test_introduction_queue_then_prepare_reuses_review_library() -> None:

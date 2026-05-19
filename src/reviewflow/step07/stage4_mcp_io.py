@@ -76,6 +76,20 @@ INPUT_TARGETS = {
     "mcp_seed_context": "01_inputs/{prefix}_mcp_seed_context.md",
 }
 
+SPECIAL_INPUT_TARGETS = {
+    "intro_combined_library": "01_inputs/INTRO_combined_library.md",
+    "intro_review_library": "01_inputs/INTRO_review_library.csv",
+    "intro_exemplar_selection": "01_inputs/INTRO_EXEMPLAR_SELECTION.json",
+    "intro_merged_body": "01_inputs/INTRO_merged_body_sections.md",
+    "intro_prep_summary": "01_inputs/INTRO_PREP_SUMMARY.json",
+    "conclusion_review_library": "01_inputs/CONCLUSION_review_library.csv",
+    "conclusion_exemplar_selection": "01_inputs/CONCLUSION_EXEMPLAR_SELECTION.json",
+    "conclusion_merged_body": "01_inputs/CONCLUSION_merged_body_sections.md",
+    "conclusion_body_source_index": "01_inputs/CONCLUSION_body_source_index.csv",
+    "conclusion_body_source_index_jsonl": "01_inputs/CONCLUSION_body_source_index.jsonl",
+    "conclusion_prep_summary": "01_inputs/CONCLUSION_PREP_SUMMARY.json",
+}
+
 OVERVIEW_TARGETS = {
     "dashboard": "00_overview/STAGE4_DASHBOARD.md",
     "progress_markdown": "00_overview/STAGE4_PROGRESS.md",
@@ -281,6 +295,22 @@ def read_stage4_context(section: str, *, max_chars: int = MAX_READ_CHARS_DEFAULT
         "supplement_candidate_register",
         "fulltext_request_register",
     ]
+    if _is_conclusion_manifest_payload(manifest):
+        context_keys[3:3] = [
+            "conclusion_review_library",
+            "conclusion_exemplar_selection",
+            "conclusion_merged_body",
+            "conclusion_body_source_index",
+            "conclusion_prep_summary",
+        ]
+    elif _is_introduction_manifest_payload(manifest):
+        context_keys[3:3] = [
+            "intro_review_library",
+            "intro_exemplar_selection",
+            "intro_combined_library",
+            "intro_merged_body",
+            "intro_prep_summary",
+        ]
     files = {}
     remaining = max_chars
     for key in context_keys:
@@ -1192,11 +1222,31 @@ def _section_prefix_from_manifest_or_code(manifest: dict[str, Any], section: str
     return f"SECTION_{section_slug(actual)}"
 
 
+def _is_introduction_manifest_payload(manifest: dict[str, Any]) -> bool:
+    section_type = str(manifest.get("special_section_type") or manifest.get("section_type") or "").strip().lower()
+    section = str(manifest.get("section") or "").strip().lower()
+    title = str(manifest.get("section_title") or "").strip().lower()
+    return section_type == "introduction" or section in {"intro", "introduction"} or title in {"introduction", "引言"}
+
+
+def _is_conclusion_manifest_payload(manifest: dict[str, Any]) -> bool:
+    section_type = str(manifest.get("special_section_type") or manifest.get("section_type") or "").strip().lower()
+    section = str(manifest.get("section") or "").strip().lower()
+    title = str(manifest.get("section_title") or "").strip().lower()
+    return (
+        section_type == "conclusion_outlook"
+        or section in {"conclusion", "outlook", "conclusion_outlook"}
+        or ("conclusion" in title and "outlook" in title)
+        or ("结论" in title and "展望" in title)
+    )
+
+
 def _file_key_map(section: str, prefix: str) -> dict[str, str]:
     out: dict[str, str] = {}
     out.update(OVERVIEW_TARGETS)
     out.update(OUTPUT_TARGETS)
     out.update({k: v.format(prefix=prefix) for k, v in INPUT_TARGETS.items()})
+    out.update(SPECIAL_INPUT_TARGETS)
     out.update({f"prompt_{k}": v.format(prefix=prefix) for k, v in PROMPT_TARGETS.items()})
     out.update(AUDIT_TARGETS)
     out.update(ZOTERO_WRITEBACK_TARGETS)

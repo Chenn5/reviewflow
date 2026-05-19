@@ -136,6 +136,19 @@ let reviewWorkflowSteps: [WorkflowStep] = [
         icon: "text.book.closed"
     ),
     WorkflowStep(
+        id: "07C",
+        code: "07-09",
+        title: "结论与展望写作 conclusion_outlook_drafting",
+        status: .implemented,
+        purpose: "把结论与展望作为 07-09 的特殊 Stage4 section 单独操作：先合并已完成正文和 Step10 精修/事实核查稿，再基于范文结论结构生成 A 材料分析、B 模块化大纲、本地正文溯源闭环和 C 结论初稿。",
+        aiRole: "线上 AI 基于范文结论/展望蓝图和合并正文完成结构分析与模块化大纲；本地 AI/MCP 负责逐句正文溯源，确认总结句和展望句都有正文依据，再完成结论与展望段落。",
+        localRole: "生成结论与展望工作区、准备 CONCLUSION_merged_body_sections、CONCLUSION_body_source_index、CONCLUSION_exemplar_conclusions 和线上输入包；复用 Stage4 outputs/audit/MCP 白名单和进度刷新。",
+        humanRole: "提供或确认 1-2 篇范文结论/展望，复核展望是否确实来自正文局限和挑战，删除没有正文铺垫的新方向。",
+        inputs: ["outline.txt / outline.md", "已完成 Stage4/Step10 正文 section", "范文结论与展望 .md/.txt"],
+        outputs: ["01_inputs/CONCLUSION_merged_body_sections.md", "01_inputs/CONCLUSION_body_source_index.csv", "01_inputs/CONCLUSION_exemplar_conclusions/*.md", "07_online_roundtrip/*.zip", "03_outputs/07_section_literature_analysis.md", "03_outputs/08_paragraph_outline.md", "03_outputs/09_section_draft.md", "05_audit/STEP8_EVIDENCE_RESOLUTION_REPORT.md"],
+        icon: "flag.checkered"
+    ),
+    WorkflowStep(
         id: "10",
         code: "10",
         title: "事实核查与语言精修",
@@ -151,14 +164,14 @@ let reviewWorkflowSteps: [WorkflowStep] = [
     WorkflowStep(
         id: "11",
         code: "11",
-        title: "结论 / 摘要 / 配图",
+        title: "摘要 / 配图",
         status: .planned,
-        purpose: "用正文和范文反向构建论文摘要、收尾材料与配图方案。",
-        aiRole: "分析范文结构，生成结论/摘要指导稿和配图路线图。",
+        purpose: "用正文、结论与范文反向构建论文摘要和配图方案。",
+        aiRole: "分析范文结构，生成摘要指导稿和配图路线图。",
         localRole: "整理范文、正文、图表候选文献和版权记录。",
         humanRole: "完成最终叙事、图文对应和版权判断。",
         inputs: ["revised_sections/*.md", "example_abstracts.txt", "figure_examples.txt"],
-        outputs: ["conclusion.md", "abstract.md", "figure_plan.md", "figures/"],
+        outputs: ["abstract.md", "figure_plan.md", "figures/"],
         icon: "photo.on.rectangle"
     ),
     WorkflowStep(

@@ -492,6 +492,29 @@ def _is_research_like_supplement(row: dict[str, Any]) -> bool:
     return False
 
 
+def _is_introduction_context_review_supplement(row: dict[str, Any]) -> bool:
+    text = " ".join(
+        clean_text(row.get(key, "")).lower().replace(" ", "_").replace("-", "_")
+        for key in [
+            "candidate_id", "paragraph_id", "source", "publication_type", "study_type",
+            "research_article_priority", "non_research_justification", "decision",
+            "support_claim", "why_needed",
+        ]
+    )
+    review_like = any(token in text for token in ["review_article", "systematic_review", "meta_analysis", "review_context", "context_only_review"])
+    intro_like = any(token in text for token in ["intro_review", "introduction", "scopus_top_review", "ai引言综述"])
+    context_only = "context_only_review" in text and clean_text(row.get("non_research_justification"))
+    core_direct_body_adopt = "core_direct_adopt" in text and not context_only
+    return review_like and (intro_like or context_only) and not core_direct_body_adopt
+
+
+def _is_introduction_manifest_payload(manifest: dict[str, Any]) -> bool:
+    section_type = clean_text(manifest.get("special_section_type") or manifest.get("section_type")).lower()
+    section = clean_text(manifest.get("section")).lower()
+    title = clean_text(manifest.get("section_title")).lower()
+    return section_type == "introduction" or section in {"intro", "introduction"} or title in {"introduction", "引言"}
+
+
 def _build_evidence_closure_todo_rows(
     *,
     evidence_rows: list[dict[str, str]],
@@ -499,6 +522,7 @@ def _build_evidence_closure_todo_rows(
     fulltext_rows: list[dict[str, str]],
     online_todo_rows: list[dict[str, str]],
     writeback_rows: list[dict[str, Any]],
+    is_introduction: bool = False,
 ) -> list[dict[str, str]]:
     """Build a canonical Step 8 evidence-closure todo table.
 
@@ -604,7 +628,10 @@ def _build_evidence_closure_todo_rows(
         else:
             status = "open"
             required_path = "local_ai_mcp_decision"
-            next_action = "本地 AI/MCP 检索去重，决定 adopt/reject/defer；线上补充应优先研究型论文。"
+            if is_introduction:
+                next_action = "本地 AI/MCP 检索去重，决定 adopt/reject/defer；引言背景/综述定位可采用高质量 review，原创事实/数据仍需研究论文或全文支撑。"
+            else:
+                next_action = "本地 AI/MCP 检索去重，决定 adopt/reject/defer；线上补充应优先研究型论文。"
         add(
             task_id=_evidence_closure_task_id("SUPP", source_key),
             task_type="supplement_zotero_sync_or_decision",
@@ -626,7 +653,11 @@ def _build_evidence_closure_todo_rows(
             ui_primary_action="manual_supp_sync" if category in {"accepted", "used"} else "copy_to_ai",
             ui_manual_supp_sync_enabled="yes" if category in {"accepted", "used"} else "",
         )
-        if category in {"accepted", "used", "synced"} and not _is_research_like_supplement(row):
+        if (
+            category in {"accepted", "used", "synced"}
+            and not _is_research_like_supplement(row)
+            and not (is_introduction and _is_introduction_context_review_supplement(row))
+        ):
             add(
                 task_id=_evidence_closure_task_id("RESEARCH_TYPE", source_key),
                 task_type="research_article_type_validation",
@@ -763,6 +794,8 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
     sec_dir = Path(section_dir)
     audit = sec_dir / "05_audit"
     zplan = sec_dir / "06_zotero_writeback" / "zotero_stage4_writeback_plan.jsonl"
+    manifest = _read_json_object(sec_dir / "stage4_manifest.json")
+    is_introduction = _is_introduction_manifest_payload(manifest)
 
     evidence_rows = _meaningful_csv_rows(
         audit / "evidence_gap_register.csv",
@@ -841,6 +874,7 @@ def summarize_stage4_queues(section_dir: str | Path) -> dict[str, Any]:
         fulltext_rows=fulltext_rows,
         online_todo_rows=online_todo_rows,
         writeback_rows=writeback_rows,
+        is_introduction=is_introduction,
     )
     evidence_todo_open = [r for r in evidence_todo_rows if _queue_status(r.get("status", "")) == "open"]
     evidence_todo_resolved = [r for r in evidence_todo_rows if _queue_status(r.get("status", "")) == "resolved"]

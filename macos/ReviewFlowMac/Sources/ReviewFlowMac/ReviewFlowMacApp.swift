@@ -146,6 +146,8 @@ struct StepDetailView: View {
                     SectionMaterialsView()
                 } else if step.id == "07I" {
                     IntroductionDraftingView()
+                } else if step.id == "07C" {
+                    ConclusionOutlookDraftingView()
                 } else if step.id == "10" {
                     FactCheckPolishView()
                 } else {
@@ -1384,6 +1386,112 @@ struct IntroductionDraftingView: View {
         }
         .onAppear {
             model.ensureIntroductionSectionSelected()
+        }
+    }
+}
+
+struct ConclusionOutlookDraftingView: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        AppAlignedPage {
+            AppPanel("结论与展望工作区") {
+                DerivedPathRow(title: "结论与展望工作区目录", path: model.stage4ConclusionWorkspaceDir()) {
+                    model.openURLFromPath(model.stage4ConclusionWorkspaceDir())
+                }
+                Text("结论与展望在底层仍是 Stage4 07-09 特殊 section。它不重新筛文献，而是基于已完成正文、Step10 精修/事实核查稿和范文结论结构做收束写作。")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                PathField(title: "论文大纲", path: $model.material.outlinePath, mode: .openFile(["txt", "md"]))
+                TextField("综述题目，可留空", text: $model.material.stage4Topic)
+                TextField("写作语言", text: $model.material.stage4Language)
+                TextField("正文溯源最低引用数", text: $model.material.stage4MinParagraphRefs)
+                PathField(title: "范文结论目录", path: $model.material.stage4ConclusionExemplarDir, mode: .directory)
+                PathField(title: "章节初稿根目录", path: $model.material.stage4OutDir, mode: .directory)
+            }
+
+            AppPanel("准备") {
+                VStack(alignment: .leading, spacing: 8) {
+                    OperationLine(title: "本地") {
+                        OrderedActionButton(order: "1C", title: "生成结论工作区", isDefault: true) { model.makeStage4ConclusionWorkspace() }
+                        ActionArrow()
+                        OrderedActionButton(order: "2C", title: "准备结论材料") { model.prepareStage4ConclusionInputs() }
+                        Spacer()
+                        InlineRunIndicator(isRunning: model.isRunning)
+                    }
+                    Text("准备材料会优先合并各正文 section 的 Step10 精修稿，其次事实核查稿，最后才使用 Stage4 初稿；范文目录可留空，但会生成本地 TODO。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    AuxiliaryActions {
+                        Button("复制结论范文选择提示词") { model.copyStage4ConclusionPrompt(marker: "CONCLUSION_REVIEW_QUEUE_MCP_PROMPT") }
+                        Button("复制结论范文重选提示词") { model.copyStage4ConclusionExemplarReselectPrompt() }
+                        Button("打开 review 文献库") { model.openURLFromPath(model.stage4ConclusionWorkspaceDir() + "/01_inputs/CONCLUSION_review_library.csv") }
+                        Button("打开范文选择文件") { model.openURLFromPath(model.stage4ConclusionWorkspaceDir() + "/01_inputs/CONCLUSION_EXEMPLAR_SELECTION.json") }
+                    }
+                    Text("`复制结论范文选择提示词` 会让本地 AI 只从现有 Zotero 综述文献中收集候选、选择两篇范文来源，并尽量直接准备/校验范文结论材料；`复制结论范文重选提示词` 只从已有 `CONCLUSION_review_library.*` 中重挑两篇，不重新检索、不新增 Zotero 条目。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            AppPanel("线上包与本地闭环") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("线上包 phase")
+                            .frame(width: AppLayout.fieldLabelWidth, alignment: .leading)
+                        TextField("AB", text: $model.material.stage4OnlinePhase)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 120)
+                    }
+                    OperationLine(title: "线上") {
+                        OrderedActionButton(order: "3C", title: "线上输入包", isDefault: true) { model.makeStage4ConclusionOnlinePack() }
+                        ActionArrow()
+                        OrderedActionButton(order: "5", title: "合并输出包") { model.chooseAndMergeStage4ConclusionOnlineOutput() }
+                        ActionArrow()
+                        OrderedActionButton(order: "6", title: "刷新本节") { model.refreshStage4ConclusionProgress() }
+                    }
+                    OperationLine(title: "本地") {
+                        OrderedActionButton(order: "8", title: "复制正文溯源闭环") { model.copyStage4ConclusionPrompt(marker: "LOCAL_EVIDENCE_RESOLVER_PROMPT", preferredRoute: "local_mcp") }
+                        ActionArrow()
+                        OrderedActionButton(order: "9", title: "复制结论C提示") { model.copyStage4ConclusionPrompt(marker: "09_PARAGRAPH_WRITING_PROMPT_TEMPLATE", preferredRoute: "local_mcp") }
+                        ActionArrow()
+                        OrderedActionButton(order: "10", title: "刷新全局") { model.refreshStage4ConclusionProgressAndIndex() }
+                    }
+                    AuxiliaryActions {
+                        Button("复制线上往返提示词") { model.copyStage4ConclusionPrompt(marker: "ONLINE_ROUNDTRIP_PROMPT") }
+                        Button("打开线上往返目录") { model.openURLFromPath(model.stage4ConclusionWorkspaceDir() + "/07_online_roundtrip") }
+                        Button("打开合并正文") { model.openURLFromPath(model.stage4ConclusionWorkspaceDir() + "/01_inputs/CONCLUSION_merged_body_sections.md") }
+                        Button("打开结论 review 文献库") { model.openURLFromPath(model.stage4ConclusionWorkspaceDir() + "/01_inputs/CONCLUSION_review_library.csv") }
+                        Button("打开范文目录") { model.openURLFromPath(model.stage4ConclusionWorkspaceDir() + "/01_inputs/CONCLUSION_exemplar_conclusions") }
+                        Button("打开本地待办") { model.openURLFromPath(model.stage4ConclusionWorkspaceDir() + "/05_audit/LOCAL_AI_TODO.md") }
+                        Button("打开 outputs") { model.openURLFromPath(model.stage4ConclusionWorkspaceDir() + "/03_outputs") }
+                        Button("打开 audit") { model.openURLFromPath(model.stage4ConclusionWorkspaceDir() + "/05_audit") }
+                    }
+                    Text("推荐顺序：先生成工作区，再用本地 AI 的结论范文选择提示词完成选文、准备和范文 QA；若本地 AI 不可用再点准备结论材料。随后生成线上输入包，线上完成 A/B 结构分析和模块化大纲；合并后本地 Step 8 做正文溯源矩阵，Step 9 再写正式结论与展望段落。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            AppPanel("结论核心文件") {
+                FileListView(items: [
+                    "01_inputs/CONCLUSION_merged_body_sections.md",
+                    "01_inputs/CONCLUSION_body_source_index.csv",
+                    "01_inputs/CONCLUSION_review_library.csv",
+                    "01_inputs/CONCLUSION_EXEMPLAR_SELECTION.json",
+                    "01_inputs/CONCLUSION_exemplar_conclusions/*.md",
+                    "02_ai_prompts/SECTION_conclusion_CONCLUSION_REVIEW_QUEUE_MCP_PROMPT.md",
+                    "02_ai_prompts/SECTION_conclusion_LOCAL_EVIDENCE_RESOLVER_PROMPT.md",
+                    "02_ai_prompts/SECTION_conclusion_09_PARAGRAPH_WRITING_PROMPT_TEMPLATE.md",
+                    "07_online_roundtrip/*.zip",
+                    "03_outputs/07_section_literature_analysis.md",
+                    "03_outputs/08_paragraph_outline.md",
+                    "03_outputs/09_section_draft.md"
+                ])
+            }
+        }
+        .onAppear {
+            model.ensureConclusionSectionSelected()
         }
     }
 }

@@ -39,11 +39,12 @@ struct SectionMaterialSettings: Codable {
     var stage4OnlinePhase: String = "AB"
     var stage4IntroQuery: String = ""
     var stage4IntroMaxReviews: String = "80"
+    var stage4ConclusionExemplarDir: String = ""
     var stage4TargetCollection: String = ProcessInfo.processInfo.environment["REVIEWFLOW_TARGET_COLLECTION"] ?? ProcessInfo.processInfo.environment["REVIEWFLOW_ZOTERO_COLLECTION"] ?? ""
 
     enum CodingKeys: String, CodingKey {
         case outlinePath, libraryPath, classificationTable, targetSection, sheetName, outDir, maxPapers, batchSize, includeIndirect, outputsDir, mergedAnalysis
-        case stage4OutDir, stage4WorkspaceDir, stage4Topic, stage4Language, stage4MinParagraphRefs, stage4MCPProfile, stage4OnlinePhase, stage4IntroQuery, stage4IntroMaxReviews, stage4TargetCollection
+        case stage4OutDir, stage4WorkspaceDir, stage4Topic, stage4Language, stage4MinParagraphRefs, stage4MCPProfile, stage4OnlinePhase, stage4IntroQuery, stage4IntroMaxReviews, stage4ConclusionExemplarDir, stage4TargetCollection
     }
 
     init() {}
@@ -71,6 +72,7 @@ struct SectionMaterialSettings: Codable {
         stage4OnlinePhase = try c.decodeIfPresent(String.self, forKey: .stage4OnlinePhase) ?? defaults.stage4OnlinePhase
         stage4IntroQuery = try c.decodeIfPresent(String.self, forKey: .stage4IntroQuery) ?? defaults.stage4IntroQuery
         stage4IntroMaxReviews = try c.decodeIfPresent(String.self, forKey: .stage4IntroMaxReviews) ?? defaults.stage4IntroMaxReviews
+        stage4ConclusionExemplarDir = try c.decodeIfPresent(String.self, forKey: .stage4ConclusionExemplarDir) ?? defaults.stage4ConclusionExemplarDir
         stage4TargetCollection = try c.decodeIfPresent(String.self, forKey: .stage4TargetCollection) ?? defaults.stage4TargetCollection
     }
 }
@@ -892,9 +894,18 @@ STEP06_FULL_RESULT.csv
         pathJoin(stage4RootDir(), stage4SectionSlug("1"))
     }
 
+    func stage4ConclusionWorkspaceDir() -> String {
+        pathJoin(stage4RootDir(), stage4SectionSlug("conclusion"))
+    }
+
     func ensureIntroductionSectionSelected() {
         material.targetSection = "1"
         material.stage4WorkspaceDir = stage4IntroductionWorkspaceDir()
+    }
+
+    func ensureConclusionSectionSelected() {
+        material.targetSection = "conclusion"
+        material.stage4WorkspaceDir = stage4ConclusionWorkspaceDir()
     }
 
     func stage4RootDir() -> String {
@@ -1028,6 +1039,82 @@ STEP06_FULL_RESULT.csv
         })
     }
 
+    func makeStage4ConclusionWorkspace() {
+        if material.outlinePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            material.outlinePath = section.outlinePath
+        }
+        guard !material.outlinePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { appendLog("ERROR: 请先选择 outline 文件。"); return }
+        ensureConclusionSectionSelected()
+        let writingLanguage = material.stage4Language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "English" : material.stage4Language
+        let minParagraphRefs = material.stage4MinParagraphRefs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "0" : material.stage4MinParagraphRefs
+        let mcpProfile = material.stage4MCPProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "local_or_public" : material.stage4MCPProfile
+        var args = [
+            "make-stage4-conclusion-workspace",
+            "--outline", material.outlinePath,
+            "--section", material.targetSection,
+            "--outdir", material.stage4OutDir,
+            "--writing-language", writingLanguage,
+            "--min-paragraph-refs", minParagraphRefs,
+            "--mcp-profile", mcpProfile
+        ]
+        let topic = material.stage4Topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !topic.isEmpty { args.append(contentsOf: ["--topic", topic]) }
+        let collection = material.stage4TargetCollection.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !collection.isEmpty { args.append(contentsOf: ["--target-collection", collection]) }
+        runReviewFlowCLI(args, label: "生成结论与展望特殊章节工作区", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            self.material.stage4WorkspaceDir = self.stage4WorkspaceDir()
+            self.refreshStage4Progress()
+        })
+    }
+
+    func prepareStage4ConclusionInputs() {
+        ensureConclusionSectionSelected()
+        let workspace = stage4WorkspaceDir()
+        let manifest = pathJoin(workspace, "stage4_manifest.json")
+        guard FileManager.default.fileExists(atPath: absolutePath(manifest)) else {
+            appendLog("ERROR: 请先生成结论与展望工作区：\(workspace)")
+            return
+        }
+        var args = ["stage4-prepare-conclusion", "--workspace", workspace]
+        let exemplarDir = material.stage4ConclusionExemplarDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !exemplarDir.isEmpty { args.append(contentsOf: ["--exemplar-dir", exemplarDir]) }
+        runReviewFlowCLI(args, label: "准备结论与展望线上输入材料", module: "reviewflow.step07.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            self.openURLFromPath(self.pathJoin(workspace, "01_inputs"))
+            self.loadStage4QueueStatus()
+        })
+    }
+
+    func copyStage4ConclusionPrompt(marker: String, preferredRoute: String? = nil) {
+        ensureConclusionSectionSelected()
+        copyStage4Prompt(marker: marker, preferredRoute: preferredRoute)
+    }
+
+    func copyStage4ConclusionExemplarReselectPrompt() {
+        copyStage4ConclusionPrompt(marker: "CONCLUSION_EXEMPLAR_RESELECT_MCP_PROMPT")
+    }
+
+    func makeStage4ConclusionOnlinePack() {
+        ensureConclusionSectionSelected()
+        makeStage4OnlinePack()
+    }
+
+    func chooseAndMergeStage4ConclusionOnlineOutput() {
+        ensureConclusionSectionSelected()
+        chooseAndMergeStage4OnlineOutput()
+    }
+
+    func refreshStage4ConclusionProgress() {
+        ensureConclusionSectionSelected()
+        refreshStage4Progress()
+    }
+
+    func refreshStage4ConclusionProgressAndIndex() {
+        ensureConclusionSectionSelected()
+        refreshStage4ProgressAndIndex()
+    }
+
     func copyStage4IntroductionPrompt(marker: String, preferredRoute: String? = nil) {
         ensureIntroductionSectionSelected()
         copyStage4Prompt(marker: marker, preferredRoute: preferredRoute)
@@ -1122,6 +1209,8 @@ STEP06_FULL_RESULT.csv
         if !query.isEmpty { args.append(contentsOf: ["--introduction-query", query]) }
         let maxReviews = material.stage4IntroMaxReviews.trimmingCharacters(in: .whitespacesAndNewlines)
         if !maxReviews.isEmpty { args.append(contentsOf: ["--max-introduction-reviews", maxReviews]) }
+        let conclusionExemplarDir = material.stage4ConclusionExemplarDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !conclusionExemplarDir.isEmpty { args.append(contentsOf: ["--conclusion-exemplar-dir", conclusionExemplarDir]) }
         runReviewFlowCLI(
             args,
             label: "生成 Stage4 线上输入包",
@@ -2779,7 +2868,7 @@ STEP06_FULL_RESULT.csv
     func openCurrentRunDirectory() {
         if selectedStepID == "06" {
             openURLFromPath(section.outDir)
-        } else if selectedStepID == "07" {
+        } else if ["07", "07I", "07C"].contains(selectedStepID) {
             openURLFromPath(stage4WorkspaceDir())
         } else {
             openURLFromPath(section.projectRoot)

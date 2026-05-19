@@ -21,6 +21,12 @@ from .stage4_introduction import (
     is_introduction_manifest,
     prepare_stage4_introduction_inputs,
 )
+from .stage4_conclusion import (
+    CONCLUSION_PREP_SUMMARY,
+    build_conclusion_online_roundtrip_prompt,
+    is_conclusion_manifest,
+    prepare_stage4_conclusion_inputs,
+)
 
 ONLINE_ROUNDTRIP_DIR = "07_online_roundtrip"
 ONLINE_OUTPUT_TEMPLATE_DIR = "OUTPUT_PACKAGE_TEMPLATE"
@@ -80,6 +86,9 @@ def make_stage4_online_input_pack(
     introduction_query: str = "",
     max_introduction_reviews: int = 80,
     introduction_body_root: str | Path | None = None,
+    prepare_conclusion: bool | None = None,
+    conclusion_body_root: str | Path | None = None,
+    conclusion_exemplar_dir: str | Path | None = None,
 ) -> Stage4OnlinePackResult:
     """Create a zip package for an online AI that cannot reliably call MCP.
 
@@ -101,6 +110,16 @@ def make_stage4_online_input_pack(
                 scopus_query=introduction_query,
                 max_reviews=max_introduction_reviews,
                 body_root=introduction_body_root,
+            )
+            manifest = _load_manifest(ws)
+    if is_conclusion_manifest(manifest):
+        prep_summary = ws / CONCLUSION_PREP_SUMMARY
+        should_prepare = prepare_conclusion is True or (prepare_conclusion is None and not prep_summary.exists())
+        if should_prepare:
+            prepare_stage4_conclusion_inputs(
+                ws,
+                body_root=conclusion_body_root,
+                exemplar_dir=conclusion_exemplar_dir,
             )
             manifest = _load_manifest(ws)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -256,6 +275,8 @@ def build_online_roundtrip_prompt(workspace: str | Path, manifest: dict[str, Any
     phase_norm = _normalize_phase(phase)
     if is_introduction_manifest(manifest):
         return build_introduction_online_roundtrip_prompt(manifest, phase=phase_norm)
+    if is_conclusion_manifest(manifest):
+        return build_conclusion_online_roundtrip_prompt(manifest, phase=phase_norm)
     return f"""# ReviewFlow online AI round-trip prompt — {section} {title}
 
 你正在处理 ReviewFlow Stage4 的单个 section。你现在**不能可靠调用 MCP / Zotero / 本地文件工具**，因此必须采用“线上输入包 → 线上输出包 → 本地合并 → 本地 AI/MCP 证据闭环”的工作方式。

@@ -7,6 +7,13 @@ from .section_pack import build_section_index, make_all_section_packs, make_sect
 from .stage4_workspace import build_stage4_index, make_all_stage4_workspaces, make_stage4_workspace, refresh_stage4_progress, register_stage4_manual_fulltext_pdf, register_stage4_manual_supplement_sync
 from .stage4_online_roundtrip import make_stage4_online_input_pack, merge_stage4_online_output
 from .stage4_introduction import make_stage4_introduction_workspace, prepare_stage4_introduction_inputs, queue_stage4_introduction_reviews
+from .stage4_conclusion import (
+    collect_stage4_conclusion_review_candidates,
+    make_stage4_conclusion_workspace,
+    prepare_stage4_conclusion_inputs,
+    queue_stage4_conclusion_reviews,
+    select_stage4_conclusion_exemplars,
+)
 from reviewflow.zotero.library_export import export_zotero_library_table
 from reviewflow.elsevier.client import ElsevierClient, write_json
 
@@ -73,6 +80,17 @@ def main() -> None:
     iw.add_argument("--mcp-profile", default="local_or_public")
     iw.add_argument("--target-collection", default=None)
 
+    cw = sub.add_parser("make-stage4-conclusion-workspace", help="Generate a Stage 4 special-section workspace for conclusion/outlook drafting.")
+    cw.add_argument("--outline", required=True)
+    cw.add_argument("--outdir", required=True, help="Root output directory, e.g. runs/stage4_sections")
+    cw.add_argument("--section", default="conclusion", help="Conclusion/outlook section code. Default: conclusion")
+    cw.add_argument("--section-title", default="Conclusion and outlook")
+    cw.add_argument("--topic", default=None)
+    cw.add_argument("--writing-language", default="English")
+    cw.add_argument("--min-paragraph-refs", type=int, default=0)
+    cw.add_argument("--mcp-profile", default="local_or_public")
+    cw.add_argument("--target-collection", default=None)
+
     sp = sub.add_parser("stage4-progress", help="Refresh progress status for one Stage 4 section workspace.")
     sp.add_argument("--workspace", required=True)
 
@@ -114,6 +132,10 @@ def main() -> None:
     op.add_argument("--introduction-query", default="", help="Optional Scopus query override for introduction prep.")
     op.add_argument("--max-introduction-reviews", type=int, default=80, help="Maximum top-review records to retrieve for introduction prep; capped at 100.")
     op.add_argument("--introduction-body-root", default=None, help="Optional Stage4 body-section root to merge. Default: sibling directory of the introduction workspace.")
+    op.add_argument("--skip-conclusion-prep", action="store_true", help="For conclusion/outlook workspaces, do not auto-refresh merged body/exemplar prep files.")
+    op.add_argument("--refresh-conclusion-prep", action="store_true", help="For conclusion/outlook workspaces, force merged body/exemplar prep before packaging.")
+    op.add_argument("--conclusion-body-root", default=None, help="Optional Stage4 body-section root to merge for conclusion/outlook prep.")
+    op.add_argument("--conclusion-exemplar-dir", default=None, help="Optional directory containing .md/.txt conclusion/outlook exemplars to copy in.")
 
     ip = sub.add_parser("stage4-prepare-introduction", help="Prepare introduction online-pack inputs: merged full library, top-review corpus, exemplar intros, and merged body draft.")
     ip.add_argument("--workspace", required=True)
@@ -128,6 +150,33 @@ def main() -> None:
     iq.add_argument("--query", default="", help="Optional AI-generated Scopus query.")
     iq.add_argument("--max-reviews", type=int, default=80)
     iq.add_argument("--target-collection", default=None)
+
+    cp = sub.add_parser("stage4-prepare-conclusion", help="Prepare conclusion/outlook online-pack inputs: merged body draft and exemplar conclusion files.")
+    cp.add_argument("--workspace", required=True)
+    cp.add_argument("--body-root", default=None)
+    cp.add_argument("--exemplar-dir", default=None, help="Optional directory containing .md/.txt exemplar conclusion/outlook sections to copy in.")
+    cp.add_argument("--no-prefer-stage5", action="store_true", help="Use Stage4 drafts before Step10 factchecked/polished outputs when merging body sections.")
+    cp.add_argument("--no-fetch-exemplar-fulltext", action="store_true")
+
+    cc = sub.add_parser("stage4-collect-conclusion-reviews", help="Collect existing Zotero review candidates for conclusion/outlook exemplars; creates no Zotero ingest plans.")
+    cc.add_argument("--workspace", required=True)
+    cc.add_argument("--query", default="", help="Optional topic/query hint used to rank existing Zotero review candidates.")
+    cc.add_argument("--max-reviews", type=int, default=80)
+    cc.add_argument("--collection", default=None)
+    cc.add_argument("--index-path", default=None)
+
+    cq = sub.add_parser("stage4-queue-conclusion-reviews", help="Search conclusion/outlook top reviews and queue Zotero/library-ops sync plans only.")
+    cq.add_argument("--workspace", required=True)
+    cq.add_argument("--query", default="", help="Optional AI-generated Scopus query.")
+    cq.add_argument("--max-reviews", type=int, default=80)
+    cq.add_argument("--target-collection", default=None)
+
+    cs = sub.add_parser("stage4-select-conclusion-exemplars", help="Record exactly two AI-selected conclusion/outlook exemplar reviews.")
+    cs.add_argument("--workspace", required=True)
+    cs.add_argument("--selections-json", default="", help="JSON list/object containing selected exemplars by doi/ref_id/title.")
+    cs.add_argument("--dois", default="", help="Comma-separated DOI fallback for two selected exemplars.")
+    cs.add_argument("--rationale", default="")
+    cs.add_argument("--selector", default="AI")
 
     zl = sub.add_parser("stage4-sync-zotero-library", help="Rebuild Zotero metadata index and export a current Step07/Stage4 library table.")
     zl.add_argument("--out", required=True, help="Output .xlsx or .csv path for the refreshed library table.")
@@ -222,6 +271,23 @@ def main() -> None:
         print(f"Manifest: {r.manifest_file}")
         print("Next: run stage4-prepare-introduction or stage4-make-online-pack, which auto-prepares if needed.")
 
+    elif args.cmd == "make-stage4-conclusion-workspace":
+        r = make_stage4_conclusion_workspace(
+            args.outline,
+            args.outdir,
+            section=args.section,
+            section_title=args.section_title,
+            topic=args.topic,
+            writing_language=args.writing_language,
+            min_paragraph_refs=args.min_paragraph_refs,
+            mcp_profile=args.mcp_profile,
+            target_collection=args.target_collection,
+        )
+        print(f"Stage 4 conclusion/outlook workspace written to: {r.section_dir}")
+        print(f"AI master prompt: {r.master_prompt_file}")
+        print(f"Manifest: {r.manifest_file}")
+        print("Next: run stage4-prepare-conclusion or stage4-make-online-pack, which auto-prepares if needed.")
+
     elif args.cmd == "stage4-progress":
         progress = refresh_stage4_progress(args.workspace)
         print(f"Stage 4 progress: {progress.get('overall_status')}")
@@ -273,6 +339,7 @@ def main() -> None:
 
     elif args.cmd == "stage4-make-online-pack":
         prep_flag = False if args.skip_introduction_prep else (True if args.refresh_introduction_prep else None)
+        conclusion_prep_flag = False if args.skip_conclusion_prep else (True if args.refresh_conclusion_prep else None)
         result = make_stage4_online_input_pack(
             args.workspace,
             phase=args.phase,
@@ -281,6 +348,9 @@ def main() -> None:
             introduction_query=args.introduction_query,
             max_introduction_reviews=args.max_introduction_reviews,
             introduction_body_root=args.introduction_body_root,
+            prepare_conclusion=conclusion_prep_flag,
+            conclusion_body_root=args.conclusion_body_root,
+            conclusion_exemplar_dir=args.conclusion_exemplar_dir,
         )
         print(f"Online AI input pack written to: {result.zip_file}")
         print(f"Unzipped pack dir: {result.pack_dir}")
@@ -321,6 +391,62 @@ def main() -> None:
         for plan_id in result.library_ops_plan_ids:
             print(f"- plan: {plan_id}")
         print(f"Summary: {result.summary_file}")
+
+    elif args.cmd == "stage4-prepare-conclusion":
+        result = prepare_stage4_conclusion_inputs(
+            args.workspace,
+            body_root=args.body_root,
+            exemplar_dir=args.exemplar_dir,
+            prefer_stage5=not args.no_prefer_stage5,
+            fetch_exemplar_fulltext=not args.no_fetch_exemplar_fulltext,
+        )
+        print(f"Conclusion/outlook prep complete: {result.body_section_count} body sections")
+        print(f"Merged body: {result.merged_body_file}")
+        print(f"Body source index: {result.body_source_index_csv}")
+        print(f"Exemplar files: {len(result.exemplar_files)}")
+        for p in result.exemplar_files:
+            print(f"Exemplar conclusion/outlook: {p}")
+        print(f"Summary: {result.summary_file}")
+
+    elif args.cmd == "stage4-collect-conclusion-reviews":
+        result = collect_stage4_conclusion_review_candidates(
+            args.workspace,
+            zotero_query=args.query,
+            max_reviews=args.max_reviews,
+            collection=args.collection,
+            index_path=args.index_path,
+        )
+        print(f"Existing Zotero conclusion/outlook review candidates: {result.review_count}")
+        print(f"Review library: {result.review_library_csv}")
+        print("Library-ops plans queued for watcher: 0")
+        print(f"Summary: {result.summary_file}")
+
+    elif args.cmd == "stage4-queue-conclusion-reviews":
+        result = queue_stage4_conclusion_reviews(
+            args.workspace,
+            scopus_query=args.query,
+            max_reviews=args.max_reviews,
+            target_collection=args.target_collection,
+        )
+        print(f"Conclusion/outlook review queue complete: {result.review_count} review records")
+        print(f"Review-only library: {result.review_library_csv}")
+        print(f"Library-ops plans queued for watcher: {len(result.library_ops_plan_ids)}")
+        for plan_id in result.library_ops_plan_ids:
+            print(f"- plan: {plan_id}")
+        print(f"Summary: {result.summary_file}")
+
+    elif args.cmd == "stage4-select-conclusion-exemplars":
+        result = select_stage4_conclusion_exemplars(
+            args.workspace,
+            selections_json=args.selections_json,
+            dois_csv=args.dois,
+            rationale=args.rationale,
+            selector=args.selector,
+        )
+        print(f"Conclusion/outlook exemplar selection complete: {result.selected_count} selected")
+        print(f"Selection file: {result.selection_file}")
+        for row in result.selected_rows:
+            print(f"- {row.get('ref_id', '')} {row.get('doi', '')} {row.get('title', '')}")
 
     elif args.cmd == "stage4-sync-zotero-library":
         result = export_zotero_library_table(

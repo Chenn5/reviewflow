@@ -181,6 +181,35 @@ reviewflow-step07 stage4-make-online-pack \
 
 引言线上输入包的主文献上下文是 `01_inputs/INTRO_combined_library_part_*.md`，每 100 篇左右一份，格式接近正文 `SECTION_*_mcp_seed_context.md`，包含正式 `RE***`、ZoteroKey、DOI、章节标签、摘要和 Step06/采用理由；`INTRO_combined_library.csv/jsonl` 只作为机器可读索引。旧项目文献只保留带 `#x.x` / `##x.x` 章节标签的相关条目，未打章节标签的 Zotero 条目不会进入引言线上材料。新综述会分配正式 `RE***`，生成 library-ops Zotero 同步计划，并写入 `06_zotero_writeback/`。若 app 中点击 `复制引言综述入队提示词`，本地 AI 会先生成/验证 Scopus 检索式，再调用 ReviewFlow MCP 执行 `stage4_queue_introduction_reviews`，只负责写入文献同步队列/生成 plan；Zotero 实际同步由 watcher 完成，`INTRO_combined_library*`、范文目录和正文合并稿仍由 app 的 `准备引言材料` 按钮完成。
 
+结论与展望也作为 Stage4 的特殊 section 处理，推荐在正文 section 完成 Step10 事实核查/语言精修后执行。它不重新按章节筛核心证据文献，也不为了范文新增文献；默认从**现有 Zotero 文献库中的综述文献**收集候选，由 AI/MCP 选择两篇结论/展望范文综述，准备范文结尾结构，并在 Step 8 做“正文溯源闭环”：
+
+```bash
+reviewflow-step07 make-stage4-conclusion-workspace \
+  --outline inputs/outline.txt \
+  --section conclusion \
+  --outdir runs/stage4_sections
+
+reviewflow-step07 stage4-collect-conclusion-reviews \
+  --workspace runs/stage4_sections/conclusion \
+  --query 'your topic keywords'
+
+reviewflow-step07 stage4-select-conclusion-exemplars \
+  --workspace runs/stage4_sections/conclusion \
+  --selections-json '[{"doi":"10.xxxx/example-a","reason":"summary-to-outlook structure","narrative_function":"closing synthesis"},{"doi":"10.xxxx/example-b","reason":"future perspectives section","narrative_function":"challenge-to-outlook transition"}]'
+
+reviewflow-step07 stage4-prepare-conclusion \
+  --workspace runs/stage4_sections/conclusion \
+  --exemplar-dir inputs/conclusion_exemplars
+
+reviewflow-step07 stage4-make-online-pack \
+  --workspace runs/stage4_sections/conclusion \
+  --phase AB
+```
+
+也可以在 app 中先点 `复制结论范文选择提示词`，让本地 AI 只从现有 Zotero review 候选中收集并筛选，调用 `stage4_collect_conclusion_reviews`，再调用 `stage4_select_conclusion_exemplars` 选择正好两篇范文来源。这个流程不会新建 Zotero ingest plan；选好后再点 `准备结论材料`，app 会尝试从现有 Zotero 全文/PDF 中抽取 `Conclusion`、`Conclusions and outlook`、`Summary and perspectives`、`Future perspectives` 等结尾章节。
+
+结论线上输入包核心文件是 `01_inputs/CONCLUSION_merged_body_sections.md`、`01_inputs/CONCLUSION_body_source_index.csv/jsonl`、`01_inputs/CONCLUSION_review_library.csv/jsonl/md`、`01_inputs/CONCLUSION_EXEMPLAR_SELECTION.json` 和 `01_inputs/CONCLUSION_exemplar_conclusions/`。合并正文时优先使用每个 section 的 `10_factcheck_polish/03_outputs/revised_sections/section_polished.md`，其次使用事实核查稿，再退回 Stage4 初稿。结论 Step 8 不默认补文献；它要求每个总结句能回到正文，每个展望句能回到正文中的挑战、局限或未解问题。
+
 典型目录：
 
 ```text

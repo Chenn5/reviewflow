@@ -922,6 +922,71 @@ ONLINE_AI_OUTPUT_MANIFEST.json
 """
 
 
+def build_introduction_local_evidence_resolver_prompt(
+    *,
+    section: str,
+    section_title: str,
+    topic: str,
+    writing_language: str,
+    base_prompt: str,
+) -> str:
+    topic_text = clean_text(topic) or clean_text(section_title) or "the review topic"
+    return f"""# ReviewFlow Introduction Step 8 override — local evidence closure
+
+你正在处理 ReviewFlow Stage4 的**引言特殊章节**，不是普通正文 section。
+
+- section: `{section} {section_title}`
+- special_section_type: `introduction`
+- writing language: `{writing_language}`
+- review topic: `{topic_text}`
+
+如果下方通用 Step 8 提示词与本 override 冲突，**本引言 override 优先**。通用提示词中的 MCP 写回、队列核销、Zotero 标签、全文读取和 Step 8/Step 9 边界仍然有效；需要改变的是“文献类型门槛”的解释。
+
+## 引言专用证据规则
+
+1. 引言可以把高质量 review / systematic review / meta-analysis 用作背景综合、领域瓶颈、范围界定、术语框架、争议地图、正文结构预告和范文叙事蓝图。
+2. `INTRO_review_library.*`、`INTRO_combined_library_part_*.md`、`INTRO_exemplar_introductions/` 中的顶刊综述，如果标注为 `publication_type=review_article`、`study_type=review_context`、`research_article_priority=context_only_review`，且有 `non_research_justification`，可以作为引言 context/framing evidence；不要仅因为它不是 original research article 就降级、替换或保留 `research_article_type_validation` 阻塞。
+3. 引言中的 `core` / `direct` 对 review 可以表示“核心背景/框架/综述定位来源”，不等同于“原创实验、计算、临床或数据证据”。不要把普通正文 section 的 core/direct research-article gate 机械套到这些 review 上。
+4. review 不得承载原创实证主张：具体材料性能数值、机制证明、实验/计算方法细节、数据集结论、benchmark 排名或本文后续正文中的原始发现，仍应优先由 original research / methods / dataset/resource paper 或已读全文片段支撑。
+5. 如果某条 review 被线上 AI 或 A/B 大纲用来支撑原创实证细节，Step 8 应把它降级为 `context_only`，并补找/核实 original research 来源；若只是用于背景综合或引言叙事框架，则可闭环为引言可用证据。
+
+## Step 8 对引言 review 的闭环标准
+
+对引言 review/context rows，Step 8 重点核实：
+
+- Zotero 同步或人工同步是否完成；
+- `normalized_ref_id=[REXXX]`、裸 `REXXX` Zotero tag、`#1` 或 `##1` 等章节标签、`stage4:1`、`AI章节分类记录` 是否一致；
+- 范文引言是否已抽取，若文件含 `NEEDS_MANUAL_EXEMPLAR_INTRODUCTION` 则登记本地补全文/补范文任务；
+- 若 Step 9 要引用 review 的具体论述，是否已读取摘要、notes、PDF text 或可用 fulltext snippet；
+- A/B、register 和 Step 8 报告中是否清楚标明该 review 的用途是 background/synthesis/framing，而不是 original empirical evidence。
+
+## 需要研究型论文的情况
+
+只有当引言段落要写以下内容时，才把 original research / methods / dataset/resource paper 作为优先或强制补充：
+
+- 具体材料体系、实验条件、计算方法或数据集；
+- 性能数值、筛选指标、benchmark、定量趋势；
+- 机制证明、失效模式、反例、trade-off 的原创证据；
+- 后续正文 section 的关键原始发现预告。
+
+## 引言 Step 8 输出要求
+
+`STEP8_EVIDENCE_RESOLUTION_REPORT.md` 中请额外加入一节：
+
+```markdown
+## Introduction review/context evidence
+| ref_id | source | publication_type | intended_intro_use | original_empirical_claims_allowed | fulltext_or_intro_exemplar_status | step9_citation_allowed | notes |
+|---|---|---|---|---|---|---|---|
+```
+
+其中 `original_empirical_claims_allowed` 对 review/context 来源通常应为 `no`；`intended_intro_use` 可用 `background_synthesis`、`field_bottleneck`、`scope_framing`、`narrative_blueprint`、`body_preview_context`。
+
+---
+
+{base_prompt.strip()}
+"""
+
+
 def _write_introduction_inputs(
     *,
     sec_dir: Path,
@@ -1078,6 +1143,20 @@ def _write_intro_static_prompt(sec_dir: Path, prefix: str, section: str, title: 
         + "\n",
         encoding="utf-8",
     )
+    local_evidence_path = sec_dir / PROMPT_TARGETS["local_evidence_resolver"].format(prefix=prefix)
+    if local_evidence_path.exists():
+        base_prompt = local_evidence_path.read_text(encoding="utf-8")
+        local_evidence_path.write_text(
+            build_introduction_local_evidence_resolver_prompt(
+                section=section,
+                section_title=title,
+                topic=topic_text,
+                writing_language=writing_language,
+                base_prompt=base_prompt,
+            ).strip()
+            + "\n",
+            encoding="utf-8",
+        )
 
 
 def _load_manifest(ws: Path) -> dict[str, Any]:

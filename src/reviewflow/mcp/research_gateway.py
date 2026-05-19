@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,12 @@ from reviewflow.step07.stage4_introduction import (
     prepare_stage4_introduction_inputs,
     queue_stage4_introduction_reviews,
     select_stage4_introduction_exemplars,
+)
+from reviewflow.step07.stage4_conclusion import (
+    collect_stage4_conclusion_review_candidates,
+    prepare_stage4_conclusion_inputs,
+    queue_stage4_conclusion_reviews,
+    select_stage4_conclusion_exemplars,
 )
 from reviewflow.step07.stage4_mcp_io import (
     append_stage4_action_log,
@@ -660,6 +667,153 @@ def create_server(profile: str = "local"):
             return _stage4_error_payload("stage4_prepare_introduction_inputs", exc, section=section)
 
     @mcp.tool()
+    async def stage4_prepare_conclusion_inputs(
+        section: str,
+        body_root: str = "",
+        exemplar_dir: str = "",
+        prefer_stage5: bool = True,
+        fetch_exemplar_fulltext: bool = True,
+    ) -> dict[str, Any]:
+        """Prepare conclusion/outlook online-pack inputs: merged body draft and exemplar conclusion/outlook files."""
+        try:
+            sec_dir = stage4_root() / section_slug(section)
+            result = prepare_stage4_conclusion_inputs(
+                sec_dir,
+                body_root=body_root or None,
+                exemplar_dir=exemplar_dir or None,
+                prefer_stage5=prefer_stage5,
+                fetch_exemplar_fulltext=fetch_exemplar_fulltext,
+            )
+            return _mcp_ok(
+                {
+                    "section": section,
+                    "workspace": str(result.workspace),
+                    "body_section_count": result.body_section_count,
+                    "merged_body_file": str(result.merged_body_file),
+                    "body_source_index_csv": str(result.body_source_index_csv),
+                    "body_source_index_jsonl": str(result.body_source_index_jsonl),
+                    "exemplar_dir": str(result.exemplar_dir),
+                    "exemplar_files": [str(p) for p in result.exemplar_files],
+                    "summary_file": str(result.summary_file),
+                    "policy": "Conclusion/outlook claims must be grounded in merged body sections; new unsupported facts become local TODOs.",
+                }
+            )
+        except Exception as exc:
+            return _stage4_error_payload("stage4_prepare_conclusion_inputs", exc, section=section)
+
+    @mcp.tool()
+    async def stage4_collect_conclusion_reviews(
+        section: str,
+        zotero_query: str = "",
+        max_reviews: int = 80,
+        collection: str = "",
+        index_path: str = "",
+    ) -> dict[str, Any]:
+        """Collect existing Zotero review candidates for conclusion/outlook exemplars; creates no Zotero ingest plans."""
+        try:
+            sec_dir = stage4_root() / section_slug(section)
+            result = collect_stage4_conclusion_review_candidates(
+                sec_dir,
+                zotero_query=zotero_query,
+                max_reviews=max_reviews,
+                collection=collection or "",
+                index_path=index_path or None,
+            )
+            return _mcp_ok(
+                {
+                    "section": section,
+                    "workspace": str(result.workspace),
+                    "query": result.query,
+                    "review_count": result.review_count,
+                    "review_library_csv": str(result.review_library_csv),
+                    "review_library_jsonl": str(result.review_library_jsonl),
+                    "review_library_md": str(result.review_library_md),
+                    "library_ops_plan_ids": [],
+                    "summary_file": str(result.summary_file),
+                    "zotero_sync_policy": "existing_zotero_items_only_no_new_ingest",
+                    "next_app_action": "Select exactly two exemplars with stage4_select_conclusion_exemplars, then run stage4_prepare_conclusion_inputs and validate exemplar files.",
+                }
+            )
+        except Exception as exc:
+            return _stage4_error_payload("stage4_collect_conclusion_reviews", exc, section=section)
+
+    @mcp.tool()
+    async def stage4_queue_conclusion_reviews(
+        section: str,
+        scopus_query: str = "",
+        max_reviews: int = 80,
+        target_collection: str = "",
+    ) -> dict[str, Any]:
+        """Search conclusion/outlook top reviews and queue Zotero/library-ops sync plans only; watcher performs actual Zotero sync."""
+        try:
+            sec_dir = stage4_root() / section_slug(section)
+            result = queue_stage4_conclusion_reviews(
+                sec_dir,
+                scopus_query=scopus_query,
+                max_reviews=max_reviews,
+                target_collection=target_collection or "",
+            )
+            return _mcp_ok(
+                {
+                    "section": section,
+                    "workspace": str(result.workspace),
+                    "query": result.query,
+                    "review_count": result.review_count,
+                    "review_library_csv": str(result.review_library_csv),
+                    "review_library_jsonl": str(result.review_library_jsonl),
+                    "review_library_md": str(result.review_library_md),
+                    "library_ops_plan_ids": result.library_ops_plan_ids,
+                    "summary_file": str(result.summary_file),
+                    "zotero_sync_policy": "queued_for_library_ops_watcher_only",
+                    "next_app_action": "Let watcher auto-sync queued plans, then run stage4_prepare_conclusion_inputs and validate exemplar files.",
+                }
+            )
+        except Exception as exc:
+            return _stage4_error_payload("stage4_queue_conclusion_reviews", exc, section=section)
+
+    @mcp.tool()
+    async def stage4_select_conclusion_exemplars(
+        section: str,
+        selections_json: str = "",
+        dois_csv: str = "",
+        rationale: str = "",
+        selector: str = "AI",
+    ) -> dict[str, Any]:
+        """Record exactly two AI-selected top-review articles whose conclusion/outlook sections should be extracted as exemplars."""
+        try:
+            sec_dir = stage4_root() / section_slug(section)
+            result = select_stage4_conclusion_exemplars(
+                sec_dir,
+                selections_json=selections_json,
+                dois_csv=dois_csv,
+                rationale=rationale,
+                selector=selector,
+            )
+            return _mcp_ok(
+                {
+                    "section": section,
+                    "workspace": str(result.workspace),
+                    "selected_count": result.selected_count,
+                    "selection_file": str(result.selection_file),
+                    "selected_exemplars": [
+                        {
+                            "ref_id": row.get("ref_id", ""),
+                            "doi": row.get("doi", ""),
+                            "title": row.get("title", ""),
+                            "publication": row.get("publication", ""),
+                            "year": row.get("year", ""),
+                            "reason": row.get("exemplar_selection_reason", ""),
+                            "narrative_function": row.get("exemplar_narrative_function", ""),
+                        }
+                        for row in result.selected_rows
+                    ],
+                    "next_app_action": "Run stage4_prepare_conclusion_inputs next; if exemplar files validate, proceed to the online input pack.",
+                }
+            )
+        except Exception as exc:
+            return _stage4_error_payload("stage4_select_conclusion_exemplars", exc, section=section)
+
+    @mcp.tool()
     async def stage4_queue_introduction_reviews(
         section: str,
         scopus_query: str = "",
@@ -1000,7 +1154,8 @@ def create_server(profile: str = "local"):
             path = next((p for p in candidates if p.exists()), None)
             if path is None:
                 raise FileNotFoundError(f"No queued plan found: {pid}")
-            artifacts = execute_plan(
+            artifacts = await asyncio.to_thread(
+                execute_plan,
                 path,
                 root=queue_root(_queue_root_arg()),
                 prefer_browser=prefer_browser,
@@ -1044,7 +1199,8 @@ def create_server(profile: str = "local"):
         @mcp.tool()
         async def browser_open_login(publisher: str) -> dict[str, Any]:
             """Local-only: open a visible browser for institutional/CARSI login. No credentials are handled by MCP."""
-            return open_publisher_login(
+            return await asyncio.to_thread(
+                open_publisher_login,
                 publisher,
                 profile_dir=os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or None,
                 browser_channel=os.environ.get("REVIEWFLOW_BROWSER_CHANNEL") or None,
@@ -1056,7 +1212,8 @@ def create_server(profile: str = "local"):
         @mcp.tool()
         async def browser_open_debug(publisher: str = "", doi: str = "", url: str = "", cdp_port: int = 0) -> dict[str, Any]:
             """Local-only: open a visible debug browser for manual login/human verification, then later attach to it."""
-            return open_debug_browser(
+            return await asyncio.to_thread(
+                open_debug_browser,
                 publisher=publisher or None,
                 doi=doi or None,
                 url=url or None,
@@ -1068,7 +1225,8 @@ def create_server(profile: str = "local"):
         @mcp.tool()
         async def browser_session_start(open_logins: bool = True) -> dict[str, Any]:
             """Local-only: start/reuse the standard ReviewFlow browser session and optionally open publisher login tabs."""
-            return ensure_browser_session(
+            return await asyncio.to_thread(
+                ensure_browser_session,
                 profile_dir=os.environ.get("REVIEWFLOW_BROWSER_PROFILE_DIR") or None,
                 browser_channel=os.environ.get("REVIEWFLOW_BROWSER_CHANNEL") or None,
                 cdp_port=default_browser_cdp_port(),
@@ -1079,12 +1237,12 @@ def create_server(profile: str = "local"):
         async def browser_session_open_logins(publishers_csv: str = "wiley,acs,rsc,aaas_science,springer,nature") -> dict[str, Any]:
             """Local-only: open publisher login tabs in the standard ReviewFlow browser session."""
             publishers = [x.strip() for x in publishers_csv.split(",") if x.strip()]
-            return open_session_logins(publishers, cdp_url=default_browser_cdp_url())
+            return await asyncio.to_thread(open_session_logins, publishers, cdp_url=default_browser_cdp_url())
 
         @mcp.tool()
         async def browser_session_open_doi(doi: str, publisher_hint: str = "") -> dict[str, Any]:
             """Local-only: open one DOI landing page in the standard ReviewFlow browser session."""
-            return open_session_doi(doi, publisher_hint=publisher_hint, cdp_url=default_browser_cdp_url())
+            return await asyncio.to_thread(open_session_doi, doi, publisher_hint=publisher_hint, cdp_url=default_browser_cdp_url())
 
         @mcp.tool()
         async def browser_download_fulltext_for_plan(plan_id: str, browser_cdp_url: str = "") -> dict[str, Any]:
