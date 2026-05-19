@@ -533,6 +533,8 @@ def build_conclusion_online_roundtrip_prompt(manifest: dict[str, Any], *, phase:
 - writing language: `{language}`
 - 你不能调用 MCP / Zotero / 本地文件工具，只能使用上传包中的 `section_context/` 材料。
 - 不要新增未在正文中出现的新事实、实验数据、工业标准、政策目标或未经正文铺垫的未来方向。
+- 范文文件只作为**结构、语气、段落功能和抽象层次**参考；绝不能把范文中的事实、材料体系、数据或结论当作当前综述证据。
+- 若 phase 为 `AB`，你只做 A/B：结论材料分析与段落蓝图。不要撰写正式结论段落，不要伪装完成 Step 9。
 
 ## 1. 必读输入文件
 
@@ -540,35 +542,86 @@ def build_conclusion_online_roundtrip_prompt(manifest: dict[str, Any], *, phase:
 
 1. `section_context/01_inputs/CONCLUSION_merged_body_sections.md`：结论与展望的唯一事实母体，按 section 合并已完成正文；优先包含 Step10 精修稿或事实核查稿。
 2. `section_context/01_inputs/CONCLUSION_body_source_index.csv` 或 `.jsonl`：每个正文来源的 section、标题、文件来源和状态。
-3. `section_context/01_inputs/CONCLUSION_exemplar_conclusions/`：用户提供或准备的高质量范文结论/展望部分。若目录只有 README 或缺失范文，不得假装已分析范文；必须登记到 `LOCAL_AI_TODO.md`。
-4. `section_context/01_inputs/*outline_context.md`：删除旧结论后的完整大纲和已解析 body sections。
-5. `section_context/03_outputs/07_section_literature_analysis.md`、`08_paragraph_outline.md`：如果已有 A/B 输出，继续完善，不要无故重写已完成且合理的结构。
+3. `section_context/01_inputs/CONCLUSION_PREP_SUMMARY.json`：确认正文与范文材料准备状态。
+4. `section_context/01_inputs/CONCLUSION_EXEMPLAR_SELECTION.json`：确认范文来源、选择理由和 narrative function。
+5. `section_context/01_inputs/CONCLUSION_exemplar_conclusions/`：用户提供或本地流程准备好的高质量范文结论/展望部分。若目录只有 README、文件包含 `NEEDS_MANUAL_EXEMPLAR_CONCLUSION` / TODO、或片段明显过短，不得假装已分析范文；必须登记到 `LOCAL_AI_TODO.md`。
+   - 范文截取/清洗已由本地流程完成；线上 AB 阶段不要重新从 PDF 截取范文，不要改写范文原文，也不要把范文内容扩写成“看似原文”的段落。
+   - 如果范文文件标注 `extracted_from_mineru_markdown`，说明它来自本地 MinerU 转 Markdown 后的结尾部分抽取；你只需要基于该文件做结构解构。
+6. `section_context/01_inputs/*outline_context.md`：删除旧结论后的完整大纲和已解析 body sections。
+7. `section_context/03_outputs/07_section_literature_analysis.md`、`08_paragraph_outline.md`：如果已有 A/B 输出，继续完善，不要无故重写已完成且合理的结构。
 
-## 2. A/B 阶段目标
+## 2. AB contract：对齐 guidance Step 18 的结论写作流程
 
-phase `{phase}` 若包含 A/B，你必须完成：
+phase `{phase}` 若包含 A/B，你必须严格执行 guidance Step 18 的“结构解构与写作蓝图”逻辑，但输出到 ReviewFlow 的 A/B 文件中：
 
-1. `03_outputs/07_section_literature_analysis.md`：这里的 A 不是普通文献分析，而是“结论材料分析”。必须包含：
-   - 范文结论/展望写作蓝图：功能模块、段落数量、回顾总结与前瞻展望的语气区别、具体性控制、转折方式；
-   - 正文核心结论归纳：按 section 提炼已完成正文真正支持的高层结论；
-   - 未来展望依据表：每个展望方向必须对应正文中的挑战、局限、未解问题或方法边界；
-   - 风险清单：正文没有铺垫、不能写入结论的方向。
-2. `03_outputs/08_paragraph_outline.md`：模块化段落大纲。每段必须标注：
-   - `module`: retrospective_summary / transition / outlook / closing_synthesis
-   - `body_basis`: 对应正文 section 或关键句来源
-   - `abstraction_level`: conceptual / methodological / field-level
-   - `future_tense_instruction`: 仅对展望段使用 could / may / remains to be investigated 等建议性表达
-   - `forbidden_content`: 不允许加入的新事实、新数据或未铺垫方向
-3. `05_audit/evidence_gap_register.csv`：记录正文依据不足或展望无铺垫的段落。
-4. `05_audit/online_todo_register.csv` 和 `05_audit/LOCAL_AI_TODO.md`：记录缺范文、缺正文、需要人工确认的结论范围。
+1. 先做范文结构解构，禁止简单摘要范文内容。每篇范文至少分析：
+   - `functional_modules`: retrospective_summary / transition / outlook / closing_synthesis 等功能模块；
+   - `physical_paragraph_count`: 每个模块对应的物理段落数量；
+   - `outlook_internal_organization`: 展望模块内部如何分点、并列、递进或收束；
+   - `abstraction_level`: 范文如何避免具体文献和数据罗列，保持概念层、方法论层或领域层表达；
+   - `future_language`: could be explored / may provide / remains to be investigated / future studies could focus on 等建议性表达，以及是否避免 must / should / need to 这类强制口吻；
+   - `specificity_control`: 总结段是否可概括性提及性能或现象，展望段是否避免具体实验数据；
+   - `voice_and_tone`: 第一/第三人称、总结与展望的语气差异；
+   - `transition_strategy`: 从总结过渡到挑战、再过渡到未来方向的关键转折方式。
+2. 再做当前综述的正文事实归纳。`CONCLUSION_merged_body_sections.md` 是唯一事实母体：
+   - 按正文 section 提炼当前综述已经支持的核心总结，不要从范文或常识补事实；
+   - 把分散技术点整合为更高层次科学概念，不要写成正文式文献综述或 RE-by-RE 罗列；
+   - 每个未来展望方向必须能映射到正文中出现过的 challenge / limitation / unresolved question / method boundary。
+3. 最后生成模块化结论/展望大纲：
+   - 严格对齐范文提炼出的功能模块，而不是照搬范文事实；
+   - 提升概括层次，避免具体材料、具体数据、具体性能参数堆砌；
+   - 明确哪里可以使用概括性数据，数据必须来自正文；展望段默认不得使用具体实验数据；
+   - 章节号继承正文最后一章编号，每个末级段落必须标注所属模块、核心论点、论证逻辑链、前瞻性表达指令、内容要点、建议句式与段落长度。
 
-## 3. Step 8 / Step 9 边界
+## 3. A 输出：`03_outputs/07_section_literature_analysis.md`
+
+这里的 A 不是普通文献分析，而是**结论材料分析**。必须包含以下小节：
+
+1. `Input QA`
+   - merged body 是否有真实正文；
+   - source index 中纳入了哪些 section、source_type 与 char_count；
+   - 范文文件是否可用，是否存在 TODO / NEEDS_MANUAL_EXEMPLAR_CONCLUSION / 过短片段。
+2. `Exemplar Blueprint Table`
+   - 每篇范文一行或多行，列出功能模块、段落数量、抽象层次、前瞻性语言、具体性控制、转折方式、可借鉴写法。
+   - 明确写一句：范文只用于结构和语气，不能作为当前综述事实证据。
+3. `Body-Supported Core Conclusions Table`
+   - 按正文 section 提炼当前综述可支持的高层结论；
+   - 每条都标注 body_basis，即来自哪个 section 或正文关键句群。
+4. `Summary-to-Outlook Bridge`
+   - 把“已完成正文支持的总结”转化为“仍需解决的问题/局限/边界”，再转化为“可写入结论的未来方向”。
+5. `Outlook Basis Matrix`
+   - 每个展望方向必须列出：outlook_claim, body_challenge_or_limitation, supporting_body_section, allowed_specificity, suggested_future_language, risk_level。
+6. `Forbidden Claims / Risk Register`
+   - 列出正文没有铺垫、范文中出现但不能搬入当前综述、或需要本地人工确认的方向。
+
+## 4. B 输出：`03_outputs/08_paragraph_outline.md`
+
+生成模块化段落大纲，而不是正式正文。每个段落必须包含：
+
+- `paragraph_id`
+- `heading_or_role`
+- `module`: retrospective_summary / transition / outlook / closing_synthesis
+- `core_claim`
+- `body_basis`: 对应正文 section、正文关键句群或 source index 条目
+- `reasoning_chain`: 从正文事实到结论/展望的逻辑链
+- `abstraction_level`: conceptual / methodological / field-level
+- `allowed_specificity`: 可否概括提及数据；如果可以，数据必须来自正文
+- `future_tense_instruction`: 仅对展望段使用 could / may / remains to be investigated / future studies could focus on 等建议性表达
+- `exemplar_blueprint_used`: 使用了哪篇范文的哪类结构技巧
+- `forbidden_content`: 不允许加入的新事实、新数据、新文献、未铺垫方向或范文事实
+- `step8_traceability_requirement`: Step 8/事实核查时必须验证的正文依据
+
+AB 阶段不要在 `09_paragraphs/P*.md` 或 `09_section_draft.md` 写正式结论段落；如模板必须保留，可只写 `C0 brief / not started because phase=AB`。
+
+## 5. Step 8 / Step 9 边界
 
 - Step 8 不是补文献主线，而是**正文溯源闭环**：每个总结句必须能映射到正文；每个展望句必须能映射到正文中的挑战、局限或未解问题。
 - Step 9 才写正式结论段落。写作时避免正文式文献综述、避免具体文献罗列、避免在展望段使用具体实验数据。
 - 结论/展望通常不需要新增 `[ONLINE_SUPP:*]`。如你确实认为需要新增文献，只能登记为本地 TODO，不得在结论草稿中当作已闭环证据使用。
+- `05_audit/evidence_gap_register.csv`：记录正文依据不足或展望无铺垫的段落。
+- `05_audit/online_todo_register.csv` 和 `05_audit/LOCAL_AI_TODO.md`：记录缺范文、缺正文、需要人工确认的结论范围。
 
-## 4. 输出包要求
+## 6. 输出包要求
 
 请把结果写入 `OUTPUT_PACKAGE_TEMPLATE/`：
 
@@ -584,7 +637,7 @@ phase `{phase}` 若包含 A/B，你必须完成：
 ONLINE_AI_OUTPUT_MANIFEST.json
 ```
 
-如果 phase 为 AB，`09_*` 可以不写或只写 C0 brief；如果 phase 为 C/PARAGRAPH，必须先确认对应段落正文依据已经闭环。
+如果 phase 为 AB，`09_*` 不写正式段落，只写 C0 brief 或保持模板占位；如果 phase 为 C/PARAGRAPH，必须先确认对应段落正文依据已经闭环。
 """
 
 

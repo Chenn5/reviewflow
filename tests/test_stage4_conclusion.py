@@ -389,6 +389,13 @@ def test_conclusion_online_pack_auto_prepares_special_prompt() -> None:
 
         prompt_text = pack.prompt_file.read_text(encoding="utf-8")
         assert "Conclusion/outlook special section" in prompt_text
+        assert "AB contract" in prompt_text
+        assert "范文只用于结构和语气，不能作为当前综述事实证据" in prompt_text
+        assert "CONCLUSION_PREP_SUMMARY.json" in prompt_text
+        assert "CONCLUSION_EXEMPLAR_SELECTION.json" in prompt_text
+        assert "Exemplar Blueprint Table" in prompt_text
+        assert "Outlook Basis Matrix" in prompt_text
+        assert "AB 阶段不要在 `09_paragraphs/P*.md` 或 `09_section_draft.md` 写正式结论段落" in prompt_text
         assert (pack.pack_dir / "section_context" / CONCLUSION_MERGED_BODY_MD).exists()
         summary = pack.pack_dir / "section_context" / "01_inputs" / "CONCLUSION_PREP_SUMMARY.json"
         assert summary.exists()
