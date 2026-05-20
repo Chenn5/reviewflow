@@ -80,6 +80,56 @@ struct SectionMaterialSettings: Codable {
 struct Stage5PolishSettings: Codable {
     var targetJournal: String = ""
     var styleExamplesPath: String = ""
+    var manuscriptTitle: String = ""
+    var manuscriptLanguageWorkspace: String = ""
+    var manuscriptFactcheckWorkspace: String = ""
+    var preferStage5Manuscript: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case targetJournal, styleExamplesPath, manuscriptTitle, manuscriptLanguageWorkspace, manuscriptFactcheckWorkspace, preferStage5Manuscript
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        targetJournal = try c.decodeIfPresent(String.self, forKey: .targetJournal) ?? ""
+        styleExamplesPath = try c.decodeIfPresent(String.self, forKey: .styleExamplesPath) ?? ""
+        manuscriptTitle = try c.decodeIfPresent(String.self, forKey: .manuscriptTitle) ?? ""
+        manuscriptLanguageWorkspace = try c.decodeIfPresent(String.self, forKey: .manuscriptLanguageWorkspace) ?? ""
+        manuscriptFactcheckWorkspace = try c.decodeIfPresent(String.self, forKey: .manuscriptFactcheckWorkspace) ?? ""
+        preferStage5Manuscript = try c.decodeIfPresent(Bool.self, forKey: .preferStage5Manuscript) ?? false
+    }
+}
+
+struct FigurePlanningSettings: Codable {
+    var workspace: String = "runs/11_figures"
+    var manuscriptPath: String = "runs/stage5_manuscript_factcheck/03_outputs/manuscript_factchecked.md"
+    var figureExamplesPath: String = ""
+    var exampleMaterialsPath: String = ""
+    var referenceMapPath: String = "runs/stage4_sections/GLOBAL_RE_REGISTRY.csv"
+    var manuscriptTitle: String = ""
+    var targetJournal: String = ""
+    var figureRequirements: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case workspace, manuscriptPath, figureExamplesPath, exampleMaterialsPath, referenceMapPath, manuscriptTitle, targetJournal, figureRequirements
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let defaults = FigurePlanningSettings()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        workspace = try c.decodeIfPresent(String.self, forKey: .workspace) ?? defaults.workspace
+        manuscriptPath = try c.decodeIfPresent(String.self, forKey: .manuscriptPath) ?? defaults.manuscriptPath
+        figureExamplesPath = try c.decodeIfPresent(String.self, forKey: .figureExamplesPath) ?? defaults.figureExamplesPath
+        exampleMaterialsPath = try c.decodeIfPresent(String.self, forKey: .exampleMaterialsPath) ?? defaults.exampleMaterialsPath
+        referenceMapPath = try c.decodeIfPresent(String.self, forKey: .referenceMapPath) ?? defaults.referenceMapPath
+        manuscriptTitle = try c.decodeIfPresent(String.self, forKey: .manuscriptTitle) ?? defaults.manuscriptTitle
+        targetJournal = try c.decodeIfPresent(String.self, forKey: .targetJournal) ?? defaults.targetJournal
+        figureRequirements = try c.decodeIfPresent(String.self, forKey: .figureRequirements) ?? defaults.figureRequirements
+    }
 }
 
 struct MCPSettings: Codable {
@@ -338,6 +388,7 @@ struct PersistedReviewFlowSettings: Codable {
     var section: SectionClassificationSettings
     var material: SectionMaterialSettings
     var stage5: Stage5PolishSettings
+    var figures: FigurePlanningSettings
     var mcp: MCPSettings
     var zoteroWeb: ZoteroWebAPISettings
     var watcher: LibraryOpsWatcherSettings
@@ -345,7 +396,7 @@ struct PersistedReviewFlowSettings: Codable {
     var projectSync: RemoteProjectSyncSettings
 
     enum CodingKeys: String, CodingKey {
-        case selectedStepID, showInspector, section, material, stage5, mcp, zoteroWeb, watcher, fulltext, projectSync
+        case selectedStepID, showInspector, section, material, stage5, figures, mcp, zoteroWeb, watcher, fulltext, projectSync
     }
 
     init(
@@ -354,6 +405,7 @@ struct PersistedReviewFlowSettings: Codable {
         section: SectionClassificationSettings,
         material: SectionMaterialSettings,
         stage5: Stage5PolishSettings,
+        figures: FigurePlanningSettings,
         mcp: MCPSettings,
         zoteroWeb: ZoteroWebAPISettings,
         watcher: LibraryOpsWatcherSettings,
@@ -365,6 +417,7 @@ struct PersistedReviewFlowSettings: Codable {
         self.section = section
         self.material = material
         self.stage5 = stage5
+        self.figures = figures
         self.mcp = mcp
         self.zoteroWeb = zoteroWeb
         self.watcher = watcher
@@ -379,6 +432,7 @@ struct PersistedReviewFlowSettings: Codable {
             section: SectionClassificationSettings(),
             material: SectionMaterialSettings(),
             stage5: Stage5PolishSettings(),
+            figures: FigurePlanningSettings(),
             mcp: MCPSettings(),
             zoteroWeb: ZoteroWebAPISettings(),
             watcher: LibraryOpsWatcherSettings(),
@@ -391,6 +445,7 @@ struct PersistedReviewFlowSettings: Codable {
         section = try c.decodeIfPresent(SectionClassificationSettings.self, forKey: .section) ?? defaults.section
         material = try c.decodeIfPresent(SectionMaterialSettings.self, forKey: .material) ?? defaults.material
         stage5 = try c.decodeIfPresent(Stage5PolishSettings.self, forKey: .stage5) ?? defaults.stage5
+        figures = try c.decodeIfPresent(FigurePlanningSettings.self, forKey: .figures) ?? defaults.figures
         mcp = try c.decodeIfPresent(MCPSettings.self, forKey: .mcp) ?? defaults.mcp
         zoteroWeb = try c.decodeIfPresent(ZoteroWebAPISettings.self, forKey: .zoteroWeb) ?? defaults.zoteroWeb
         watcher = try c.decodeIfPresent(LibraryOpsWatcherSettings.self, forKey: .watcher) ?? defaults.watcher
@@ -406,6 +461,7 @@ final class ReviewFlowModel: ObservableObject {
     @Published var section = SectionClassificationSettings()
     @Published var material = SectionMaterialSettings()
     @Published var stage5 = Stage5PolishSettings()
+    @Published var figures = FigurePlanningSettings()
     @Published var mcp = MCPSettings()
     @Published var zoteroWeb = ZoteroWebAPISettings()
     @Published var watcher = LibraryOpsWatcherSettings()
@@ -423,6 +479,9 @@ final class ReviewFlowModel: ObservableObject {
     @Published var stage4EvidenceClosureStatus: String = "证据闭环：请先刷新本节进度。"
     @Published var stage4EvidenceTodos: [Stage4EvidenceTodo] = []
     @Published var stage5Status: String = "Step10：请先生成或刷新事实核查/语言精修工作区。"
+    @Published var manuscriptLanguageStatus: String = "全文语言逻辑：请先生成工作区或刷新进度。"
+    @Published var manuscriptFactcheckStatus: String = "全文事实核查：请先完成语言逻辑精修并生成事实核查工作区。"
+    @Published var figureStatus: String = "配图：请先生成工作区或刷新进度。"
     @Published var stage4ShowOpenTodosOnly: Bool = true {
         didSet {
             guard oldValue != stage4ShowOpenTodosOnly else { return }
@@ -484,6 +543,15 @@ final class ReviewFlowModel: ObservableObject {
         if projectSync.localProjectDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             projectSync.localProjectDir = section.projectRoot
         }
+        if figures.workspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            figures.workspace = "runs/11_figures"
+        }
+        if figures.referenceMapPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            figures.referenceMapPath = pathJoin(stage4SectionsRootDir(), "GLOBAL_RE_REGISTRY.csv")
+        }
+        if figures.manuscriptPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            figures.manuscriptPath = "runs/stage5_manuscript_factcheck/03_outputs/manuscript_factchecked.md"
+        }
         if !loadedPersistedSettings && FileManager.default.fileExists(atPath: URL(fileURLWithPath: root).appendingPathComponent("runs/demo_step10/outline.md").path) {
             section.outlinePath = "runs/demo_step10/outline.md"
             material.outlinePath = "runs/demo_step10/outline.md"
@@ -523,6 +591,7 @@ final class ReviewFlowModel: ObservableObject {
             section: section,
             material: material,
             stage5: stage5,
+            figures: figures,
             mcp: mcp,
             zoteroWeb: zoteroWeb,
             watcher: watcher,
@@ -551,6 +620,7 @@ final class ReviewFlowModel: ObservableObject {
             section = payload.section
             material = payload.material
             stage5 = payload.stage5
+            figures = payload.figures
             mcp = payload.mcp
             zoteroWeb = payload.zoteroWeb
             watcher = payload.watcher
@@ -1263,6 +1333,399 @@ STEP06_FULL_RESULT.csv
 
     func stage5Dir() -> String {
         pathJoin(stage4WorkspaceDir(), "10_factcheck_polish")
+    }
+
+    func stage4SectionsRootDir() -> String {
+        let raw = material.stage4OutDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "runs/stage4_sections" : raw
+    }
+
+    func manuscriptLanguageWorkspaceDir() -> String {
+        let raw = stage5.manuscriptLanguageWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty { return raw }
+        let root = URL(fileURLWithPath: absolutePath(stage4SectionsRootDir()))
+        return root.deletingLastPathComponent().appendingPathComponent("stage5_manuscript_language_logic").path
+    }
+
+    func manuscriptFactcheckWorkspaceDir() -> String {
+        let raw = stage5.manuscriptFactcheckWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty { return raw }
+        let language = URL(fileURLWithPath: absolutePath(manuscriptLanguageWorkspaceDir()))
+        return language.deletingLastPathComponent().appendingPathComponent("stage5_manuscript_factcheck").path
+    }
+
+    func makeManuscriptLanguageWorkspace() {
+        let root = stage4SectionsRootDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(root)) else {
+            appendLog("ERROR: 找不到 Stage4 sections 根目录：\(root)")
+            return
+        }
+        let workspace = manuscriptLanguageWorkspaceDir()
+        stage5.manuscriptLanguageWorkspace = workspace
+        stage5.manuscriptFactcheckWorkspace = manuscriptFactcheckWorkspaceDir()
+        var args = ["make-language-logic-workspace", "--stage4-root", root, "--outdir", workspace]
+        let title = stage5.manuscriptTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { args.append(contentsOf: ["--title", title]) }
+        let journal = stage5.targetJournal.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !journal.isEmpty { args.append(contentsOf: ["--target-journal", journal]) }
+        let style = stage5.styleExamplesPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !style.isEmpty { args.append(contentsOf: ["--style-examples", style]) }
+        let language = material.stage4Language.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !language.isEmpty { args.append(contentsOf: ["--writing-language", language]) }
+        if stage5.preferStage5Manuscript { args.append("--prefer-stage5") }
+        runReviewFlowCLI(args, label: "生成全文语言逻辑工作区", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+            self?.loadManuscriptLanguageStatus()
+        })
+    }
+
+    func makeManuscriptLanguageOnlinePack() {
+        let root = stage4SectionsRootDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(root)) else {
+            appendLog("ERROR: 找不到 Stage4 sections 根目录：\(root)")
+            return
+        }
+        let workspace = manuscriptLanguageWorkspaceDir()
+        stage5.manuscriptLanguageWorkspace = workspace
+        stage5.manuscriptFactcheckWorkspace = manuscriptFactcheckWorkspaceDir()
+        var args = ["language-logic-make-online-pack", "--stage4-root", root, "--workspace-outdir", workspace]
+        let title = stage5.manuscriptTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { args.append(contentsOf: ["--title", title]) }
+        let journal = stage5.targetJournal.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !journal.isEmpty { args.append(contentsOf: ["--target-journal", journal]) }
+        let style = stage5.styleExamplesPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !style.isEmpty { args.append(contentsOf: ["--style-examples", style]) }
+        let language = material.stage4Language.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !language.isEmpty { args.append(contentsOf: ["--writing-language", language]) }
+        if stage5.preferStage5Manuscript { args.append("--prefer-stage5") }
+        runReviewFlowCLI(args, label: "生成全文语言逻辑线上精修包", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+            guard let self else { return }
+            self.openURLFromPath(self.pathJoin(self.manuscriptLanguageWorkspaceDir(), "07_online_roundtrip"))
+            self.loadManuscriptLanguageStatus()
+        })
+    }
+
+    func refreshManuscriptLanguageProgress() {
+        let workspace = manuscriptLanguageWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(workspace)) else {
+            manuscriptLanguageStatus = "全文语言逻辑：尚未创建工作区。"
+            appendLog("ERROR: 请先生成全文语言逻辑工作区：\(workspace)")
+            return
+        }
+        runReviewFlowCLI(["language-logic-progress", "--workspace", workspace], label: "刷新全文语言逻辑进度", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+            self?.loadManuscriptLanguageStatus()
+        })
+    }
+
+    func chooseAndMergeManuscriptLanguageOutput() {
+        let workspace = manuscriptLanguageWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(pathJoin(workspace, "manuscript_language_manifest.json"))) else {
+            appendLog("ERROR: 请先生成全文语言逻辑工作区：\(workspace)")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "选择全文语言逻辑线上 AI 返回输出包 zip 或输出目录"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        mergeManuscriptLanguageOutput(url.path)
+    }
+
+    func mergeManuscriptLanguageOutput(_ input: String) {
+        let workspace = manuscriptLanguageWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(input)) else {
+            appendLog("ERROR: 找不到全文语言逻辑输出包：\(input)")
+            return
+        }
+        runReviewFlowCLI(
+            ["language-logic-merge-online-output", "--workspace", workspace, "--input", input],
+            label: "合并全文语言逻辑输出包",
+            module: "reviewflow.step10.cli",
+            afterSuccess: { [weak self] in self?.loadManuscriptLanguageStatus() }
+        )
+    }
+
+    func copyManuscriptLanguagePrompt() {
+        let path = pathJoin(pathJoin(manuscriptLanguageWorkspaceDir(), "02_ai_prompts"), "MANUSCRIPT_LANGUAGE_LOGIC_POLISH_PROMPT.md")
+        guard FileManager.default.fileExists(atPath: absolutePath(path)) else {
+            appendLog("ERROR: 未找到全文语言逻辑提示词，请先生成工作区：\(path)")
+            return
+        }
+        let text = (try? String(contentsOfFile: absolutePath(path), encoding: .utf8)) ?? ""
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: 全文语言逻辑提示词为空：\(path)")
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        appendLog("全文语言逻辑提示词已复制到剪贴板：\(path)")
+    }
+
+    func loadManuscriptLanguageStatus() {
+        let progressPath = absolutePath(pathJoin(manuscriptLanguageWorkspaceDir(), "manuscript_language_progress.json"))
+        guard
+            let data = FileManager.default.contents(atPath: progressPath),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            manuscriptLanguageStatus = "全文语言逻辑：尚未创建或刷新工作区。"
+            return
+        }
+        let next = (obj["next_actions"] as? [String])?.first ?? ""
+        manuscriptLanguageStatus = [
+            "状态：\(obj["overall_status"] as? String ?? "")",
+            "sections=\(obj["section_count"] ?? 0)；source rows=\(obj["source_rows"] ?? 0)",
+            "merged=\((obj["merged_manuscript_ready"] as? Bool ?? false) ? "done" : "missing")；polished=\((obj["polished_manuscript_ready"] as? Bool ?? false) ? "done" : "missing")；report=\((obj["revision_report_ready"] as? Bool ?? false) ? "done" : "missing")",
+            "change rows=\(obj["language_logic_change_rows"] ?? 0)；logic issues=\(obj["language_logic_issue_rows"] ?? 0)；meaning-change risks=\(obj["meaning_change_risk_rows"] ?? 0)；CJK chars=\(obj["cjk_chars_in_polished_manuscript"] ?? 0)",
+            next.isEmpty ? "" : "下一步：\(next)"
+        ].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    func makeManuscriptFactcheckWorkspace() {
+        let languageWorkspace = manuscriptLanguageWorkspaceDir()
+        let polished = pathJoin(pathJoin(languageWorkspace, "03_outputs"), "manuscript_language_polished.md")
+        guard FileManager.default.fileExists(atPath: absolutePath(polished)) else {
+            appendLog("ERROR: 请先完成全文语言逻辑精修稿：\(polished)")
+            return
+        }
+        let workspace = manuscriptFactcheckWorkspaceDir()
+        stage5.manuscriptFactcheckWorkspace = workspace
+        runReviewFlowCLI(
+            ["make-factcheck-workspace", "--language-workspace", languageWorkspace, "--outdir", workspace],
+            label: "生成全文事实核查工作区",
+            module: "reviewflow.step10.cli",
+            afterSuccess: { [weak self] in self?.loadManuscriptFactcheckStatus() }
+        )
+    }
+
+    func refreshManuscriptFactcheckProgress() {
+        let workspace = manuscriptFactcheckWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(workspace)) else {
+            manuscriptFactcheckStatus = "全文事实核查：尚未创建工作区。"
+            appendLog("ERROR: 请先生成全文事实核查工作区：\(workspace)")
+            return
+        }
+        runReviewFlowCLI(["factcheck-progress", "--workspace", workspace], label: "刷新全文事实核查进度", module: "reviewflow.step10.cli", afterSuccess: { [weak self] in
+            self?.loadManuscriptFactcheckStatus()
+        })
+    }
+
+    func chooseAndMergeManuscriptFactcheckOutput() {
+        let workspace = manuscriptFactcheckWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(pathJoin(workspace, "manuscript_factcheck_manifest.json"))) else {
+            appendLog("ERROR: 请先生成全文事实核查工作区：\(workspace)")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "选择全文事实核查输出包 zip 或输出目录"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        mergeManuscriptFactcheckOutput(url.path)
+    }
+
+    func mergeManuscriptFactcheckOutput(_ input: String) {
+        let workspace = manuscriptFactcheckWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(input)) else {
+            appendLog("ERROR: 找不到全文事实核查输出包：\(input)")
+            return
+        }
+        runReviewFlowCLI(
+            ["factcheck-merge-output", "--workspace", workspace, "--input", input],
+            label: "合并全文事实核查输出包",
+            module: "reviewflow.step10.cli",
+            afterSuccess: { [weak self] in self?.loadManuscriptFactcheckStatus() }
+        )
+    }
+
+    func copyManuscriptFactcheckPrompt() {
+        let path = pathJoin(pathJoin(manuscriptFactcheckWorkspaceDir(), "02_ai_prompts"), "MANUSCRIPT_FACTCHECK_PROMPT.md")
+        guard FileManager.default.fileExists(atPath: absolutePath(path)) else {
+            appendLog("ERROR: 未找到全文事实核查提示词，请先生成工作区：\(path)")
+            return
+        }
+        let text = (try? String(contentsOfFile: absolutePath(path), encoding: .utf8)) ?? ""
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: 全文事实核查提示词为空：\(path)")
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        appendLog("全文事实核查提示词已复制到剪贴板：\(path)")
+    }
+
+    func loadManuscriptFactcheckStatus() {
+        let progressPath = absolutePath(pathJoin(manuscriptFactcheckWorkspaceDir(), "manuscript_factcheck_progress.json"))
+        guard
+            let data = FileManager.default.contents(atPath: progressPath),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            manuscriptFactcheckStatus = "全文事实核查：尚未创建或刷新工作区。"
+            return
+        }
+        let next = (obj["next_actions"] as? [String])?.first ?? ""
+        manuscriptFactcheckStatus = [
+            "状态：\(obj["overall_status"] as? String ?? "")",
+            "sentences=\(obj["sentence_count"] ?? 0)；plan rows=\(obj["plan_rows"] ?? 0)；audit rows=\(obj["audit_rows"] ?? 0)；problem rows=\(obj["problem_audit_rows"] ?? 0)",
+            "polished input=\((obj["polished_manuscript_ready"] as? Bool ?? false) ? "done" : "missing")；factchecked manuscript=\((obj["factchecked_manuscript_ready"] as? Bool ?? false) ? "done" : "missing")；summary=\((obj["factcheck_summary_ready"] as? Bool ?? false) ? "done" : "missing")",
+            "open claim issues=\(obj["open_claim_issues"] ?? 0)；open fulltext followups=\(obj["open_fulltext_followups"] ?? 0)",
+            next.isEmpty ? "" : "下一步：\(next)"
+        ].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    func figureWorkspaceDir() -> String {
+        let raw = figures.workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "runs/11_figures" : raw
+    }
+
+    func makeFigureWorkspace() {
+        let workspace = figureWorkspaceDir()
+        figures.workspace = workspace
+        var args = ["make-figure-workspace", "--outdir", workspace]
+        if let manuscript = existingOptionalFigureInput(figures.manuscriptPath, label: "论文全文") {
+            args.append(contentsOf: ["--manuscript", manuscript])
+        }
+        if let examples = existingOptionalFigureInput(figures.figureExamplesPath, label: "配图范文") {
+            args.append(contentsOf: ["--figure-examples", examples])
+        }
+        if let materials = existingOptionalFigureInput(figures.exampleMaterialsPath, label: "范文 PDF/图片材料包") {
+            args.append(contentsOf: ["--figure-example-materials", materials])
+        }
+        if let refMap = existingOptionalFigureInput(figures.referenceMapPath, label: "RE / 文献映射") {
+            args.append(contentsOf: ["--reference-map", refMap])
+        }
+        let title = figures.manuscriptTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { args.append(contentsOf: ["--title", title]) }
+        let journal = figures.targetJournal.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !journal.isEmpty { args.append(contentsOf: ["--target-journal", journal]) }
+        let requirements = figures.figureRequirements.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !requirements.isEmpty { args.append(contentsOf: ["--figure-requirements", requirements]) }
+        runReviewFlowCLI(args, label: "生成 Step11 配图工作区", module: "reviewflow.step11.cli", afterSuccess: { [weak self] in
+            self?.loadFigureStatus()
+        })
+    }
+
+    private func existingOptionalFigureInput(_ raw: String, label: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        if FileManager.default.fileExists(atPath: absolutePath(value)) {
+            return value
+        }
+        appendLog("WARNING: \(label) 路径不存在，先生成占位输入：\(value)")
+        return nil
+    }
+
+    func refreshFigureProgress() {
+        let workspace = figureWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(workspace)) else {
+            figureStatus = "配图：尚未创建工作区。"
+            appendLog("ERROR: 请先生成配图工作区：\(workspace)")
+            return
+        }
+        runReviewFlowCLI(["figure-progress", "--workspace", workspace], label: "刷新 Step11 配图进度", module: "reviewflow.step11.cli", afterSuccess: { [weak self] in
+            self?.loadFigureStatus()
+        })
+    }
+
+    func makeFigureStrategyOnlinePack(includeImages: Bool = false) {
+        let workspace = figureWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(pathJoin(workspace, "figure_workspace_manifest.json"))) else {
+            appendLog("ERROR: 请先生成配图工作区：\(workspace)")
+            return
+        }
+        var args = ["make-strategy-online-pack", "--workspace", workspace]
+        if includeImages {
+            args.append("--include-example-images")
+        }
+        runReviewFlowCLI(
+            args,
+            label: includeImages ? "生成 Step11 策略线上往返包（范文+图）" : "生成 Step11 策略线上往返包（范文）",
+            module: "reviewflow.step11.cli",
+            afterSuccess: { [weak self] in
+                guard let self else { return }
+                self.openURLFromPath(self.pathJoin(workspace, "07_roundtrip"))
+                self.loadFigureStatus()
+            }
+        )
+    }
+
+    func chooseAndMergeFigureOutput() {
+        let workspace = figureWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(pathJoin(workspace, "figure_workspace_manifest.json"))) else {
+            appendLog("ERROR: 请先生成配图工作区：\(workspace)")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "选择配图 AI 返回输出包 zip 或输出目录"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        mergeFigureOutput(url.path)
+    }
+
+    func mergeFigureOutput(_ input: String) {
+        let workspace = figureWorkspaceDir()
+        guard FileManager.default.fileExists(atPath: absolutePath(input)) else {
+            appendLog("ERROR: 找不到配图输出包：\(input)")
+            return
+        }
+        runReviewFlowCLI(
+            ["merge-figure-output", "--workspace", workspace, "--input", input],
+            label: "合并 Step11 配图输出包",
+            module: "reviewflow.step11.cli",
+            afterSuccess: { [weak self] in self?.loadFigureStatus() }
+        )
+    }
+
+    func copyFigurePrompt(kind: String) {
+        let names = [
+            "example": "FIGURE_EXAMPLE_DIGEST_PROMPT.md",
+            "example_digest": "FIGURE_EXAMPLE_DIGEST_PROMPT.md",
+            "strategy": "FIGURE_STRATEGY_ANALYSIS_PROMPT.md",
+            "roadmap": "FIGURE_EXECUTION_ROADMAP_PROMPT.md",
+            "source": "FIGURE_SOURCE_TRACE_AND_PERMISSION_PROMPT.md"
+        ]
+        guard let name = names[kind] else {
+            appendLog("ERROR: 未知配图提示词类型：\(kind)")
+            return
+        }
+        let path = pathJoin(pathJoin(figureWorkspaceDir(), "02_ai_prompts"), name)
+        guard FileManager.default.fileExists(atPath: absolutePath(path)) else {
+            appendLog("ERROR: 未找到配图提示词，请先生成工作区：\(path)")
+            return
+        }
+        let text = (try? String(contentsOfFile: absolutePath(path), encoding: .utf8)) ?? ""
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: 配图提示词为空：\(path)")
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        appendLog("配图提示词已复制到剪贴板：\(path)")
+    }
+
+    func loadFigureStatus() {
+        let progressPath = absolutePath(pathJoin(figureWorkspaceDir(), "figure_progress.json"))
+        guard
+            let data = FileManager.default.contents(atPath: progressPath),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            figureStatus = "配图：尚未创建或刷新工作区。"
+            return
+        }
+        let next = (obj["next_actions"] as? [String])?.first ?? ""
+        let missing = (obj["missing_inputs"] as? [String]) ?? []
+        figureStatus = [
+            "状态：\(obj["overall_status"] as? String ?? "")",
+            "example materials=\(obj["example_material_files"] ?? 0)；figures=\(obj["figure_rows"] ?? 0)；source images=\(obj["source_image_rows"] ?? 0)；permissions=\(obj["permission_rows"] ?? 0)；open permissions=\(obj["open_permissions"] ?? 0)",
+            "strategy=\((obj["strategy_report_ready"] as? Bool ?? false) ? "done" : "missing")；roadmap=\((obj["execution_roadmap_ready"] as? Bool ?? false) ? "done" : "missing")；captions=\((obj["captions_ready"] as? Bool ?? false) ? "done" : "missing")",
+            missing.isEmpty ? "" : "缺少输入：\(missing.joined(separator: ", "))",
+            next.isEmpty ? "" : "下一步：\(next)"
+        ].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     func makeStage5Workspace() {
@@ -2435,6 +2898,18 @@ STEP06_FULL_RESULT.csv
         let root = inferProjectRoot()
         section.projectRoot = root
         let label = isRemote ? "远程 MCP" : "本地 MCP"
+        let backend = backendRoot(forWorkspaceRoot: root)
+        guard backendRootReady(backend) else {
+            if isRemote {
+                mcp.remoteEnabled = false
+                remoteMCPStatus = "启动失败"
+            } else {
+                mcp.localEnabled = false
+                localMCPStatus = "启动失败"
+            }
+            appendLog("ERROR: \(label) 无法启动：找不到 ReviewFlow 后端代码目录。当前写作项目：\(root)。请设置 REVIEWFLOW_BACKEND_ROOT=/Users/chenn/Document2/reviewflow，或把 ReviewFlow 后端放到 ~/Document2/reviewflow。")
+            return
+        }
         let stage4Root = stage4RootForMCP(workspaceRoot: root)
         let queueRoot = libraryOpsQueueRoot(workspaceRoot: root)
         syncSharedEnvLocalForAppSettings(workspaceRoot: root, showLog: false)
@@ -2442,6 +2917,8 @@ STEP06_FULL_RESULT.csv
         let currentStage4Manifest = pathJoin(pathJoin(stage4Root, stage4SectionSlug(sectionCode)), "stage4_manifest.json")
         let command = mcpShellCommand(profile: profile, transport: transport, host: host, port: port, includeWriteTokenHint: isRemote)
         appendLog("▶︎ 启动\(label)：\(transport) \(host):\(port)")
+        appendLog("\(label) workspace=\(root)")
+        appendLog("\(label) backend=\(backend)")
         appendLog("\(label) 自动注入 REVIEWFLOW_STAGE4_ROOT=\(stage4Root)")
         appendLog("\(label) 自动注入 REVIEWFLOW_PLAN_QUEUE_DIR=\(queueRoot)")
         if FileManager.default.fileExists(atPath: currentStage4Manifest) {
@@ -3122,10 +3599,31 @@ STEP06_FULL_RESULT.csv
         if let bundled = Self.bundledBackendRoot() {
             return bundled
         }
+        let dotenv = dotenvEnvironment(path: Self.sharedEnvLocalPath())
+        let env = ProcessInfo.processInfo.environment
+        for key in ["REVIEWFLOW_BACKEND_ROOT", "REVIEWFLOW_SOURCE_ROOT", "REVIEWFLOW_CODE_ROOT"] {
+            if let value = env[key], Self.isProjectRoot(value) {
+                return URL(fileURLWithPath: value).standardizedFileURL.path
+            }
+            if let value = dotenv[key], Self.isProjectRoot(value) {
+                return URL(fileURLWithPath: value).standardizedFileURL.path
+            }
+        }
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        for rel in ["Document2/reviewflow", "Documents/reviewflow", "Desktop/reviewflow", "Developer/reviewflow", "Code/reviewflow", "reviewflow"] {
+            let candidate = home.appendingPathComponent(rel).standardizedFileURL.path
+            if Self.isProjectRoot(candidate) {
+                return candidate
+            }
+        }
         if let root = Self.findProjectRoot(startingAt: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)) {
             return root
         }
         return workspaceRoot
+    }
+
+    private func backendRootReady(_ backend: String) -> Bool {
+        Self.isProjectRoot(backend)
     }
 
     private func runReviewFlowCLI(_ args: [String], label: String, module: String = "reviewflow.step10.cli", extraEnvironment: [String: String] = [:], timeoutSeconds: TimeInterval? = nil, afterFinish: ((ProcessResult) -> Void)? = nil, afterSuccess: (() -> Void)? = nil) {
@@ -3137,10 +3635,16 @@ STEP06_FULL_RESULT.csv
         section.projectRoot = root
         syncSharedEnvLocalForAppSettings(workspaceRoot: root, showLog: false)
         let backend = backendRoot(forWorkspaceRoot: root)
+        guard backendRootReady(backend) else {
+            appendLog("ERROR: 找不到 ReviewFlow 后端代码目录。当前写作项目：\(root)。请设置 REVIEWFLOW_BACKEND_ROOT=/Users/chenn/Document2/reviewflow，或把 ReviewFlow 后端放到 ~/Document2/reviewflow。")
+            return
+        }
         let python = pythonExecutable(workspaceRoot: root, backendRoot: backend)
         let env = reviewFlowEnvironment(workspaceRoot: root, backendRoot: backend, extraEnvironment: extraEnvironment)
         isRunning = true
         appendLog("▶︎ \(label)")
+        appendLog("workspace=\(root)")
+        appendLog("backend=\(backend)")
         appendLog("\(python) -m \(module) \(args.joined(separator: " "))")
 
         Task.detached {

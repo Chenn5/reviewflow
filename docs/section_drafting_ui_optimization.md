@@ -5,8 +5,10 @@
 ```text
 01–06 = 整体文献库准备
 07-09 = 具体 section 初稿写作
-10 = 事实核查、语言精修
-11 以后 = 摘要/配图、投稿准备（引言和结论与展望作为 07-09 的特殊 section 处理）
+10 = 全文语言与逻辑精修、全文事实核查
+11 = 配图策略、素材与版权
+12 = 摘要写作
+13 = 引用排版与投稿准备（引言和结论与展望作为 07-09 的特殊 section 处理）
 ```
 
 因此左侧工作流不再把 07、08、09 拆成三个主步骤，而是归并为：
@@ -31,30 +33,21 @@ Research MCP 暴露 `stage4_*` 文件工具后，本地 AI 和远程 AI 都可�
 
 UI 现在支持在当前 section 工作区中生成线上输入包，并把线上 AI 返回的输出包合并回本地。线上 AI 推荐承担 A 文献分析和 B 段落大纲；C 逐段最终写作默认交给本地 AI，因为 C 通常需要 PDF/全文和 Zotero 证据闭环。线上新增文献用 `[ONLINE_SUPP:*]` 标记，合并后由本地 AI/MCP 在 Step 8 检索同步到 Zotero，并写入 `AI章节分类记录`；Step 8 只闭合证据，不写 C 正文。Step 9 才写 C 逐段初稿。待本地处理事项集中在 `05_audit/online_todo_register.csv` 和 `05_audit/LOCAL_AI_TODO.md`。ScienceDirect/Elsevier 全文必须先走 MCP/API，失败后才允许浏览器或人工补充。
 
-## Step 10：section 级事实核查与语言精修
+## Step 10：全文语言逻辑精修与全文事实核查
 
-Step 10 不把所有 section 先合并再核查，而是接在每个 Stage4 section workspace 后面运行：
-
-```text
-runs/stage4_sections/x.x/10_factcheck_polish/
-```
-
-本地 AI 事实核查路线：
+新的推荐主线是在标题、引言、正文和结论都已有初稿后，先做全文级语言与逻辑精修，再基于语言精修完成稿做全文逐句事实核查：
 
 ```bash
-reviewflow-step10 make-stage5-workspace --workspace runs/stage4_sections/2.1
+reviewflow-step10 make-language-logic-workspace --stage4-root runs/stage4_sections --title "Your manuscript title"
+reviewflow-step10 language-logic-make-online-pack --stage4-root runs/stage4_sections --title "Your manuscript title"
+reviewflow-step10 language-logic-merge-online-output --workspace runs/stage5_manuscript_language_logic --input <online-returned.zip>
+reviewflow-step10 make-factcheck-workspace --language-workspace runs/stage5_manuscript_language_logic
+reviewflow-step10 factcheck-merge-output --workspace runs/stage5_manuscript_factcheck --input <local-ai-returned.zip-or-folder>
 ```
 
-生成 `10_factcheck_polish/02_ai_prompts/*LOCAL_FACTCHECK_PROMPT.md`，用户可复制给本地 AI 执行。本地 AI 只做事实核查和事实层面的保守修订，写入 `section_fact_check.csv`、`FACT_CHECK_SUMMARY.md`、`claim_issue_register.csv` 和 `section_factchecked_for_polish.md`；不做目标期刊语言精修。
+GUI 也已接入同一流程：Python Tk Step10 页面只保留 `0 全文语言逻辑` 和 `1 全文事实核查` tabs；macOS 原生 app 的 Step10 页面只保留“全文语言与逻辑精修”和“全文事实核查”面板。两端都可选择 Stage4 sections 根目录、全文语言逻辑工作区、标题、目标期刊/范文，并执行“生成全文工作区 / 复制全文精修提示词 / 生成线上精修包 / 合并线上返回包 / 生成事实核查工作区 / 复制事实核查提示词 / 合并核查输出包 / 刷新进度”。
 
-线上 AI 语言精修往返路线：
-
-```bash
-reviewflow-step10 stage5-make-online-pack --workspace runs/stage4_sections/2.1
-reviewflow-step10 stage5-merge-online-output --workspace runs/stage4_sections/2.1 --input <online-returned.zip>
-```
-
-线上包以本地生成的 `section_factchecked_for_polish.md` 为主正文底稿，并携带 `section_fact_check.csv`、`FACT_CHECK_SUMMARY.md`、claim issue 和 target style examples。线上 AI 只做表达、衔接、术语一致性和目标期刊风格精修，不重新事实核查、不修改 fact-check 表。返回内容只合并到 `10_factcheck_polish/`，不会自动覆盖 Stage4 初稿。所有 section 都完成后，再进入整篇合并后的术语统一、重复检查和全局逻辑扫尾。
+语言逻辑步骤输出 `merged_manuscript_raw.md`、`manuscript_language_polished.md`、`language_logic_revision_report.md`、`language_logic_issue_register.csv` 和 `meaning_change_risk_register.csv`。它检查段落流、论证链、重复/矛盾、句子通顺度、术语一致性和学术英文自然度；不做正式事实核查，不新增事实。事实核查步骤把 `manuscript_language_polished.md` 作为唯一待核查正文，生成 `sentence_inventory.csv`、`factcheck_plan.csv`、`sentence_evidence_audit.csv`、`manuscript_factchecked.md`、`FACTCHECK_SUMMARY.md`、`claim_issue_register.csv` 和 `fulltext_followup_register.csv`。
 
 ## Python Tk GUI
 
@@ -91,7 +84,7 @@ macOS 侧边栏同样只保留 `07-09 章节初稿写作 section_drafting`。内
 
 ## 为什么隐藏兼容工具
 
-无 MCP 或线上 AI 无法访问 Zotero 时，仍可以退回旧的 section_material_pack 上传包流程；需要机构登录下载全文时，也仍可通过 library_ops CLI 执行 queue plan。它们不再出现在普通写作 UI 中，避免用户误把“旧材料包 / 全文执行器”当成章节初稿写作的必经步骤。
+无 MCP 或线上 AI 无法访问 Zotero 时，仍可以退回旧的 section_material_pack 上传包流程；旧的 section 级 Step10 CLI 也暂时保留作历史 workspace 兼容和调试用途。它们不再出现在普通写作 UI 中，避免用户误把“旧材料包 / section 级核查路线”当成当前主流程的必经步骤。
 
 ### Step 8 copied prompt readability update — 2026-05-05
 

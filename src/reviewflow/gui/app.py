@@ -37,6 +37,26 @@ from reviewflow.step07.merge_validate import merge_section_outputs, validate_sec
 from reviewflow.zotero.library_export import export_zotero_library_table
 from reviewflow.stage5.online_roundtrip import make_stage5_online_input_pack, merge_stage5_online_output
 from reviewflow.stage5.workspace import make_stage5_workspace, refresh_stage5_progress
+from reviewflow.stage5.manuscript_language import (
+    default_manuscript_language_workspace,
+    make_manuscript_language_online_pack,
+    make_manuscript_language_workspace,
+    merge_manuscript_language_online_output,
+    refresh_manuscript_language_progress,
+)
+from reviewflow.stage5.manuscript_factcheck import (
+    default_manuscript_factcheck_workspace,
+    make_manuscript_factcheck_workspace,
+    merge_manuscript_factcheck_output,
+    refresh_manuscript_factcheck_progress,
+)
+from reviewflow.step11.figures import (
+    default_figure_workspace,
+    make_figure_strategy_online_pack,
+    make_figure_workspace,
+    merge_figure_output,
+    refresh_figure_progress,
+)
 from reviewflow.gui.workflow import WORKFLOW_STEPS, WorkflowStep
 from reviewflow.fulltext import resolve_fulltext
 from reviewflow.fulltext.browser_downloader import browser_session_open_doi, browser_session_open_logins, browser_session_status, ensure_browser_session
@@ -166,6 +186,20 @@ class ReviewFlowApp(tk.Tk):
         self.vars["step10_stage4_workspace"] = sv(self.vars["step07_stage4_workspace"].get())
         self.vars["step10_target_journal"] = sv("")
         self.vars["step10_style_examples"] = sv("")
+        self.vars["step10_manuscript_stage4_root"] = sv(self.vars["step07_stage4_outdir"].get())
+        self.vars["step10_manuscript_workspace"] = sv(str(default_manuscript_language_workspace(self.vars["step07_stage4_outdir"].get())))
+        self.vars["step10_manuscript_title"] = sv("")
+        self.vars["step10_manuscript_prefer_stage5"] = bv(False)
+        self.vars["step10_factcheck_language_workspace"] = sv(self.vars["step10_manuscript_workspace"].get())
+        self.vars["step10_factcheck_workspace"] = sv(str(default_manuscript_factcheck_workspace(self.vars["step10_manuscript_workspace"].get())))
+        self.vars["step11_workspace"] = sv(str(default_figure_workspace(Path.cwd())))
+        self.vars["step11_manuscript"] = sv("runs/stage5_manuscript_factcheck/03_outputs/manuscript_factchecked.md")
+        self.vars["step11_figure_examples"] = sv("")
+        self.vars["step11_example_materials"] = sv("")
+        self.vars["step11_reference_map"] = sv("runs/stage4_sections/GLOBAL_RE_REGISTRY.csv")
+        self.vars["step11_target_journal"] = sv("")
+        self.vars["step11_title"] = sv("")
+        self.vars["step11_figure_requirements"] = sv("")
 
         self.vars["mcp_remote_transport"].trace_add("write", self._refresh_remote_public_url)
         self.vars["mcp_remote_public_url"].trace_add("write", lambda *_: None)
@@ -242,6 +276,8 @@ class ReviewFlowApp(tk.Tk):
             self._render_section_materials(step)
         elif step.code == "10":
             self._render_stage5_factcheck_polish(step)
+        elif step.code == "11":
+            self._render_figure_planning(step)
         else:
             self._render_step_overview(step)
 
@@ -517,7 +553,7 @@ class ReviewFlowApp(tk.Tk):
             justify="left",
         ).pack(anchor="w", pady=(0, 10))
 
-        ttk.Label(card, text="辅助：完整 11 步说明", style="SectionTitle.TLabel").pack(anchor="w", pady=(2, 4))
+        ttk.Label(card, text="辅助：章节写作 11 步说明", style="SectionTitle.TLabel").pack(anchor="w", pady=(2, 4))
         mainline = tk.Label(
             card,
             text=(
@@ -692,10 +728,10 @@ class ReviewFlowApp(tk.Tk):
         top = self._card(wrapper, pad=16)
         top.pack(fill="x", pady=(0, 12))
         ttk.Label(top, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
-        self._paragraph(top, "Step 10 接在每个 Stage4 section 初稿之后运行，并拆成两条明确路线：本地 AI 先逐 paragraph / 逐句事实核查，产出事实核查表和保守事实修订交接稿；线上 AI 再基于这个交接稿做语言精修。线上返回包只合并到 10_factcheck_polish/，不会覆盖 Stage4 初稿。")
+        self._paragraph(top, "推荐主线：标题、引言、正文和结论都已有初稿后，先做全文级语言与逻辑精修，再基于语言精修完成稿做全文逐句事实核查。界面只保留全文路线，避免 section 级旧流程和整稿流程混用。")
         flow = tk.Label(
             top,
-            text="输入：09_section_draft + Pxx 段落 + A/B + Step8 证据闭环报告 → 本地 AI 事实核查 → section_factchecked_for_polish.md → 线上 AI 语言精修 + 范文 → 精修稿 / revision register → 人工逐项接受或改写",
+            text="全文路线：merged_manuscript_raw.md → 线上 AI 语言与逻辑精修 → manuscript_language_polished.md + meaning_change_risk_register.csv → 本地 AI 逐句事实核查 → manuscript_factchecked.md",
             bg=CARD_BG,
             fg=PRIMARY,
             font=("Microsoft YaHei UI", 10, "bold"),
@@ -708,13 +744,157 @@ class ReviewFlowApp(tk.Tk):
         body.pack(fill="both", expand=True)
         notebook = ttk.Notebook(body)
         notebook.pack(fill="both", expand=True)
-        tab1 = ttk.Frame(notebook); tab2 = ttk.Frame(notebook); tab3 = ttk.Frame(notebook)
-        notebook.add(tab1, text="1 本地事实核查")
-        notebook.add(tab2, text="2 线上语言精修")
-        notebook.add(tab3, text="3 进度/审查")
-        self._render_stage5_local_tab(tab1)
-        self._render_stage5_online_tab(tab2)
-        self._render_stage5_progress_tab(tab3)
+        tab0 = ttk.Frame(notebook); tabf = ttk.Frame(notebook)
+        notebook.add(tab0, text="0 全文语言逻辑")
+        notebook.add(tabf, text="1 全文事实核查")
+        self._render_manuscript_language_tab(tab0)
+        self._render_manuscript_factcheck_tab(tabf)
+
+    def _render_figure_planning(self, step: WorkflowStep) -> None:
+        wrapper = ttk.Frame(self.content)
+        wrapper.pack(fill="both", expand=True)
+        top = self._card(wrapper, pad=16)
+        top.pack(fill="x", pady=(0, 12))
+        ttk.Label(top, text=f"{step.code}. {step.title}", style="SectionTitle.TLabel").pack(anchor="w")
+        self._paragraph(top, "Step 11 会生成配图工作区：先用本地 AI 一次性准备范文 PDF/图片材料包并整理成 figure_examples.md，再做配图叙事策略分析，随后基于自己的论文生成逐图执行路线图，最后把引用图溯源、图注、排版和版权授权闭环到清单。")
+        flow = tk.Label(
+            top,
+            text="配图路线：范文 PDF/截图/caption → figure_examples.md → strategy report → execution roadmap → figure_inventory/source_image_register/permission_register → captions + permissions",
+            bg=CARD_BG,
+            fg=PRIMARY,
+            font=("Microsoft YaHei UI", 10, "bold"),
+            wraplength=920,
+            justify="left",
+        )
+        flow.pack(anchor="w", pady=(10, 0))
+
+        card = self._card(wrapper)
+        card.pack(fill="both", expand=True)
+        ttk.Label(card, text="配图工作区", style="SectionTitle.TLabel").pack(anchor="w")
+        self._dir_row(card, "配图工作区", "step11_workspace")
+        self._path_row(card, "论文全文", "step11_manuscript", filetypes=(("Markdown / Text", "*.md *.txt"), ("All files", "*.*")))
+        self._path_row(card, "配图范文", "step11_figure_examples", filetypes=(("Markdown / Text", "*.md *.txt"), ("All files", "*.*")))
+        self._path_or_dir_row(card, "原始范文 PDF或材料目录", "step11_example_materials", filetypes=(("PDF / image / text", "*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.md *.txt"), ("All files", "*.*")))
+        self._path_row(card, "RE / 文献映射", "step11_reference_map", filetypes=(("CSV / Markdown", "*.csv *.md *.txt"), ("All files", "*.*")))
+        self._entry_row(card, "论文标题，可留空", "step11_title")
+        self._entry_row(card, "目标期刊/风格", "step11_target_journal")
+        self._entry_row(card, "图表要求简述", "step11_figure_requirements")
+        actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(14, 10))
+        ttk.Button(actions, text="生成配图工作区", style="Primary.TButton", command=self._generate_figure_workspace).pack(side="left")
+        ttk.Button(actions, text="复制一站式范文整理提示词", command=lambda: self._copy_figure_prompt("example_digest")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="复制策略提示词", command=lambda: self._copy_figure_prompt("strategy")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="复制路线图提示词", command=lambda: self._copy_figure_prompt("roadmap")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="复制溯源版权提示词", command=lambda: self._copy_figure_prompt("source_trace")).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="合并 AI 输出包", command=self._merge_figure_output).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="刷新进度", command=self._refresh_figure_progress).pack(side="left", padx=(10, 0))
+        files = ttk.Frame(card, style="Card.TFrame"); files.pack(fill="x", pady=(0, 10))
+        ttk.Button(files, text="打开工作区", command=lambda: self._open_path(self._figure_workspace())).pack(side="left")
+        ttk.Button(files, text="打开 prompts", command=lambda: self._open_path(self._figure_workspace() / "02_ai_prompts")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开范文包", command=lambda: self._open_path(self._figure_workspace() / "01_inputs" / "figure_examples.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开范文材料", command=lambda: self._open_path(self._figure_workspace() / "01_inputs" / "example_review_materials")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开输出模板", command=lambda: self._open_path(self._figure_workspace() / "07_roundtrip" / "OUTPUT_PACKAGE_TEMPLATE")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开路线图", command=lambda: self._open_path(self._figure_workspace() / "03_outputs" / "figure_execution_roadmap.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开配图清单", command=lambda: self._open_path(self._figure_workspace() / "05_audit" / "figure_inventory.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开版权清单", command=lambda: self._open_path(self._figure_workspace() / "05_audit" / "permission_register.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开图注", command=lambda: self._open_path(self._figure_workspace() / "03_outputs" / "figure_captions.md")).pack(side="left", padx=(10, 0))
+        self.figure_status = tk.Label(
+            card,
+            text="等待生成配图工作区。",
+            bg="#EFF6FF",
+            fg=TEXT,
+            font=("Microsoft YaHei UI", 10),
+            wraplength=980,
+            justify="left",
+            anchor="w",
+            padx=12,
+            pady=10,
+        )
+        self.figure_status.pack(fill="x", pady=(4, 8))
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_figures = self._log_box(card, height=12)
+        self._load_figure_snapshot()
+
+    def _render_manuscript_language_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="全文级语言与逻辑精修：先合并完整英文 manuscript，再进入逐句事实核查", style="SectionTitle.TLabel").pack(anchor="w")
+        self._dir_row(card, "Stage4 sections 根目录", "step10_manuscript_stage4_root")
+        self._dir_row(card, "全文语言逻辑工作区", "step10_manuscript_workspace")
+        self._entry_row(card, "稿件标题，可留空", "step10_manuscript_title")
+        self._entry_row(card, "目标期刊/风格标签", "step10_target_journal")
+        self._path_row(card, "范文/风格样例，可留空", "step10_style_examples", filetypes=(("Markdown / Text", "*.md *.txt"), ("All files", "*.*")))
+        actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(14, 10))
+        ttk.Button(actions, text="生成全文工作区", style="Primary.TButton", command=self._generate_manuscript_language_workspace).pack(side="left")
+        ttk.Button(actions, text="复制全文精修提示词", command=self._copy_manuscript_language_prompt).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="生成线上精修包", command=self._make_manuscript_language_online_pack).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="合并线上返回包", command=self._merge_manuscript_language_online_output).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="刷新进度", command=self._refresh_manuscript_language_progress).pack(side="left", padx=(10, 0))
+        files = ttk.Frame(card, style="Card.TFrame"); files.pack(fill="x", pady=(0, 10))
+        ttk.Button(files, text="打开工作区", command=lambda: self._open_path(self._manuscript_language_workspace())).pack(side="left")
+        ttk.Button(files, text="打开合并稿", command=lambda: self._open_path(self._manuscript_language_workspace() / "01_inputs" / "merged_manuscript_raw.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开精修稿", command=lambda: self._open_path(self._manuscript_language_workspace() / "03_outputs" / "manuscript_language_polished.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开 change log", command=lambda: self._open_path(self._manuscript_language_workspace() / "05_audit" / "language_logic_change_log.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开 risk register", command=lambda: self._open_path(self._manuscript_language_workspace() / "05_audit" / "meaning_change_risk_register.csv")).pack(side="left", padx=(10, 0))
+        self.manuscript_language_status = tk.Label(
+            card,
+            text="等待生成全文语言逻辑工作区。",
+            bg="#EFF6FF",
+            fg=TEXT,
+            font=("Microsoft YaHei UI", 10),
+            wraplength=980,
+            justify="left",
+            anchor="w",
+            padx=12,
+            pady=10,
+        )
+        self.manuscript_language_status.pack(fill="x", pady=(4, 8))
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_manuscript_language = self._log_box(card, height=12)
+        self._load_manuscript_language_snapshot()
+
+    def _render_manuscript_factcheck_tab(self, parent: ttk.Frame) -> None:
+        card = self._card(parent)
+        card.pack(fill="both", expand=True, padx=2, pady=2)
+        ttk.Label(card, text="全文级事实核查：基于语言与逻辑精修完成稿逐句核查", style="SectionTitle.TLabel").pack(anchor="w")
+        self._dir_row(card, "语言逻辑工作区", "step10_factcheck_language_workspace")
+        self._dir_row(card, "全文事实核查工作区", "step10_factcheck_workspace")
+        info = tk.Label(
+            card,
+            text="输入必须是 03_outputs/manuscript_language_polished.md；meaning_change_risk_register.csv 会作为高优先级核查线索。事实核查只修事实边界，不再做风格重写。",
+            bg=CARD_BG,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 10),
+            wraplength=900,
+            justify="left",
+        )
+        info.pack(anchor="w", pady=(6, 10))
+        actions = ttk.Frame(card, style="Card.TFrame"); actions.pack(fill="x", pady=(8, 10))
+        ttk.Button(actions, text="生成事实核查工作区", style="Primary.TButton", command=self._generate_manuscript_factcheck_workspace).pack(side="left")
+        ttk.Button(actions, text="复制事实核查提示词", command=self._copy_manuscript_factcheck_prompt).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="合并核查输出包", command=self._merge_manuscript_factcheck_output).pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="刷新进度", command=self._refresh_manuscript_factcheck_progress).pack(side="left", padx=(10, 0))
+        files = ttk.Frame(card, style="Card.TFrame"); files.pack(fill="x", pady=(0, 10))
+        ttk.Button(files, text="打开工作区", command=lambda: self._open_path(self._manuscript_factcheck_workspace())).pack(side="left")
+        ttk.Button(files, text="打开 polished 输入", command=lambda: self._open_path(self._manuscript_factcheck_workspace() / "01_inputs" / "manuscript_language_polished.md")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开 sentence inventory", command=lambda: self._open_path(self._manuscript_factcheck_workspace() / "01_inputs" / "sentence_inventory.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开 evidence audit", command=lambda: self._open_path(self._manuscript_factcheck_workspace() / "03_outputs" / "sentence_evidence_audit.csv")).pack(side="left", padx=(10, 0))
+        ttk.Button(files, text="打开事实核查稿", command=lambda: self._open_path(self._manuscript_factcheck_workspace() / "03_outputs" / "manuscript_factchecked.md")).pack(side="left", padx=(10, 0))
+        self.manuscript_factcheck_status = tk.Label(
+            card,
+            text="等待生成全文事实核查工作区。",
+            bg="#EFF6FF",
+            fg=TEXT,
+            font=("Microsoft YaHei UI", 10),
+            wraplength=980,
+            justify="left",
+            anchor="w",
+            padx=12,
+            pady=10,
+        )
+        self.manuscript_factcheck_status.pack(fill="x", pady=(4, 8))
+        ttk.Label(card, text="运行日志", style="SectionTitle.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log_manuscript_factcheck = self._log_box(card, height=12)
+        self._load_manuscript_factcheck_snapshot()
 
     def _render_stage5_local_tab(self, parent: ttk.Frame) -> None:
         card = self._card(parent)
@@ -1045,6 +1225,14 @@ class ReviewFlowApp(tk.Tk):
         ttk.Entry(row, textvariable=self.vars[key]).pack(side="left", fill="x", expand=True, padx=(8, 8))
         ttk.Button(row, text="选择", command=lambda: self._choose_dir(key)).pack(side="left")
 
+    def _path_or_dir_row(self, parent: tk.Widget, label: str, key: str, filetypes=(('All files', '*.*'),)) -> None:
+        row = ttk.Frame(parent, style="Card.TFrame")
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text=label, bg=CARD_BG, fg=TEXT, font=("Microsoft YaHei UI", 10), width=20, anchor="w").pack(side="left")
+        ttk.Entry(row, textvariable=self.vars[key]).pack(side="left", fill="x", expand=True, padx=(8, 8))
+        ttk.Button(row, text="选文件", command=lambda: self._choose_file(key, filetypes)).pack(side="left")
+        ttk.Button(row, text="选目录", command=lambda: self._choose_dir(key)).pack(side="left", padx=(6, 0))
+
     def _readonly_path_row(self, parent: tk.Widget, label: str, key: str, command=None) -> None:
         row = ttk.Frame(parent, style="Card.TFrame")
         row.pack(fill="x", pady=4)
@@ -1118,6 +1306,406 @@ class ReviewFlowApp(tk.Tk):
         self.vars["step07_stage4_workspace"].set(str(Path(outdir) / section_slug(section)))
         if "step10_stage4_workspace" in self.vars:
             self.vars["step10_stage4_workspace"].set(str(Path(outdir) / section_slug(section)))
+        if "step10_manuscript_stage4_root" in self.vars:
+            root = Path(outdir)
+            language_ws = default_manuscript_language_workspace(root)
+            self.vars["step10_manuscript_stage4_root"].set(str(root))
+            self.vars["step10_manuscript_workspace"].set(str(language_ws))
+            if "step10_factcheck_language_workspace" in self.vars:
+                self.vars["step10_factcheck_language_workspace"].set(str(language_ws))
+                self.vars["step10_factcheck_workspace"].set(str(default_manuscript_factcheck_workspace(language_ws)))
+        if "step11_reference_map" in self.vars:
+            ref_map = Path(outdir) / "GLOBAL_RE_REGISTRY.csv"
+            if not self.vars["step11_reference_map"].get().strip() or self.vars["step11_reference_map"].get().strip().endswith("GLOBAL_RE_REGISTRY.csv"):
+                self.vars["step11_reference_map"].set(str(ref_map))
+
+    def _manuscript_language_stage4_root(self) -> Path:
+        raw = self.vars["step10_manuscript_stage4_root"].get().strip() or self.vars["step07_stage4_outdir"].get().strip() or "runs/stage4_sections"
+        return Path(raw)
+
+    def _manuscript_language_workspace(self) -> Path:
+        raw = self.vars["step10_manuscript_workspace"].get().strip()
+        return Path(raw) if raw else default_manuscript_language_workspace(self._manuscript_language_stage4_root())
+
+    def _manuscript_language_prompt_path(self) -> Path:
+        return self._manuscript_language_workspace() / "02_ai_prompts" / "MANUSCRIPT_LANGUAGE_LOGIC_POLISH_PROMPT.md"
+
+    def _manuscript_factcheck_language_workspace(self) -> Path:
+        raw = self.vars["step10_factcheck_language_workspace"].get().strip() or self.vars["step10_manuscript_workspace"].get().strip()
+        return Path(raw) if raw else self._manuscript_language_workspace()
+
+    def _manuscript_factcheck_workspace(self) -> Path:
+        raw = self.vars["step10_factcheck_workspace"].get().strip()
+        return Path(raw) if raw else default_manuscript_factcheck_workspace(self._manuscript_factcheck_language_workspace())
+
+    def _manuscript_factcheck_prompt_path(self) -> Path:
+        return self._manuscript_factcheck_workspace() / "02_ai_prompts" / "MANUSCRIPT_FACTCHECK_PROMPT.md"
+
+    def _figure_workspace(self) -> Path:
+        raw = self.vars["step11_workspace"].get().strip()
+        return Path(raw) if raw else default_figure_workspace(Path.cwd())
+
+    def _figure_prompt_path(self, kind: str) -> Path:
+        names = {
+            "example_digest": "FIGURE_EXAMPLE_DIGEST_PROMPT.md",
+            "strategy": "FIGURE_STRATEGY_ANALYSIS_PROMPT.md",
+            "roadmap": "FIGURE_EXECUTION_ROADMAP_PROMPT.md",
+            "source_trace": "FIGURE_SOURCE_TRACE_AND_PERMISSION_PROMPT.md",
+        }
+        return self._figure_workspace() / "02_ai_prompts" / names[kind]
+
+    def _optional_figure_input_path(self, var_name: str, label: str) -> str | None:
+        raw = self.vars[var_name].get().strip()
+        if not raw:
+            return None
+        if Path(raw).expanduser().exists():
+            return raw
+        self._append_log(self.log_figures if hasattr(self, "log_figures") else None, f"WARNING: {label} 路径不存在，先生成占位输入：{raw}")
+        return None
+
+    def _format_figure_progress_summary(self, progress: dict) -> str:
+        if not progress or progress.get("overall_status") == "not_created":
+            return "配图：尚未创建工作区。"
+        lines = [
+            f"配图状态：{progress.get('overall_status')}",
+            f"example materials={progress.get('example_material_files', 0)}；figures={progress.get('figure_rows', 0)}；source images={progress.get('source_image_rows', 0)}；permissions={progress.get('permission_rows', 0)}；open permissions={progress.get('open_permissions', 0)}",
+            f"strategy={'done' if progress.get('strategy_report_ready') else 'missing'}；roadmap={'done' if progress.get('execution_roadmap_ready') else 'missing'}；captions={'done' if progress.get('captions_ready') else 'missing'}",
+        ]
+        missing = progress.get("missing_inputs") or []
+        if missing:
+            lines.append("缺少输入：" + ", ".join(missing))
+        next_actions = progress.get("next_actions") or []
+        if next_actions:
+            lines.append("下一步：" + next_actions[0])
+        return "\n".join(lines)
+
+    def _update_figure_widgets(self, progress: dict) -> None:
+        if not hasattr(self, "figure_status"):
+            return
+        text = self._format_figure_progress_summary(progress)
+        status = progress.get("overall_status", "")
+        color = SUCCESS if status == "figures_ready_for_submission_check" else (WARNING if status in {"missing_required_inputs", "figures_need_permission_closure"} else TEXT)
+        bg = "#ECFDF5" if color == SUCCESS else ("#FFF7ED" if color == WARNING else "#EFF6FF")
+        extra = ""
+        example_prompt = self._figure_prompt_path("example_digest")
+        strategy = self._figure_prompt_path("strategy")
+        if example_prompt.exists():
+            extra = f"\n范文整理提示词：{example_prompt}"
+        if strategy.exists():
+            extra += f"\n策略提示词：{strategy}"
+        self.figure_status.configure(text=text + extra, fg=color, bg=bg)
+
+    def _load_figure_snapshot(self) -> None:
+        progress_file = self._figure_workspace() / "figure_progress.json"
+        if not progress_file.exists():
+            self._update_figure_widgets({"overall_status": "not_created"})
+            return
+        try:
+            progress = json.loads(progress_file.read_text(encoding="utf-8"))
+        except Exception:
+            progress = {"overall_status": "not_created"}
+        self._update_figure_widgets(progress)
+
+    def _generate_figure_workspace(self) -> None:
+        def run() -> None:
+            result = make_figure_workspace(
+                outdir=self._figure_workspace(),
+                manuscript=self._optional_figure_input_path("step11_manuscript", "论文全文"),
+                figure_examples=self._optional_figure_input_path("step11_figure_examples", "配图范文"),
+                figure_example_materials=self._optional_figure_input_path("step11_example_materials", "原始范文 PDF 或材料目录"),
+                reference_map=self._optional_figure_input_path("step11_reference_map", "RE / 文献映射"),
+                title=self.vars["step11_title"].get().strip(),
+                target_journal=self.vars["step11_target_journal"].get().strip(),
+                figure_requirements=self.vars["step11_figure_requirements"].get().strip(),
+            )
+            self.vars["step11_workspace"].set(str(result.workspace))
+            self._append_log(self.log_figures if hasattr(self, "log_figures") else None, f"配图工作区已生成：{result.workspace}")
+            self._append_log(self.log_figures if hasattr(self, "log_figures") else None, f"范文整理提示词：{result.example_digest_prompt_file}")
+            self._append_log(self.log_figures if hasattr(self, "log_figures") else None, f"策略提示词：{result.strategy_prompt_file}")
+            self._append_log(self.log_figures if hasattr(self, "log_figures") else None, f"路线图提示词：{result.roadmap_prompt_file}")
+            self._update_figure_widgets(refresh_figure_progress(result.workspace))
+        self._safe(self.log_figures if hasattr(self, "log_figures") else None, run)
+
+    def _copy_figure_prompt(self, kind: str) -> None:
+        path = self._figure_prompt_path(kind)
+        if not path.exists():
+            messagebox.showwarning("未找到提示词", f"请先生成配图工作区。\n缺少：{path}")
+            return
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
+            messagebox.showwarning("提示词为空", f"提示词为空：{path}")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        messagebox.showinfo("已复制", f"已复制配图提示词：{path.name}")
+
+    def _make_figure_strategy_online_pack(self, include_images: bool = False) -> None:
+        workspace = self._figure_workspace()
+        if not (workspace / "figure_workspace_manifest.json").exists():
+            messagebox.showwarning("未找到工作区", "请先生成配图工作区。")
+            return
+
+        def run() -> None:
+            result = make_figure_strategy_online_pack(workspace, include_example_images=include_images)
+            mode = "范文+图" if include_images else "范文"
+            self._append_log(self.log_figures if hasattr(self, "log_figures") else None, f"策略线上输入包（{mode}）：{result.zip_file}")
+            self._append_log(self.log_figures if hasattr(self, "log_figures") else None, f"解压目录：{result.pack_dir}")
+            self._open_path(result.zip_file.parent)
+            self._update_figure_widgets(refresh_figure_progress(workspace))
+        self._safe(self.log_figures if hasattr(self, "log_figures") else None, run)
+
+    def _merge_figure_output(self) -> None:
+        workspace = self._figure_workspace()
+        if not (workspace / "figure_workspace_manifest.json").exists():
+            messagebox.showwarning("未找到工作区", "请先生成配图工作区。")
+            return
+        path = filedialog.askopenfilename(
+            title="选择配图 AI 返回输出包 zip",
+            filetypes=(("Zip package", "*.zip"), ("All files", "*.*")),
+        )
+        if not path:
+            folder = filedialog.askdirectory(title="或选择配图 AI 返回输出目录")
+            path = folder or ""
+        if not path:
+            return
+
+        def run() -> None:
+            result = merge_figure_output(workspace, path)
+            self._append_log(self.log_figures if hasattr(self, "log_figures") else None, f"已合并配图输出包：{result.source}")
+            self._append_log(self.log_figures if hasattr(self, "log_figures") else None, f"Markdown：{len(result.copied_markdown_outputs)}；CSV：{len(result.merged_csv_outputs)}；TODO：{len(result.appended_todo_files)}")
+            self._update_figure_widgets(result.progress)
+        self._safe(self.log_figures if hasattr(self, "log_figures") else None, run)
+
+    def _refresh_figure_progress(self) -> None:
+        def run() -> None:
+            progress = refresh_figure_progress(self._figure_workspace())
+            self._append_log(self.log_figures if hasattr(self, "log_figures") else None, self._format_figure_progress_summary(progress))
+            self._update_figure_widgets(progress)
+        self._safe(self.log_figures if hasattr(self, "log_figures") else None, run)
+
+    def _format_manuscript_language_progress_summary(self, progress: dict) -> str:
+        if not progress or progress.get("overall_status") == "not_created":
+            return "全文语言逻辑精修：尚未创建工作区。"
+        lines = [
+            f"全文语言逻辑状态：{progress.get('overall_status')}",
+            f"sections={progress.get('section_count', 0)}；source rows={progress.get('source_rows', 0)}",
+            f"merged={'done' if progress.get('merged_manuscript_ready') else 'missing'}；polished={'done' if progress.get('polished_manuscript_ready') else 'missing'}；report={'done' if progress.get('revision_report_ready') else 'missing'}",
+            f"change rows={progress.get('language_logic_change_rows', 0)}；logic issues={progress.get('language_logic_issue_rows', 0)}；meaning-change risks={progress.get('meaning_change_risk_rows', 0)}；CJK chars in polished={progress.get('cjk_chars_in_polished_manuscript', 0)}",
+        ]
+        next_actions = progress.get("next_actions") or []
+        if next_actions:
+            lines.append("下一步：" + next_actions[0])
+        return "\n".join(lines)
+
+    def _update_manuscript_language_widgets(self, progress: dict) -> None:
+        if not hasattr(self, "manuscript_language_status"):
+            return
+        text = self._format_manuscript_language_progress_summary(progress)
+        status = progress.get("overall_status", "")
+        color = SUCCESS if status in {"manuscript_language_logic_ready_for_factcheck", "manuscript_language_logic_ready_for_factcheck_planning"} else (WARNING if status in {"polished_manuscript_contains_non_english_text", "polished_manuscript_missing_change_log"} else TEXT)
+        bg = "#ECFDF5" if color == SUCCESS else ("#FFF7ED" if color == WARNING else "#EFF6FF")
+        prompt = self._manuscript_language_prompt_path()
+        extra = f"\n全文精修提示词：{prompt}" if prompt.exists() else ""
+        self.manuscript_language_status.configure(text=text + extra, fg=color, bg=bg)
+
+    def _load_manuscript_language_snapshot(self) -> None:
+        progress_file = self._manuscript_language_workspace() / "manuscript_language_progress.json"
+        if not progress_file.exists():
+            self._update_manuscript_language_widgets({"overall_status": "not_created"})
+            return
+        try:
+            progress = json.loads(progress_file.read_text(encoding="utf-8"))
+        except Exception:
+            progress = {"overall_status": "not_created"}
+        self._update_manuscript_language_widgets(progress)
+
+    def _generate_manuscript_language_workspace(self) -> None:
+        def run() -> None:
+            stage4_root = self._manuscript_language_stage4_root()
+            if not stage4_root.exists():
+                raise FileNotFoundError(f"找不到 Stage4 sections 根目录：{stage4_root}")
+            style = self.vars["step10_style_examples"].get().strip() or None
+            if style and not Path(style).exists():
+                raise FileNotFoundError(f"范文/风格样例不存在：{style}")
+            result = make_manuscript_language_workspace(
+                stage4_root,
+                outdir=self._manuscript_language_workspace(),
+                title=self.vars["step10_manuscript_title"].get().strip(),
+                target_journal=self.vars["step10_target_journal"].get().strip(),
+                style_examples=style,
+                writing_language=self.vars["step07_stage4_language"].get().strip() or "English",
+                prefer_stage5=bool(self.vars["step10_manuscript_prefer_stage5"].get()),
+            )
+            self.vars["step10_manuscript_workspace"].set(str(result.workspace))
+            self.vars["step10_factcheck_language_workspace"].set(str(result.workspace))
+            self.vars["step10_factcheck_workspace"].set(str(default_manuscript_factcheck_workspace(result.workspace)))
+            self._append_log(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, f"全文语言逻辑工作区已生成：{result.workspace}")
+            self._append_log(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, f"合并稿：{result.merged_manuscript_file}")
+            self._append_log(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, f"提示词：{result.prompt_file}")
+            self._append_log(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, f"合并 section 数：{result.section_count}")
+            self._update_manuscript_language_widgets(refresh_manuscript_language_progress(result.workspace))
+        self._safe(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, run)
+
+    def _copy_manuscript_language_prompt(self) -> None:
+        path = self._manuscript_language_prompt_path()
+        if not path.exists():
+            messagebox.showwarning("未找到提示词", f"请先生成全文语言逻辑工作区。\n缺少：{path}")
+            return
+        text = path.read_text(encoding="utf-8")
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        messagebox.showinfo("已复制", f"已复制全文语言逻辑精修提示词：{path.name}")
+
+    def _make_manuscript_language_online_pack(self) -> None:
+        def run() -> None:
+            stage4_root = self._manuscript_language_stage4_root()
+            if not stage4_root.exists():
+                raise FileNotFoundError(f"找不到 Stage4 sections 根目录：{stage4_root}")
+            style = self.vars["step10_style_examples"].get().strip() or None
+            if style and not Path(style).exists():
+                raise FileNotFoundError(f"范文/风格样例不存在：{style}")
+            result = make_manuscript_language_online_pack(
+                stage4_root,
+                workspace_outdir=self._manuscript_language_workspace(),
+                title=self.vars["step10_manuscript_title"].get().strip(),
+                target_journal=self.vars["step10_target_journal"].get().strip(),
+                style_examples=style,
+                writing_language=self.vars["step07_stage4_language"].get().strip() or "English",
+                prefer_stage5=bool(self.vars["step10_manuscript_prefer_stage5"].get()),
+            )
+            self.vars["step10_manuscript_workspace"].set(str(result.workspace))
+            self.vars["step10_factcheck_language_workspace"].set(str(result.workspace))
+            self.vars["step10_factcheck_workspace"].set(str(default_manuscript_factcheck_workspace(result.workspace)))
+            self._append_log(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, f"全文线上语言逻辑精修包已生成：{result.zip_file}")
+            self._append_log(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, f"线上 prompt：{result.prompt_file}")
+            self._open_path(result.zip_file.parent)
+            self._update_manuscript_language_widgets(refresh_manuscript_language_progress(result.workspace))
+        self._safe(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, run)
+
+    def _merge_manuscript_language_online_output(self) -> None:
+        workspace = self._manuscript_language_workspace()
+        if not (workspace / "manuscript_language_manifest.json").exists():
+            messagebox.showwarning("未找到工作区", "请先生成全文语言逻辑工作区。")
+            return
+        path = filedialog.askopenfilename(
+            title="选择全文语言逻辑线上 AI 返回输出包 zip",
+            filetypes=(("Zip package", "*.zip"), ("All files", "*.*")),
+        )
+        if not path:
+            folder = filedialog.askdirectory(title="或选择全文语言逻辑线上 AI 返回输出目录")
+            path = folder or ""
+        if not path:
+            return
+
+        def run() -> None:
+            result = merge_manuscript_language_online_output(workspace, path)
+            self._append_log(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, f"已合并全文语言逻辑输出包：{result.source}")
+            self._append_log(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, f"Markdown：{len(result.copied_markdown_outputs)}；CSV：{len(result.merged_csv_outputs)}；TODO：{len(result.appended_todo_files)}")
+            self._update_manuscript_language_widgets(result.progress)
+        self._safe(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, run)
+
+    def _refresh_manuscript_language_progress(self) -> None:
+        def run() -> None:
+            workspace = self._manuscript_language_workspace()
+            progress = refresh_manuscript_language_progress(workspace)
+            self._append_log(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, self._format_manuscript_language_progress_summary(progress))
+            self._update_manuscript_language_widgets(progress)
+        self._safe(self.log_manuscript_language if hasattr(self, "log_manuscript_language") else None, run)
+
+    def _format_manuscript_factcheck_progress_summary(self, progress: dict) -> str:
+        if not progress or progress.get("overall_status") == "not_created":
+            return "全文事实核查：尚未创建工作区。"
+        lines = [
+            f"全文事实核查状态：{progress.get('overall_status')}",
+            f"sentences={progress.get('sentence_count', 0)}；audit rows={progress.get('audit_rows', 0)}；problem rows={progress.get('problem_audit_rows', 0)}",
+            f"polished input={'done' if progress.get('polished_manuscript_ready') else 'missing'}；factchecked manuscript={'done' if progress.get('factchecked_manuscript_ready') else 'missing'}；summary={'done' if progress.get('factcheck_summary_ready') else 'missing'}",
+            f"open claim issues={progress.get('open_claim_issues', 0)}；open fulltext follow-ups={progress.get('open_fulltext_followups', 0)}",
+        ]
+        next_actions = progress.get("next_actions") or []
+        if next_actions:
+            lines.append("下一步：" + next_actions[0])
+        return "\n".join(lines)
+
+    def _update_manuscript_factcheck_widgets(self, progress: dict) -> None:
+        if not hasattr(self, "manuscript_factcheck_status"):
+            return
+        text = self._format_manuscript_factcheck_progress_summary(progress)
+        status = progress.get("overall_status", "")
+        color = SUCCESS if status == "manuscript_factcheck_ready_for_final_copyedit" else (WARNING if status == "factcheck_issues_need_resolution" else TEXT)
+        bg = "#ECFDF5" if color == SUCCESS else ("#FFF7ED" if color == WARNING else "#EFF6FF")
+        prompt = self._manuscript_factcheck_prompt_path()
+        extra = f"\n事实核查提示词：{prompt}" if prompt.exists() else ""
+        self.manuscript_factcheck_status.configure(text=text + extra, fg=color, bg=bg)
+
+    def _load_manuscript_factcheck_snapshot(self) -> None:
+        progress_file = self._manuscript_factcheck_workspace() / "manuscript_factcheck_progress.json"
+        if not progress_file.exists():
+            self._update_manuscript_factcheck_widgets({"overall_status": "not_created"})
+            return
+        try:
+            progress = json.loads(progress_file.read_text(encoding="utf-8"))
+        except Exception:
+            progress = {"overall_status": "not_created"}
+        self._update_manuscript_factcheck_widgets(progress)
+
+    def _generate_manuscript_factcheck_workspace(self) -> None:
+        def run() -> None:
+            language_workspace = self._manuscript_factcheck_language_workspace()
+            if not (language_workspace / "manuscript_language_manifest.json").exists():
+                raise FileNotFoundError(f"找不到语言逻辑工作区 manifest：{language_workspace / 'manuscript_language_manifest.json'}")
+            if not (language_workspace / "03_outputs" / "manuscript_language_polished.md").exists():
+                raise FileNotFoundError(f"找不到语言精修完成稿：{language_workspace / '03_outputs' / 'manuscript_language_polished.md'}")
+            result = make_manuscript_factcheck_workspace(
+                language_workspace,
+                outdir=self._manuscript_factcheck_workspace(),
+            )
+            self.vars["step10_factcheck_language_workspace"].set(str(result.language_workspace))
+            self.vars["step10_factcheck_workspace"].set(str(result.workspace))
+            self._append_log(self.log_manuscript_factcheck if hasattr(self, "log_manuscript_factcheck") else None, f"全文事实核查工作区已生成：{result.workspace}")
+            self._append_log(self.log_manuscript_factcheck if hasattr(self, "log_manuscript_factcheck") else None, f"事实核查 prompt：{result.prompt_file}")
+            self._append_log(self.log_manuscript_factcheck if hasattr(self, "log_manuscript_factcheck") else None, f"句子数：{result.sentence_count}")
+            self._update_manuscript_factcheck_widgets(refresh_manuscript_factcheck_progress(result.workspace))
+        self._safe(self.log_manuscript_factcheck if hasattr(self, "log_manuscript_factcheck") else None, run)
+
+    def _copy_manuscript_factcheck_prompt(self) -> None:
+        path = self._manuscript_factcheck_prompt_path()
+        if not path.exists():
+            messagebox.showwarning("未找到提示词", f"请先生成全文事实核查工作区。\n缺少：{path}")
+            return
+        text = path.read_text(encoding="utf-8")
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        messagebox.showinfo("已复制", f"已复制全文事实核查提示词：{path.name}")
+
+    def _merge_manuscript_factcheck_output(self) -> None:
+        workspace = self._manuscript_factcheck_workspace()
+        if not (workspace / "manuscript_factcheck_manifest.json").exists():
+            messagebox.showwarning("未找到工作区", "请先生成全文事实核查工作区。")
+            return
+        path = filedialog.askopenfilename(
+            title="选择全文事实核查输出包 zip",
+            filetypes=(("Zip package", "*.zip"), ("All files", "*.*")),
+        )
+        if not path:
+            folder = filedialog.askdirectory(title="或选择全文事实核查输出目录")
+            path = folder or ""
+        if not path:
+            return
+
+        def run() -> None:
+            result = merge_manuscript_factcheck_output(workspace, path)
+            self._append_log(self.log_manuscript_factcheck if hasattr(self, "log_manuscript_factcheck") else None, f"已合并全文事实核查输出包：{result.source}")
+            self._append_log(self.log_manuscript_factcheck if hasattr(self, "log_manuscript_factcheck") else None, f"Markdown：{len(result.copied_markdown_outputs)}；CSV：{len(result.merged_csv_outputs)}；TODO：{len(result.appended_todo_files)}")
+            self._update_manuscript_factcheck_widgets(result.progress)
+        self._safe(self.log_manuscript_factcheck if hasattr(self, "log_manuscript_factcheck") else None, run)
+
+    def _refresh_manuscript_factcheck_progress(self) -> None:
+        def run() -> None:
+            workspace = self._manuscript_factcheck_workspace()
+            progress = refresh_manuscript_factcheck_progress(workspace)
+            self._append_log(self.log_manuscript_factcheck if hasattr(self, "log_manuscript_factcheck") else None, self._format_manuscript_factcheck_progress_summary(progress))
+            self._update_manuscript_factcheck_widgets(progress)
+        self._safe(self.log_manuscript_factcheck if hasattr(self, "log_manuscript_factcheck") else None, run)
 
     def _stage5_stage4_workspace(self) -> Path:
         raw = self.vars["step10_stage4_workspace"].get().strip() or self.vars["step07_stage4_workspace"].get().strip() or "runs/stage4_sections/2.1"

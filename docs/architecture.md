@@ -32,12 +32,24 @@
 3. `validate-ai`：检查章节号、编号、ZoteroKey；
 4. `sync-zotero`：将 AI 分类表写入 Zotero 标签和笔记。
 
-Step 10 / 事实核查与语言精修实现位于 `src/reviewflow/stage5`，但执行上拆成两段：本地 AI 负责事实核查，线上 AI 负责语言精修。通过 `reviewflow-step10` 兼容入口暴露：
+Step 10+ / 全文语言逻辑精修和全文事实核查流程实现位于 `src/reviewflow/stage5`。当前推荐顺序是先做全文级语言与逻辑精修，再基于 `manuscript_language_polished.md` 做逐句事实核查；app/UI 只显示这条全文路线。
 
-1. `make-stage5-workspace`：在单个 Stage4 section 下创建 `10_factcheck_polish/`，生成本地 AI 可复制执行的事实核查提示词；
-2. 本地 AI 写入 `section_fact_check.csv`、`FACT_CHECK_SUMMARY.md`、`claim_issue_register.csv` 和 `section_factchecked_for_polish.md`；
-3. `stage5-make-online-pack`：基于本地事实核查结果生成 section 级线上语言精修输入包，结构与 07-09 的线上往返包一致；
-4. `stage5-merge-online-output`：把线上 AI 返回的语言精修输出包合并回本地 `10_factcheck_polish/`；
-5. `stage5-progress`：刷新 fact-check rows、claim issues、revision decisions 和 polished draft 状态。
+全文级语言与逻辑精修通过 `reviewflow-step10` 暴露：
 
-Step 10 以 section/paragraph 为最小核查单位；整篇合并后只做术语、重复、前后逻辑和引用格式的一致性扫尾。
+1. `make-language-logic-workspace`：合并 Stage4 root 下已完成的标题、引言、正文和结论，生成 `merged_manuscript_raw.md`、source index、英文语言逻辑精修提示词和审计模板；
+2. `language-logic-make-online-pack`：生成线上输入包，要求 AI 只检查段落流、论证链、重复/矛盾、句子通顺度、术语一致性和学术英文自然度；
+3. `language-logic-merge-online-output`：合并 `manuscript_language_polished.md`、`language_logic_revision_report.md`、`language_logic_issue_register.csv` 和 `meaning_change_risk_register.csv`；
+4. `language-logic-progress`：刷新全文语言逻辑精修进度，并检查精修稿是否仍含中文字符。
+
+该步骤不做正式事实核查，不新增事实；所有可能改变科学含义或需要溯源确认的改写都进入 `meaning_change_risk_register.csv`，供后续逐句 fact-check 使用。
+
+全文事实核查同样通过 `reviewflow-step10` 暴露：
+
+1. `make-factcheck-workspace`：从语言逻辑工作区读取 `03_outputs/manuscript_language_polished.md`，生成 `stage5_manuscript_factcheck/`、逐句 `sentence_inventory.csv`、事实核查提示词和输出模板；
+2. 本地 AI 在该工作区填充 `factcheck_plan.csv`、`sentence_evidence_audit.csv`、`manuscript_factchecked.md`、`FACTCHECK_SUMMARY.md`、`claim_issue_register.csv` 和 `fulltext_followup_register.csv`；
+3. `factcheck-merge-output`：合并本地 AI 返回的事实核查包；
+4. `factcheck-progress`：刷新逐句核查、问题 claim、全文需求和事实核查稿状态。
+
+旧的 section 级事实核查/语言精修 CLI 仍暂时保留作历史 workspace 兼容和调试用途，但不再出现在 app/UI 主流程中。
+
+正式事实核查仍应以 sentence/paragraph 为最小审计单位；全文语言逻辑精修产生的 risk register 用于决定后续核查优先级。

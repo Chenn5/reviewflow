@@ -150,6 +150,8 @@ struct StepDetailView: View {
                     ConclusionOutlookDraftingView()
                 } else if step.id == "10" {
                     FactCheckPolishView()
+                } else if step.id == "11" {
+                    FigurePlanningView()
                 } else {
                     StepOverviewView(step: step)
                 }
@@ -1546,7 +1548,7 @@ struct Stage4PromptsPane: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            AppPanel("辅助：完整 11 步说明") {
+            AppPanel("辅助：章节写作 11 步说明") {
                 DisclosureGroup("展开查看完整流程") {
                     FileListView(items: [
                         "Step 1：生成当前章节工作区",
@@ -1801,92 +1803,177 @@ struct Stage4TodoRow: View {
     }
 }
 
-struct FactCheckPolishView: View {
+struct FigurePlanningView: View {
     @EnvironmentObject private var model: ReviewFlowModel
 
     var body: some View {
         AppAlignedPage {
-            AppPanel("当前 Step10 section 工作区") {
-                DerivedPathRow(title: "Stage4 section", path: model.stage4WorkspaceDir()) {
-                    model.openURLFromPath(model.stage4WorkspaceDir())
+            AppPanel("Step 11 配图工作区") {
+                DerivedPathRow(title: "配图工作区", path: model.figureWorkspaceDir()) {
+                    model.openURLFromPath(model.figureWorkspaceDir())
                 }
-                DerivedPathRow(title: "Step10 工作区", path: model.stage5Dir()) {
-                    model.openURLFromPath(model.stage5Dir())
+                PathField(title: "自定义工作区", path: $model.figures.workspace, mode: .directory)
+                PathField(title: "论文全文", path: $model.figures.manuscriptPath, mode: .openFile(["md", "txt"]))
+                PathField(title: "配图范文", path: $model.figures.figureExamplesPath, mode: .openFile(["md", "txt"]))
+                PathField(title: "原始范文 PDF 或材料目录，可选", path: $model.figures.exampleMaterialsPath, mode: .fileOrDirectory(["pdf", "md", "txt", "png", "jpg", "jpeg", "tif", "tiff"]))
+                PathField(title: "RE / 文献映射", path: $model.figures.referenceMapPath, mode: .openFile(["csv", "md", "txt"]))
+                TextField("论文标题，可留空", text: $model.figures.manuscriptTitle)
+                TextField("目标期刊/风格", text: $model.figures.targetJournal)
+                TextField("图表要求简述", text: $model.figures.figureRequirements)
+                OperationLine(title: "配图") {
+                    OrderedActionButton(order: "1", title: "生成工作区", isDefault: true) { model.makeFigureWorkspace() }
+                    ActionArrow()
+                    OrderedActionButton(order: "2", title: "复制一站式范文整理提示") { model.copyFigurePrompt(kind: "example") }
+                    ActionArrow()
+                    OrderedActionButton(order: "3", title: "复制策略提示") { model.copyFigurePrompt(kind: "strategy") }
+                    ActionArrow()
+                    OrderedActionButton(order: "4", title: "复制路线图提示") { model.copyFigurePrompt(kind: "roadmap") }
+                    ActionArrow()
+                    OrderedActionButton(order: "5", title: "复制溯源版权提示") { model.copyFigurePrompt(kind: "source") }
+                    ActionArrow()
+                    OrderedActionButton(order: "6", title: "合并输出包") { model.chooseAndMergeFigureOutput() }
+                    ActionArrow()
+                    OrderedActionButton(order: "7", title: "刷新进度") { model.refreshFigureProgress() }
                 }
-                TextField("目标期刊/风格标签", text: $model.stage5.targetJournal)
-                PathField(title: "范文/风格样例，可留空", path: $model.stage5.styleExamplesPath, mode: .openFile(["md", "txt"]))
-                Text("Step10 拆成两段：本地 AI 负责逐句事实核查和事实交接稿，线上 AI 只基于交接稿做语言精修。整篇合并后再做术语、重复、前后逻辑和引用格式扫尾。")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            AppPanel("本地 AI 事实核查") {
-                VStack(alignment: .leading, spacing: 8) {
-                    OperationLine(title: "本地") {
-                        OrderedActionButton(order: "1", title: "生成工作区", isDefault: true) { model.makeStage5Workspace() }
-                        ActionArrow()
-                        OrderedActionButton(order: "2", title: "复制事实核查提示") { model.copyStage5LocalPrompt() }
-                        ActionArrow()
-                        OrderedActionButton(order: "3", title: "刷新进度") { model.refreshStage5Progress() }
-                        Spacer()
-                        InlineRunIndicator(isRunning: model.isRunning)
-                    }
-                    AuxiliaryActions {
-                        Button("打开 prompts") { model.openURLFromPath(model.stage5Dir() + "/02_ai_prompts") }
-                        Button("打开 fact-check") { model.openURLFromPath(model.stage5Dir() + "/03_outputs/fact_checks/section_fact_check.csv") }
-                        Button("打开事实交接稿") { model.openURLFromPath(model.stage5Dir() + "/03_outputs/fact_checks/section_factchecked_for_polish.md") }
-                        Button("打开 audit") { model.openURLFromPath(model.stage5Dir() + "/05_audit") }
-                    }
+                AuxiliaryActions {
+                    Button("打开 prompts") { model.openURLFromPath(model.figureWorkspaceDir() + "/02_ai_prompts") }
+                    Button("打开范文包") { model.openURLFromPath(model.figureWorkspaceDir() + "/01_inputs/figure_examples.md") }
+                    Button("打开范文材料") { model.openURLFromPath(model.figureWorkspaceDir() + "/01_inputs/example_review_materials") }
+                    Button("打开输出模板") { model.openURLFromPath(model.figureWorkspaceDir() + "/07_roundtrip/OUTPUT_PACKAGE_TEMPLATE") }
+                    Button("打开策略报告") { model.openURLFromPath(model.figureWorkspaceDir() + "/03_outputs/figure_strategy_report.md") }
+                    Button("打开路线图") { model.openURLFromPath(model.figureWorkspaceDir() + "/03_outputs/figure_execution_roadmap.md") }
+                    Button("打开配图清单") { model.openURLFromPath(model.figureWorkspaceDir() + "/05_audit/figure_inventory.csv") }
+                    Button("打开版权清单") { model.openURLFromPath(model.figureWorkspaceDir() + "/05_audit/permission_register.csv") }
+                    Button("打开图注") { model.openURLFromPath(model.figureWorkspaceDir() + "/03_outputs/figure_captions.md") }
                 }
-            }
-            AppPanel("线上 AI 语言精修") {
-                VStack(alignment: .leading, spacing: 8) {
-                    OperationLine(title: "线上") {
-                        OrderedActionButton(order: "1", title: "线上精修包", isDefault: true) { model.makeStage5OnlinePack() }
-                        ActionArrow()
-                        OrderedActionButton(order: "2", title: "合并精修包") { model.chooseAndMergeStage5OnlineOutput() }
-                        ActionArrow()
-                        OrderedActionButton(order: "3", title: "刷新进度") { model.refreshStage5Progress() }
-                    }
-                    AuxiliaryActions {
-                        Button("打开线上往返目录") { model.openURLFromPath(model.stage5Dir() + "/07_online_roundtrip") }
-                        Button("打开输出目录") { model.openURLFromPath(model.stage5Dir() + "/03_outputs") }
-                        Button("打开本地待办") { model.openURLFromPath(model.stage5Dir() + "/05_audit/LOCAL_AI_TODO.md") }
-                    }
-                    Text("线上 AI 只做语言精修，不修改本地 fact-check 表；返回结果只合并到 10_factcheck_polish/，不会自动覆盖 Stage4 的 09_section_draft.md。")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            AppPanel("Step10 进度") {
-                HStack {
-                    Button("刷新 Step10 进度") { model.refreshStage5Progress() }
-                    Button("打开 revision report") { model.openURLFromPath(model.stage5Dir() + "/03_outputs/revision_report.md") }
-                    Button("打开人工清单") { model.openURLFromPath(model.stage5Dir() + "/05_audit/human_review_checklist.md") }
-                }
-                Text(model.stage5Status)
+                Text(model.figureStatus)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                Text("配图步骤不会自动确认图片来源或版权。AI 只负责生成策略和清单；每张引用/改编图都必须回到原始论文核对，并保存授权凭证。")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             AppPanel("输出文件") {
                 FileListView(items: [
-                    "10_factcheck_polish/02_ai_prompts/*LOCAL_FACTCHECK_PROMPT.md",
-                    "10_factcheck_polish/02_ai_prompts/*ONLINE_POLISH_PROMPT.md",
-                    "10_factcheck_polish/07_online_roundtrip/*.zip",
-                    "10_factcheck_polish/03_outputs/fact_checks/section_fact_check.csv",
-                    "10_factcheck_polish/03_outputs/fact_checks/FACT_CHECK_SUMMARY.md",
-                    "10_factcheck_polish/03_outputs/fact_checks/section_factchecked_for_polish.md",
-                    "10_factcheck_polish/03_outputs/revised_sections/section_polished.md",
-                    "10_factcheck_polish/05_audit/claim_issue_register.csv",
-                    "10_factcheck_polish/05_audit/revision_decision_register.csv",
-                    "10_factcheck_polish/05_audit/style_issue_register.csv"
+                    "11_figures/01_inputs/figure_examples.md",
+                    "11_figures/01_inputs/example_review_materials/",
+                    "11_figures/01_inputs/example_review_materials/EXAMPLE_MATERIALS_INDEX.md",
+                    "11_figures/02_ai_prompts/FIGURE_EXAMPLE_DIGEST_PROMPT.md",
+                    "11_figures/02_ai_prompts/FIGURE_STRATEGY_ANALYSIS_PROMPT.md",
+                    "11_figures/02_ai_prompts/FIGURE_EXECUTION_ROADMAP_PROMPT.md",
+                    "11_figures/02_ai_prompts/FIGURE_SOURCE_TRACE_AND_PERMISSION_PROMPT.md",
+                    "11_figures/03_outputs/figure_strategy_report.md",
+                    "11_figures/03_outputs/figure_execution_roadmap.md",
+                    "11_figures/03_outputs/figure_captions.md",
+                    "11_figures/05_audit/figure_inventory.csv",
+                    "11_figures/05_audit/source_image_register.csv",
+                    "11_figures/05_audit/permission_register.csv",
+                    "11_figures/source_images/",
+                    "11_figures/draft_layouts/",
+                    "11_figures/permissions/"
+                ])
+            }
+        }
+        .onAppear { model.loadFigureStatus() }
+    }
+}
+
+struct FactCheckPolishView: View {
+    @EnvironmentObject private var model: ReviewFlowModel
+
+    var body: some View {
+        AppAlignedPage {
+            AppPanel("全文语言与逻辑精修") {
+                DerivedPathRow(title: "Stage4 sections", path: model.stage4SectionsRootDir()) {
+                    model.openURLFromPath(model.stage4SectionsRootDir())
+                }
+                DerivedPathRow(title: "语言逻辑工作区", path: model.manuscriptLanguageWorkspaceDir()) {
+                    model.openURLFromPath(model.manuscriptLanguageWorkspaceDir())
+                }
+                TextField("稿件标题，可留空", text: $model.stage5.manuscriptTitle)
+                PathField(title: "自定义语言工作区，可留空", path: $model.stage5.manuscriptLanguageWorkspace, mode: .directory)
+                TextField("目标期刊/风格标签", text: $model.stage5.targetJournal)
+                PathField(title: "范文/风格样例，可留空", path: $model.stage5.styleExamplesPath, mode: .openFile(["md", "txt"]))
+                OperationLine(title: "全文") {
+                    OrderedActionButton(order: "1", title: "生成全文工作区", isDefault: true) { model.makeManuscriptLanguageWorkspace() }
+                    ActionArrow()
+                    OrderedActionButton(order: "2", title: "复制精修提示") { model.copyManuscriptLanguagePrompt() }
+                    ActionArrow()
+                    OrderedActionButton(order: "3", title: "线上精修包") { model.makeManuscriptLanguageOnlinePack() }
+                    ActionArrow()
+                    OrderedActionButton(order: "4", title: "合并返回包") { model.chooseAndMergeManuscriptLanguageOutput() }
+                    ActionArrow()
+                    OrderedActionButton(order: "5", title: "刷新进度") { model.refreshManuscriptLanguageProgress() }
+                }
+                AuxiliaryActions {
+                    Button("打开合并稿") { model.openURLFromPath(model.manuscriptLanguageWorkspaceDir() + "/01_inputs/merged_manuscript_raw.md") }
+                    Button("打开精修稿") { model.openURLFromPath(model.manuscriptLanguageWorkspaceDir() + "/03_outputs/manuscript_language_polished.md") }
+                    Button("打开 change log") { model.openURLFromPath(model.manuscriptLanguageWorkspaceDir() + "/05_audit/language_logic_change_log.csv") }
+                    Button("打开 risk register") { model.openURLFromPath(model.manuscriptLanguageWorkspaceDir() + "/05_audit/meaning_change_risk_register.csv") }
+                    Button("打开线上往返目录") { model.openURLFromPath(model.manuscriptLanguageWorkspaceDir() + "/07_online_roundtrip") }
+                }
+                Text(model.manuscriptLanguageStatus)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                Text("这一步只做英文语言和逻辑精修：段落流、论证链、重复/矛盾、句子通顺、术语一致和学术表达自然度；不做正式事实核查，不新增事实。")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            AppPanel("全文事实核查") {
+                DerivedPathRow(title: "语言逻辑工作区", path: model.manuscriptLanguageWorkspaceDir()) {
+                    model.openURLFromPath(model.manuscriptLanguageWorkspaceDir())
+                }
+                DerivedPathRow(title: "事实核查工作区", path: model.manuscriptFactcheckWorkspaceDir()) {
+                    model.openURLFromPath(model.manuscriptFactcheckWorkspaceDir())
+                }
+                PathField(title: "自定义核查工作区，可留空", path: $model.stage5.manuscriptFactcheckWorkspace, mode: .directory)
+                OperationLine(title: "核查") {
+                    OrderedActionButton(order: "1", title: "生成核查工作区", isDefault: true) { model.makeManuscriptFactcheckWorkspace() }
+                    ActionArrow()
+                    OrderedActionButton(order: "2", title: "复制核查提示") { model.copyManuscriptFactcheckPrompt() }
+                    ActionArrow()
+                    OrderedActionButton(order: "3", title: "合并核查包") { model.chooseAndMergeManuscriptFactcheckOutput() }
+                    ActionArrow()
+                    OrderedActionButton(order: "4", title: "刷新进度") { model.refreshManuscriptFactcheckProgress() }
+                }
+                AuxiliaryActions {
+                    Button("打开 polished 输入") { model.openURLFromPath(model.manuscriptFactcheckWorkspaceDir() + "/01_inputs/manuscript_language_polished.md") }
+                    Button("打开 sentence inventory") { model.openURLFromPath(model.manuscriptFactcheckWorkspaceDir() + "/01_inputs/sentence_inventory.csv") }
+                    Button("打开 evidence audit") { model.openURLFromPath(model.manuscriptFactcheckWorkspaceDir() + "/03_outputs/sentence_evidence_audit.csv") }
+                    Button("打开事实核查稿") { model.openURLFromPath(model.manuscriptFactcheckWorkspaceDir() + "/03_outputs/manuscript_factchecked.md") }
+                }
+                Text(model.manuscriptFactcheckStatus)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                Text("事实核查只基于 manuscript_language_polished.md 执行；meaning_change_risk_register.csv 会作为高优先级线索。它只修事实边界，不再做风格重写。")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            AppPanel("输出文件") {
+                FileListView(items: [
+                    "stage5_manuscript_language_logic/01_inputs/merged_manuscript_raw.md",
+                    "stage5_manuscript_language_logic/03_outputs/manuscript_language_polished.md",
+                    "stage5_manuscript_language_logic/05_audit/meaning_change_risk_register.csv",
+                    "stage5_manuscript_factcheck/01_inputs/sentence_inventory.csv",
+                    "stage5_manuscript_factcheck/03_outputs/sentence_evidence_audit.csv",
+                    "stage5_manuscript_factcheck/03_outputs/manuscript_factchecked.md",
+                    "stage5_manuscript_factcheck/05_audit/claim_issue_register.csv",
+                    "stage5_manuscript_factcheck/05_audit/fulltext_followup_register.csv"
                 ])
             }
         }
         .onAppear {
-            model.loadStage5Status()
+            model.loadManuscriptLanguageStatus()
+            model.loadManuscriptFactcheckStatus()
         }
     }
 }
@@ -2108,6 +2195,8 @@ struct PathField: View {
                 switch mode {
                 case .openFile(let extensions):
                     if let url = NativeFilePicker.openFile(extensions: extensions) { path = url.path }
+                case .fileOrDirectory(let extensions):
+                    if let url = NativeFilePicker.openFileOrDirectory(extensions: extensions) { path = url.path }
                 case .directory:
                     if let url = NativeFilePicker.openDirectory() { path = url.path }
                 case .saveFile(let ext):
@@ -2141,6 +2230,7 @@ struct DerivedPathRow: View {
 
 enum PathPickerMode {
     case openFile([String])
+    case fileOrDirectory([String])
     case directory
     case saveFile(String)
 }
@@ -2163,6 +2253,18 @@ enum NativeFilePicker {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    static func openFileOrDirectory(extensions: [String]) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        if !extensions.isEmpty {
+            let types = extensions.compactMap { UTType(filenameExtension: $0) }
+            if !types.isEmpty { panel.allowedContentTypes = types }
+        }
         return panel.runModal() == .OK ? panel.url : nil
     }
 
